@@ -1606,6 +1606,49 @@ class WordEditorController extends OfficeController {
     }
   }
 
+  /// Scrolls the page view the least needed so the caret line, plus
+  /// [margin] pixels, is inside the viewport. Does nothing while a comment
+  /// or a header/footer is edited, or before the surface is laid out.
+  ///
+  /// [QudsWordEditor] calls it whenever the caret moves (typing, Enter,
+  /// arrows, paste, undo...), so a wheel scroll is kept until the next move.
+  void revealCaret({double margin = 16}) {
+    final double viewHeight = viewport.extent.height;
+    if (viewHeight <= 0 || isEditingComment || isEditingHeaderFooter) {
+      return;
+    }
+    final List<LaidOutLine> lines = _contentLines();
+    final int index = _lineIndexOfCaret(lines);
+    if (index < 0) {
+      return;
+    }
+    const double pointsToPixels = 96 / 72;
+    final double scale = viewport.scale * pointsToPixels;
+    final LaidOutLine line = lines[index];
+    final double top =
+        laidOut.pageStackTop(line.pageIndex, scale) + line.y * scale;
+    final double bottom = top + line.height * scale;
+    var y = viewport.origin.dy;
+    if (top - margin < y) {
+      final bool firstOnPage =
+          index == 0 || lines[index - 1].pageIndex != line.pageIndex;
+      // On the first line of a page show the page top too (Ctrl+Home on
+      // page one goes back to the very top), when it fits.
+      final double pageTop = laidOut.pageStackTop(line.pageIndex, scale) - 24;
+      y = firstOnPage && bottom + margin - pageTop <= viewHeight
+          ? pageTop
+          : top - margin;
+    } else if (bottom + margin > y + viewHeight) {
+      y = bottom + margin - viewHeight;
+    }
+    if (y < 0) {
+      y = 0;
+    }
+    if (y != viewport.origin.dy) {
+      viewport.origin = Offset(viewport.origin.dx, y);
+    }
+  }
+
   /// Re-lays out then applies the same Flutter metrics used on screen.
   void fitPaintMetrics({String? themeFamily}) {
     relayout();
@@ -1803,6 +1846,140 @@ class WordEditorController extends OfficeController {
     }
     caret.resetBlink();
     selectedVisual = null;
+    _syncImeSelection();
+    notifyListeners();
+  }
+
+  /// Ctrl+Left / Ctrl+Right: jumps to the start of the previous word or the
+  /// end of the next one, crossing into the neighbour paragraph at an edge.
+  void moveCaretWord({required bool forward, bool extend = false}) {
+    if (!config.allowsSelection) {
+      return;
+    }
+    final List<WmlParagraph> paras = _paragraphs;
+    if (paras.isEmpty) {
+      return;
+    }
+    caret.paragraphIndex = caret.paragraphIndex.clamp(0, paras.length - 1);
+    final String text = paras[caret.paragraphIndex].text;
+    final int index = caret.logicalIndex.clamp(0, text.length);
+    if (forward && index >= text.length) {
+      if (caret.paragraphIndex < paras.length - 1) {
+        caret.paragraphIndex++;
+        caret.logicalIndex = 0;
+      }
+    } else if (!forward && index <= 0) {
+      if (caret.paragraphIndex > 0) {
+        caret.paragraphIndex--;
+        caret.logicalIndex = paras[caret.paragraphIndex].text.length;
+      }
+    } else {
+      caret.logicalIndex = CaretEngine.wordEdge(text, index, forward: forward);
+    }
+    _afterKeyboardCaretMove(extend: extend);
+  }
+
+  /// Home / End: start or end of the laid-out line that holds the caret.
+  void moveCaretLineEdge({required bool end, bool extend = false}) {
+    if (!config.allowsSelection) {
+      return;
+    }
+    final List<WmlParagraph> paras = _paragraphs;
+    if (paras.isEmpty) {
+      return;
+    }
+    caret.paragraphIndex = caret.paragraphIndex.clamp(0, paras.length - 1);
+    final List<LaidOutLine> lines = isEditingHeaderFooter
+        ? const <LaidOutLine>[]
+        : _contentLines();
+    final int index = _lineIndexOfCaret(lines);
+    if (index < 0) {
+      // No laid-out line (header/footer): use the paragraph bounds.
+      caret.logicalIndex = end ? paras[caret.paragraphIndex].text.length : 0;
+    } else {
+      final LaidOutLine line = lines[index];
+      final (:int min, :int max) = CaretEngine.logicalSpan(line);
+      caret.paragraphIndex = line.paragraphIndex;
+      if (!end) {
+        caret.logicalIndex = min;
+      } else if (_isLastContentLine(lines, index)) {
+        caret.logicalIndex = max;
+      } else {
+        // The exclusive end of a wrapped line belongs to the next line:
+        // stop before its last glyph (usually the breaking space).
+        caret.logicalIndex = max > min ? max - 1 : min;
+      }
+    }
+    _afterKeyboardCaretMove(extend: extend);
+  }
+
+  /// Ctrl+Home / Ctrl+End: start or end of the story being edited.
+  void moveCaretDocumentEdge({required bool end, bool extend = false}) {
+    if (!config.allowsSelection) {
+      return;
+    }
+    final List<WmlParagraph> paras = _paragraphs;
+    if (paras.isEmpty) {
+      return;
+    }
+    caret.paragraphIndex = end ? paras.length - 1 : 0;
+    caret.logicalIndex = end ? paras.last.text.length : 0;
+    _afterKeyboardCaretMove(extend: extend);
+  }
+
+  /// PageUp / PageDown: moves the caret by the number of lines that fit in
+  /// the viewport.
+  void moveCaretPage(int direction, {bool extend = false}) {
+    if (!config.allowsSelection || direction == 0) {
+      return;
+    }
+    final List<LaidOutLine> lines = _contentLines();
+    final int index = _lineIndexOfCaret(lines);
+    if (index < 0) {
+      moveCaretDocumentEdge(end: direction > 0, extend: extend);
+      return;
+    }
+    const double pointsToPixels = 96 / 72;
+    final double lineHeight =
+        lines[index].height * viewport.scale * pointsToPixels;
+    final int step = lineHeight <= 0 || viewport.extent.height <= 0
+        ? 20
+        : (viewport.extent.height / lineHeight).floor().clamp(1, 1000);
+    final int target = (index + step * direction.sign).clamp(
+      0,
+      lines.length - 1,
+    );
+    if (target == index) {
+      moveCaretDocumentEdge(end: direction > 0, extend: extend);
+      return;
+    }
+    moveCaretLine(target - index, extend: extend);
+  }
+
+  /// Ctrl+Backspace / Ctrl+Delete: deletes the selection, or the word
+  /// before / after the caret.
+  void deleteWord({required bool backward}) {
+    if (!config.allowsMutation) {
+      return;
+    }
+    if (caret.isCollapsed &&
+        selectedVisual == null &&
+        selectedFrame == null &&
+        selectedTable == null &&
+        selectedTableBand == null &&
+        selectedEquation == null) {
+      moveCaretWord(forward: !backward, extend: true);
+    }
+    deleteSelectionOr(backward: backward);
+  }
+
+  void _afterKeyboardCaretMove({required bool extend}) {
+    if (!extend) {
+      caret.collapseSelection();
+    }
+    caret.resetBlink();
+    selectedVisual = null;
+    _stickyCaretX = null;
     _syncImeSelection();
     notifyListeners();
   }
@@ -3153,7 +3330,19 @@ class WordEditorController extends OfficeController {
     }
     final List<WmlBlock> parent = slot.parent;
     final int index = slot.index;
-    final WmlVisual block = WmlVisual(visual: visual.copy());
+    final OfficeVisual pasted = visual.copy();
+    // Pictures from other apps come at their natural size: keep them
+    // inside the text column, as Word does.
+    final double textWidth = document.sections.isEmpty
+        ? 0
+        : document.sections.first.contentWidth;
+    if (pasted.kind == OfficeVisualKind.picture &&
+        textWidth > 0 &&
+        pasted.width > textWidth) {
+      pasted.height = pasted.height * textWidth / pasted.width;
+      pasted.width = textWidth;
+    }
+    final WmlVisual block = WmlVisual(visual: pasted);
     commands.commit(
       _CallbackCommand(
         executeFn: () {

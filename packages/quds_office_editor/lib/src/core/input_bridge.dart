@@ -1,3 +1,5 @@
+import 'dart:ui' show PlatformDispatcher;
+
 import 'package:flutter/services.dart';
 
 /// Raw [TextInputClient] used by Word runs and sheet cells.
@@ -24,6 +26,13 @@ class OfficeInputBridge with TextInputClient {
   /// value API.
   TextEditingValue get value => _value;
 
+  /// Flutter view that owns the editing surface. Multi-view embedders
+  /// (Windows, macOS, web) reject [TextInput.setClient] without a view id,
+  /// and every later `setEditingState` then fails with "no client is set".
+  /// Surfaces set it from `View.maybeOf(context)`; when null, the implicit
+  /// view is used.
+  int? viewId;
+
   /// True only while this client is Flutter's current [TextInput] connection.
   bool get isAttached => _connection?.attached ?? false;
 
@@ -47,6 +56,7 @@ class OfficeInputBridge with TextInputClient {
         inputAction: action,
         autocorrect: autocorrect,
         enableSuggestions: autocorrect,
+        viewId: viewId ?? PlatformDispatcher.instance.implicitView?.viewId,
       ),
     );
     _connection = connection;
@@ -101,6 +111,9 @@ class OfficeInputBridge with TextInputClient {
   @override
   /// connectionClosed API.
   void connectionClosed() {
+    // Tell the framework too (as EditableText does), otherwise it still
+    // treats this bridge as the current connection.
+    _connection?.connectionClosedReceived();
     _connection = null;
   }
 

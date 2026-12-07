@@ -143,6 +143,29 @@ class CaretEngine {
     return (start: start, end: end);
   }
 
+  /// Caret index after a Ctrl+Arrow jump inside [text]: forward skips
+  /// separators then the next word and stops at its end; backward skips
+  /// separators then the previous word and stops at its start.
+  static int wordEdge(String text, int index, {required bool forward}) {
+    var i = index.clamp(0, text.length);
+    if (forward) {
+      while (i < text.length && !_isWordChar(text, i)) {
+        i++;
+      }
+      while (i < text.length && _isWordChar(text, i)) {
+        i++;
+      }
+    } else {
+      while (i > 0 && !_isWordChar(text, i - 1)) {
+        i--;
+      }
+      while (i > 0 && _isWordChar(text, i - 1)) {
+        i--;
+      }
+    }
+    return i;
+  }
+
   /// Line between `\n` characters that contains [index].
   static ({int start, int end}) paragraphBounds(String text, int index) {
     if (text.isEmpty) {

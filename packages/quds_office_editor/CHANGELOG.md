@@ -2,6 +2,23 @@
 
 All notable changes to `quds_office_editor` are documented here.
 
+## Unreleased
+
+- Windows / macOS desktop: the Word surface attaches the IME with its view
+  id, so typing no longer throws "Set editing state has been invoked, but no
+  client is set". A closed IME connection is also released in the framework.
+- The caret shows on empty paragraphs (new document, after Enter).
+- The view scrolls to keep the caret visible while typing and moving.
+- Text selection uses the theme's `selectionFill`, so it is visible.
+- Keyboard navigation: Ctrl+Left/Right (Alt on macOS) jump by word, Home/End
+  go to the line edges, Ctrl+Home/End to the document edges, PageUp/PageDown
+  move by a screen, all with Shift to extend; Ctrl+Backspace/Delete delete
+  a word.
+- `OfficeClipboard.systemReader` lets the host read system clipboard
+  formats Flutter cannot (images, copied image files), and
+  `OfficeClipboardPayload.fromImageBytes` builds a picture at its natural
+  size. Pasted pictures are capped to the text width.
+
 ## 1.6.0
 
 Built on `quds_office_engine` 1.5.0 and `quds_reports` 1.5.0.

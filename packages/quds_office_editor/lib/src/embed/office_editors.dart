@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -256,6 +257,14 @@ class _QudsWordEditorState extends State<QudsWordEditor>
   }
 
   @override
+  /// didChangeDependencies API.
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The IME must be attached to the view that hosts this surface.
+    _c.input.viewId = View.maybeOf(context)?.viewId;
+  }
+
+  @override
   /// didUpdateWidget API.
   void didUpdateWidget(QudsWordEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -273,9 +282,28 @@ class _QudsWordEditorState extends State<QudsWordEditor>
 
   void _onCtrl() {
     if (mounted) {
+      _revealCaretIfMoved();
       setState(() {});
       widget.onSelectionChanged?.call();
     }
+  }
+
+  /// Last caret position seen, to scroll only when the caret actually moves
+  /// (wheel and scrollbar scrolls must not be undone by other notifications).
+  (int, int, bool, bool)? _lastCaret;
+
+  void _revealCaretIfMoved() {
+    final (int, int, bool, bool) now = (
+      _c.caret.paragraphIndex,
+      _c.caret.logicalIndex,
+      _c.isEditingComment,
+      _c.isEditingHeaderFooter,
+    );
+    if (now == _lastCaret) {
+      return;
+    }
+    _lastCaret = now;
+    _c.revealCaret();
   }
 
   @override
@@ -498,6 +526,61 @@ class _QudsWordEditorState extends State<QudsWordEditor>
       }
     }
     if (_c.config.allowsSelection) {
+      // Word jumps are Ctrl+Arrow (Alt+Arrow on macOS); checked before the
+      // plain arrows, which would otherwise move one character.
+      final bool macOS = defaultTargetPlatform == TargetPlatform.macOS;
+      final bool wordJump = macOS
+          ? HardwareKeyboard.instance.isAltPressed
+          : HardwareKeyboard.instance.isControlPressed;
+      final bool docJump = macOS
+          ? HardwareKeyboard.instance.isMetaPressed
+          : HardwareKeyboard.instance.isControlPressed;
+      final LogicalKeyboardKey key = event.logicalKey;
+      if (wordJump &&
+          (key == LogicalKeyboardKey.arrowLeft ||
+              key == LogicalKeyboardKey.arrowRight)) {
+        _c.moveCaretWord(
+          forward: key == LogicalKeyboardKey.arrowRight,
+          extend: shift,
+        );
+        return KeyEventResult.handled;
+      }
+      if (macOS &&
+          HardwareKeyboard.instance.isMetaPressed &&
+          (key == LogicalKeyboardKey.arrowLeft ||
+              key == LogicalKeyboardKey.arrowRight)) {
+        _c.moveCaretLineEdge(
+          end: key == LogicalKeyboardKey.arrowRight,
+          extend: shift,
+        );
+        return KeyEventResult.handled;
+      }
+      if (docJump &&
+          (key == LogicalKeyboardKey.arrowUp ||
+              key == LogicalKeyboardKey.arrowDown)) {
+        _c.moveCaretDocumentEdge(
+          end: key == LogicalKeyboardKey.arrowDown,
+          extend: shift,
+        );
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.home || key == LogicalKeyboardKey.end) {
+        final bool end = key == LogicalKeyboardKey.end;
+        if (docJump) {
+          _c.moveCaretDocumentEdge(end: end, extend: shift);
+        } else {
+          _c.moveCaretLineEdge(end: end, extend: shift);
+        }
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.pageUp ||
+          key == LogicalKeyboardKey.pageDown) {
+        _c.moveCaretPage(
+          key == LogicalKeyboardKey.pageDown ? 1 : -1,
+          extend: shift,
+        );
+        return KeyEventResult.handled;
+      }
       if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
         _c.moveCaretVisual(toRight: false, extend: shift);
         return KeyEventResult.handled;
@@ -551,12 +634,23 @@ class _QudsWordEditorState extends State<QudsWordEditor>
       );
       return KeyEventResult.handled;
     }
+    final bool deleteWord = defaultTargetPlatform == TargetPlatform.macOS
+        ? HardwareKeyboard.instance.isAltPressed
+        : HardwareKeyboard.instance.isControlPressed;
     if (event.logicalKey == LogicalKeyboardKey.backspace) {
-      _c.deleteSelectionOr(backward: true);
+      if (deleteWord) {
+        _c.deleteWord(backward: true);
+      } else {
+        _c.deleteSelectionOr(backward: true);
+      }
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.delete) {
-      _c.deleteSelectionOr(backward: false);
+      if (deleteWord) {
+        _c.deleteWord(backward: false);
+      } else {
+        _c.deleteSelectionOr(backward: false);
+      }
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.enter ||

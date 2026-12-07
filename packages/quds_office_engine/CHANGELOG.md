@@ -2,6 +2,13 @@
 
 All notable changes to `quds_office_engine` are documented here.
 
+## Unreleased
+
+- Word layout emits a zero-glyph line for empty and whitespace-only
+  paragraphs (it used to only advance the cursor), so editors can place the
+  caret and hit-test on blank lines, and blank lines take part in page
+  breaks.
+
 ## 1.5.0
 
 - A variable can ask for a value before preview, print, and export

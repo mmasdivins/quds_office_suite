@@ -3491,40 +3491,10 @@ class RenderWordCanvas extends RenderBox implements MouseTrackerAnnotation {
       line.height,
       paragraph: line.paragraphIndex,
     )) {
-      final Rect box = r.inflate(0.6);
-      final Color fill = _selectionFillFor(line, box);
-      canvas.drawRect(box, Paint()..color = fill);
-      canvas.drawRect(
-        box,
-        Paint()
-          ..color = fill.withValues(alpha: 1)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 0.9,
-      );
+      // Translucent theme fill (as Word and the cell selection do): the
+      // glyphs stay readable and the highlight is visible on any page colour.
+      canvas.drawRect(r.inflate(0.6), Paint()..color = _theme.selectionFill);
     }
-  }
-
-  Color _selectionFillFor(LaidOutLine line, Rect box) {
-    var ink = const Color(0xFF222222);
-    if (line.glyphs.isNotEmpty) {
-      for (final LaidOutGlyph glyph in line.glyphs) {
-        if (glyph.x + glyph.advance >= box.left && glyph.x <= box.right) {
-          ink = _colorFromHex(glyph.color);
-          break;
-        }
-      }
-    } else if (line.overlayColor != null && line.overlayColor!.isNotEmpty) {
-      ink = _colorFromHex(line.overlayColor!);
-    }
-    return _invertInk(ink);
-  }
-
-  static Color _invertInk(Color color) {
-    final int argb = color.toARGB32();
-    final int r = 255 - ((argb >> 16) & 0xFF);
-    final int g = 255 - ((argb >> 8) & 0xFF);
-    final int b = 255 - (argb & 0xFF);
-    return Color.fromARGB(230, r, g, b);
   }
 
   bool _paintsLineSelection(LaidOutLine line, LaidOutPage page) {

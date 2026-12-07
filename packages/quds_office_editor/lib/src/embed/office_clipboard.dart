@@ -82,6 +82,33 @@ class OfficeClipboardPayload {
     return OfficeClipboardPayload(kind: OfficeClipboardKind.text, plain: text);
   }
 
+  /// Picture payload from PNG or JPEG [bytes] at the image's natural size
+  /// (96 dpi, in points). Returns null when the bytes are neither.
+  ///
+  /// Hosts use it from [OfficeClipboard.systemReader] to paste images that
+  /// were copied in other applications.
+  static OfficeClipboardPayload? fromImageBytes(
+    Uint8List bytes, {
+    String title = '',
+  }) {
+    final ImageSize? size = ImageFit.readSize(bytes);
+    if (size == null || !size.isValid) {
+      return null;
+    }
+    const double pixelsToPoints = 72 / 96;
+    return OfficeClipboardPayload(
+      kind: OfficeClipboardKind.visual,
+      plain: '',
+      visual: OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        title: title,
+        imageBytes: bytes,
+        width: size.widthPx * pixelsToPoints,
+        height: size.heightPx * pixelsToPoints,
+      ),
+    );
+  }
+
   /// kind API.
   final OfficeClipboardKind kind;
 
@@ -155,6 +182,15 @@ class OfficeClipboard {
   /// useSystem API.
   var useSystem = true;
 
+  /// Host hook for system clipboard formats that Flutter's text-only
+  /// [Clipboard] cannot read: images, image files copied in a file manager,
+  /// HTML... Return null when the clipboard holds none of them; [read] then
+  /// falls back to the in-editor payload and the system text.
+  ///
+  /// Only consulted while [useSystem] is true. Typically implemented with a
+  /// clipboard plugin and [OfficeClipboardPayload.fromImageBytes].
+  Future<OfficeClipboardPayload?> Function()? systemReader;
+
   /// local API.
   OfficeClipboardPayload? get local => _local;
 
@@ -176,6 +212,17 @@ class OfficeClipboard {
 
   /// read API.
   Future<OfficeClipboardPayload> read() async {
+    final Future<OfficeClipboardPayload?> Function()? reader = systemReader;
+    if (useSystem && reader != null) {
+      try {
+        final OfficeClipboardPayload? external = await reader();
+        if (external != null && !external.isEmpty) {
+          return external;
+        }
+      } catch (_) {
+        // A failing host reader must not break plain-text paste.
+      }
+    }
     var system = '';
     if (useSystem) {
       try {

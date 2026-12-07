@@ -1045,18 +1045,10 @@ class WordLayoutEngine {
             textLeft -
             paragraph.properties.indent.right)
         .clamp(12.0, section.pageSize.width);
-    // Empty paragraphs are a full blank line in Word. A tab is content.
-    if (!paragraph.text.contains('\t') &&
-        paragraph.text.trim().isEmpty &&
-        listLabel == null &&
-        !paragraph.properties.pageNumberField &&
-        paragraph.properties.noteId == null) {
-      final double gap =
-          paragraph.properties.spacingBefore +
-          lineHeight +
-          paragraph.properties.spacingAfter;
-      return (y: y + gap, pageIndex: pageIndex);
-    }
+    // Empty and whitespace-only paragraphs are a full blank line in Word.
+    // They still go through the line loop below: [LineBreaker] returns one
+    // zero-glyph line for empty text, so the caret, hit-testing and page
+    // breaks work on blank lines too.
     final String text = paragraph.text;
     // Table cells and frames (laid out without page breaks) use a wider em
     // so the painted text stays inside their border.
