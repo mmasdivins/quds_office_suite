@@ -523,6 +523,15 @@ class RenderSheetGrid extends RenderBox
   DateTime? _lastTap;
   Rect? _functionListRect;
   PanGestureRecognizer? _pan;
+
+  // Touch: one finger pans the sheet (with fling), a tap selects, two fingers
+  // pinch-zoom. Mouse and stylus keep drag-to-select.
+  final Map<int, Offset> _touches = <int, Offset>{};
+  int? _touchPointer;
+  PointerDownEvent? _touchDown;
+  bool _touchMoved = false;
+  double _pinchDistance = 0;
+  double _pinchScale = 1;
   Offset? _hoverLocal;
   int? _resizeCol;
   int? _resizeRow;
@@ -1606,10 +1615,126 @@ class RenderSheetGrid extends RenderBox
     if (event is PointerDownEvent || event is PointerScrollInertiaCancelEvent) {
       _scrollMotion.stop();
     }
+    if (_handleTouch(event)) {
+      return;
+    }
     if (!config.allowsSelection) {
       return;
     }
     if (event is PointerDownEvent) {
+      _handlePrimaryDown(event);
+    }
+  }
+
+  /// Whether a touch down at [local] must keep the mouse behaviour: scroll
+  /// bars, resize grips and drawings are dragged, not panned.
+  bool _touchKeepsDrag(Offset local) {
+    if (!config.allowsSelection) return false;
+    if (_hitScrollBar(local) != null) return true;
+    if (config.allowsMutation &&
+        (_hitColResize(local) != null || _hitRowResize(local) != null)) {
+      return true;
+    }
+    return _hitDrawing(local) != null ||
+        (selectedDrawingIndex != null && _hitDrawingHandle(local) != null);
+  }
+
+  /// Touch pans the viewport and defers the cell hit to the tap. Returns true
+  /// when [event] was consumed.
+  bool _handleTouch(PointerEvent event) {
+    if (event is PointerDownEvent) {
+      if (event.kind != ui.PointerDeviceKind.touch) return false;
+      if (_touches.isEmpty && _touchKeepsDrag(event.localPosition)) {
+        return false;
+      }
+      _touches[event.pointer] = event.localPosition;
+      if (_touches.length == 1) {
+        _touchPointer = event.pointer;
+        _touchDown = event;
+        _touchMoved = false;
+        _scrollMotion.beginTrackpad(
+          event.timeStamp,
+          kind: ui.PointerDeviceKind.touch,
+        );
+      } else if (_touches.length == 2) {
+        // Second finger: pinch zoom, the pending tap is cancelled.
+        _touchDown = null;
+        _scrollMotion.stop();
+        _pinchDistance = _touchSpan();
+        _pinchScale = viewport.scale;
+      }
+      return true;
+    }
+    if (!_touches.containsKey(event.pointer)) return false;
+    if (event is PointerMoveEvent) {
+      final Offset previous = _touches[event.pointer]!;
+      _touches[event.pointer] = event.localPosition;
+      if (_touches.length >= 2) {
+        final double span = _touchSpan();
+        if (_pinchDistance > 0 && span > 0) {
+          final origin = viewport.origin;
+          final scale = viewport.scale;
+          viewport.setScale(
+            _pinchScale * span / _pinchDistance,
+            focal: _touchFocal(),
+          );
+          _updateViewport(origin, scale);
+        }
+        return true;
+      }
+      if (event.pointer != _touchPointer) return true;
+      if (!_touchMoved) {
+        final Offset down = _touchDown?.localPosition ?? previous;
+        if ((event.localPosition - down).distance <= kTouchSlop) {
+          return true;
+        }
+        _touchMoved = true;
+        _touchDown = null;
+      }
+      _scrollMotion.panTrackpad(-event.localDelta, event.timeStamp);
+      return true;
+    }
+    if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _touches.remove(event.pointer);
+      if (event.pointer == _touchPointer) {
+        _touchPointer = null;
+        final PointerDownEvent? tap = _touchDown;
+        _touchDown = null;
+        if (event is PointerUpEvent) {
+          if (tap != null && !_touchMoved) {
+            if (config.allowsSelection) {
+              _handlePrimaryDown(tap, deferred: true);
+            }
+          } else if (_touches.isEmpty) {
+            _scrollMotion.endTrackpad(event.timeStamp);
+          }
+        }
+      }
+      if (_touches.length == 1) {
+        // Back to one finger after a pinch: keep panning with it.
+        _touchPointer = _touches.keys.first;
+        _touchMoved = true;
+        _pinchDistance = 0;
+      }
+      return true;
+    }
+    return true;
+  }
+
+  double _touchSpan() {
+    final List<Offset> points = _touches.values.take(2).toList();
+    return points.length < 2 ? 0 : (points[0] - points[1]).distance;
+  }
+
+  Offset _touchFocal() {
+    final List<Offset> points = _touches.values.take(2).toList();
+    return (points[0] + points[1]) / 2;
+  }
+
+  /// Primary pointer down. [deferred] is a touch tap replayed on pointer up:
+  /// no drag can follow it.
+  void _handlePrimaryDown(PointerDownEvent event, {bool deferred = false}) {
+    {
       if (event.buttons == kSecondaryMouseButton) {
         _handleContext(event);
         return;
@@ -1644,8 +1769,10 @@ class RenderSheetGrid extends RenderBox
         onChanged?.call();
         return;
       }
-      _ensurePan();
-      _pan!.addPointer(event);
+      if (!deferred) {
+        _ensurePan();
+        _pan!.addPointer(event);
+      }
       final String? bar = _hitScrollBar(event.localPosition);
       if (bar != null) {
         _scrollH = bar == 'h';

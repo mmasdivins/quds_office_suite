@@ -54,15 +54,21 @@ final class ViewportScrollMotion {
     }
   }
 
-  void beginTrackpad(Duration timeStamp) {
+  /// Starts a direct pan. Trackpad momentum is macOS only; a touch pan
+  /// ([kind] touch) flings on every platform.
+  void beginTrackpad(
+    Duration timeStamp, {
+    PointerDeviceKind kind = PointerDeviceKind.trackpad,
+  }) {
     stop();
-    if (defaultTargetPlatform != TargetPlatform.macOS ||
+    if ((kind == PointerDeviceKind.trackpad &&
+            defaultTargetPlatform != TargetPlatform.macOS) ||
         SemanticsBinding.instance.disableAnimations) {
       return;
     }
     _trackpadPosition = Offset.zero;
     _lastTrackpadMove = timeStamp;
-    _trackpadVelocity = VelocityTracker.withKind(PointerDeviceKind.trackpad)
+    _trackpadVelocity = VelocityTracker.withKind(kind)
       ..addPosition(timeStamp, Offset.zero);
   }
 
