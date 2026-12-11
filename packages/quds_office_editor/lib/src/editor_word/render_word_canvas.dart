@@ -505,6 +505,7 @@ typedef _TextPaintKey = ({
   bool kerning,
   int bidiLevel,
   WmlUnderline underline,
+  bool strike,
   Color ink,
   String? themeFamily,
 });
@@ -5698,6 +5699,7 @@ class RenderWordCanvas extends RenderBox
       underline: line.hyperlink == null
           ? WmlUnderline.none
           : WmlUnderline.single,
+      strike: false,
       ink: _documentInk(
         line,
         line.hyperlink != null
@@ -6232,6 +6234,21 @@ class RenderWordCanvas extends RenderBox
         themeFamily: _theme.fontFamily,
         color: ink,
       );
+      // paintUnderlined clips its decoration to the band below the baseline,
+      // which drops the strikethrough line: draw it on top.
+      if (first.strike) {
+        final baseline = painter.computeDistanceToActualBaseline(
+          TextBaseline.alphabetic,
+        );
+        final y = offset.dy + baseline - first.fontSize * 0.3;
+        canvas.drawLine(
+          Offset(offset.dx, y),
+          Offset(offset.dx + painter.width, y),
+          Paint()
+            ..color = ink
+            ..strokeWidth = (first.fontSize * 0.06).clamp(0.5, 4.0),
+        );
+      }
     } else {
       painter.paint(canvas, offset);
     }
@@ -6253,6 +6270,7 @@ class RenderWordCanvas extends RenderBox
       kerning: first.kerning,
       bidiLevel: first.glyph.level,
       underline: first.underline,
+      strike: first.strike,
       ink: ink,
       themeFamily: _theme.fontFamily,
     ), first: first);
@@ -6277,9 +6295,12 @@ class RenderWordCanvas extends RenderBox
                   first: first,
                   themeFamily: key.themeFamily,
                   color: key.ink,
-                  decoration: key.underline == WmlUnderline.none
-                      ? TextDecoration.none
-                      : TextDecoration.underline,
+                  // Strikethrough was stored on the glyph but never painted.
+                  decoration: TextDecoration.combine([
+                    if (key.underline != WmlUnderline.none)
+                      TextDecoration.underline,
+                    if (key.strike) TextDecoration.lineThrough,
+                  ]),
                   decorationStyle: underlineStyleFor(key.underline),
                   decorationThickness: key.underline.isHeavy ? 2 : null,
                 ))
