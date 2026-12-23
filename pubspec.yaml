@@ -19,6 +19,9 @@ workspace:
   - packages/quds_mail_mime
   - packages/quds_mail_store
   - packages/quds_mail_transport
+  - packages/crispoffice_credentials
+  - packages/crispoffice_doc
+  - packages/crispoffice_cli
   - packages/quds_mail_ui
   - packages/quds_mail_ui/example
   - packages/legacy_doc_parser

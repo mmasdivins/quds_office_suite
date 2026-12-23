@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
+import 'package:quds_office_studio/studio_about.dart';
 import 'package:quds_office_studio/studio_ribbon_preferences.dart';
 import 'package:quds_office_studio/studio_settings.dart';
 import 'package:quds_office_studio/studio_settings_backend_io.dart';
@@ -55,6 +56,37 @@ StudioSettings _changed() => StudioSettings.defaults().copyWith({
 });
 
 void main() {
+  testWidgets('Windows title-bar Settings opens the About dialog', (
+    tester,
+  ) async {
+    final ribbon = StudioRibbonPreferences(persist: false);
+    await tester.binding.setSurfaceSize(const Size(1440, 1000));
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      ribbon.dispose();
+      await tester.binding.setSurfaceSize(null);
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SuiteWorkspace(
+          ribbonPreferences: ribbon,
+          settingsStore: StudioSettingsStore(
+            backend: MemoryStudioSettingsBackend(),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byKey(const ValueKey('studio-settings-about')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(StudioAboutDialog), findsOneWidget);
+    expect(find.byKey(const ValueKey('studio-settings-about')), findsNothing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
   late Directory directory;
   late File file;
 

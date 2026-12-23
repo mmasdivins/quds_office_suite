@@ -70,7 +70,7 @@ final class MailMailboxId {
   int get hashCode => Object.hash(value, account);
 }
 
-enum MailProviderKind { imap, graph, gmail, jmap, local, ews }
+enum MailProviderKind { imap, graph, gmail, jmap, local, ews, pop3 }
 
 sealed class MailRemoteIdentity {
   const MailRemoteIdentity();

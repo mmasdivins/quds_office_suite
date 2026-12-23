@@ -312,6 +312,33 @@ void main() {
     },
   );
 
+  testWidgets('the unread filter keeps the open message after it was read', (
+    tester,
+  ) async {
+    final read = [
+      const MailMessageListItem(
+        id: 'one',
+        subject: 'Alpha planning',
+        sender: 'alice@example.test',
+        isRead: true,
+      ),
+      ..._items.skip(1),
+    ];
+    await tester.pumpWidget(_app(_list()));
+    await _showFilters(tester);
+    await tester.tap(find.byKey(const ValueKey('mail-list-unread')));
+    await tester.pump();
+    await tester.pumpWidget(_app(_list(selectedId: 'one')));
+    await tester.pumpWidget(_app(_list(items: read, selectedId: 'one')));
+    expect(_row('one'), findsOneWidget);
+    await tester.pumpWidget(_app(_list(items: read, selectedId: 'three')));
+    expect(_row('one'), findsNothing);
+    expect(_row('three'), findsOneWidget);
+    // A read message that was not in the filtered list does not appear.
+    await tester.pumpWidget(_app(_list(items: read, selectedId: 'two')));
+    expect(_row('two'), findsNothing);
+  });
+
   testWidgets('structured header terms are conjunctive and use recipients', (
     tester,
   ) async {
@@ -1623,7 +1650,7 @@ void main() {
   });
 
   testWidgets(
-    'footer shows only active fetches and keeps exact counts in its tooltip',
+    'footer shows header and offline work together and reports known progress',
     (tester) async {
       final activity = ValueNotifier<MailMessageFetchStatus?>(null);
       addTearDown(activity.dispose);
@@ -1655,8 +1682,13 @@ void main() {
       );
       await tester.pump();
       expect(find.text('Fetching older mail: 6123/12800'), findsOneWidget);
-      expect(find.text('Offline 4/50'), findsNothing);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.text('Offline 4/50'), findsOneWidget);
+      expect(loadMore, findsNothing);
+      final progress = find.byType(CircularProgressIndicator);
+      expect(
+        tester.widget<CircularProgressIndicator>(progress).value,
+        6123 / 12800,
+      );
       await tester.pumpWidget(surface(150));
       expect(find.text('6.1k/12.8k'), findsOneWidget);
       expect(find.byTooltip('Fetching older mail: 6123/12800'), findsOneWidget);
@@ -1675,6 +1707,7 @@ void main() {
       );
       await tester.pump();
       expect(find.text(_strings.checkingInbox), findsOneWidget);
+      expect(tester.widget<CircularProgressIndicator>(progress).value, isNull);
       activity.value = null;
       await tester.pumpAndSettle();
       expect(find.byType(CircularProgressIndicator), findsNothing);

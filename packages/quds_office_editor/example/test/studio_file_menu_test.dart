@@ -10,6 +10,7 @@ import 'package:quds_office_editor/quds_office_editor.dart';
 import 'package:quds_office_studio/studio_about.dart';
 import 'package:quds_office_studio/studio_chrome.dart';
 import 'package:quds_office_studio/studio_desktop_menu.dart';
+import 'package:quds_office_studio/studio_pdf_surface.dart';
 import 'package:quds_office_studio/studio_ribbon_preferences.dart';
 import 'package:quds_office_studio/studio_recent_files.dart';
 import 'package:quds_office_studio/studio_settings.dart';
@@ -65,6 +66,7 @@ Future<WordEditorController> _studio(
   WidgetTester tester, {
   StudioRecentFiles? recentFiles,
   Size size = const Size(1440, 1000),
+  bool offlineMail = false,
 }) async {
   final preferences = StudioRibbonPreferences(persist: false);
   await tester.binding.setSurfaceSize(size);
@@ -79,6 +81,16 @@ Future<WordEditorController> _studio(
       home: SuiteWorkspace(
         ribbonPreferences: preferences,
         recentFiles: recentFiles,
+        mailBuilder: offlineMail
+            ? (_, chrome) => Builder(
+                builder: (context) => Column(
+                  children: [
+                    chrome(context),
+                    const Text('Offline mail fixture'),
+                  ],
+                ),
+              )
+            : null,
       ),
     ),
   );
@@ -108,61 +120,167 @@ void main() {
     StudioWindow.fullscreen = false;
   });
 
+  testWidgets('Mail and editor switches preserve each open editor', (
+    tester,
+  ) async {
+    final word = await _studio(tester, offlineMail: true);
+    word.insertText('Unsaved word edit');
+    final wordText = word.document.paragraphs.first.text;
+    await _frames(tester);
+    await tester.tap(find.byKey(const ValueKey('ribbon-tab-review')));
+    await _frames(tester);
+
+    Finder switcher(IconData icon) => find.byWidgetPredicate(
+      (widget) => widget is StudioAppSwitcher && widget.icon == icon,
+    );
+    Future<void> switchEditor(IconData icon) async {
+      await tester.tap(switcher(icon));
+      await _frames(tester);
+    }
+
+    Element? mailContent;
+    Future<void> openMail() async {
+      await tester.tap(find.byKey(const ValueKey('studio-organizer-menu')));
+      await _frames(tester);
+      await tester.tap(find.widgetWithText(CheckedPopupMenuItem<int>, 'Mail'));
+      await _frames(tester);
+      final content = find.text('Offline mail fixture').hitTestable();
+      expect(content, findsOneWidget);
+      final element = tester.element(content);
+      mailContent ??= element;
+      expect(element, same(mailContent));
+    }
+
+    final editors = <(IconData, Type, Object Function(Widget))>[
+      (
+        Icons.description_outlined,
+        QudsWordEditor,
+        (w) => (w as QudsWordEditor).controller,
+      ),
+      (
+        Icons.grid_on_outlined,
+        QudsSheetEditor,
+        (w) => (w as QudsSheetEditor).controller,
+      ),
+      (
+        Icons.slideshow_outlined,
+        QudsSlideEditor,
+        (w) => (w as QudsSlideEditor).controller,
+      ),
+      (
+        Icons.picture_as_pdf_outlined,
+        StudioPdfSurface,
+        (w) => (w as StudioPdfSurface).controller,
+      ),
+    ];
+    for (final (icon, type, controllerOf) in editors) {
+      await switchEditor(icon);
+      final editor = find.byType(type);
+      final controller = controllerOf(tester.widget(editor));
+      await openMail();
+      await switchEditor(icon);
+      expect(controllerOf(tester.widget(editor)), same(controller));
+    }
+    await switchEditor(Icons.description_outlined);
+    expect(word.document.paragraphs.first.text, wordText);
+    expect(word.canUndo, isTrue);
+    expect(
+      find.byKey(const ValueKey('ribbon-strip-word-review')),
+      findsOneWidget,
+    );
+  });
+
   testWidgets(
-    'tablet File ribbon exposes the desktop actions in every editor',
+    'blank space before the title-bar buttons drags a wide Windows window',
     (tester) async {
-      final picker = _Picker();
-      FilePicker.platform = picker;
-      await _studio(tester, size: const Size(760, 960));
-      var expectedPickers = 0;
-      for (final (label, icon) in [
-        ('Documents', Icons.description_outlined),
-        ('Spreadsheets', Icons.grid_on_outlined),
-        ('Presentations', Icons.slideshow_outlined),
-        ('PDF', Icons.picture_as_pdf_outlined),
-      ]) {
-        final switcher = find.byWidgetPredicate(
-          (widget) => widget is StudioAppSwitcher && widget.icon == icon,
-        );
-        await tester.ensureVisible(switcher);
-        await tester.tap(switcher);
-        await _frames(tester);
-        await tester.tap(find.byKey(const ValueKey('ribbon-tab-file')));
-        await _frames(tester);
-        final native = tester.widget<StudioNativeMenus>(
-          find.byType(StudioNativeMenus),
-        );
-        final actions = native.fileGroups.expand((group) => group);
-        for (final action in actions) {
-          final command = find.byKey(ValueKey('ribbon-file-${action.id}'));
-          expect(command, findsOneWidget, reason: '$label ${action.id}');
-          expect(
-            tester.widget<StudioCmd>(command).onPressed != null,
-            action.onSelected != null,
-            reason: '$label ${action.id} availability',
-          );
-        }
-        final saveAs = find.byKey(const ValueKey('ribbon-file-save-as'));
-        await tester.ensureVisible(saveAs);
-        expectedPickers++;
-        await tester.runAsync(() async {
-          await tester.tap(saveAs);
-          for (
-            var index = 0;
-            index < 160 && picker.saves < expectedPickers;
-            index++
-          ) {
-            await Future<void>.delayed(const Duration(milliseconds: 25));
-            await tester.pump();
-          }
-        });
-        await _frames(tester);
-        expect(picker.saves, expectedPickers, reason: label);
-      }
-      expect(tester.takeException(), isNull);
+      StudioWindow.supported = true;
+      const channel = MethodChannel('window_manager');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final windowCalls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        windowCalls.add(call.method);
+        if (call.method == 'isFullScreen') return false;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await _studio(tester, size: const Size(1600, 1000));
+
+      final commands = tester.getRect(
+        find.byKey(const ValueKey('studio-title-actions-scroll')),
+      );
+      final settings = tester.getRect(find.byTooltip('Settings').first);
+      expect(settings.left - commands.right, greaterThan(40));
+      await tester.dragFrom(
+        Offset(settings.left - 20, commands.center.dy),
+        const Offset(-25, 30),
+      );
+      await _frames(tester);
+      expect(
+        windowCalls.where((method) => method == 'startDragging'),
+        hasLength(1),
+      );
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
+
+  testWidgets('editor-specific ribbon tabs expose the desktop file actions', (
+    tester,
+  ) async {
+    final picker = _Picker();
+    FilePicker.platform = picker;
+    await _studio(tester, size: const Size(760, 960));
+    var expectedPickers = 0;
+    for (final (label, icon) in [
+      ('Document', Icons.description_outlined),
+      ('Workbook', Icons.grid_on_outlined),
+      ('Presentation', Icons.slideshow_outlined),
+      ('PDF', Icons.picture_as_pdf_outlined),
+    ]) {
+      final switcher = find.byWidgetPredicate(
+        (widget) => widget is StudioAppSwitcher && widget.icon == icon,
+      );
+      await tester.ensureVisible(switcher);
+      await tester.tap(switcher);
+      await _frames(tester);
+      final tab = find.byKey(const ValueKey('ribbon-tab-file'));
+      expect(
+        find.descendant(of: tab, matching: find.text(label)),
+        findsOneWidget,
+      );
+      await tester.tap(tab);
+      await _frames(tester);
+      final native = tester.widget<StudioNativeMenus>(
+        find.byType(StudioNativeMenus),
+      );
+      final actions = native.fileGroups.expand((group) => group);
+      for (final action in actions) {
+        final command = find.byKey(ValueKey('ribbon-file-${action.id}'));
+        expect(command, findsOneWidget, reason: '$label ${action.id}');
+        expect(
+          tester.widget<StudioCmd>(command).onPressed != null,
+          action.onSelected != null,
+          reason: '$label ${action.id} availability',
+        );
+      }
+      final saveAs = find.byKey(const ValueKey('ribbon-file-save-as'));
+      await tester.ensureVisible(saveAs);
+      expectedPickers++;
+      await tester.runAsync(() async {
+        await tester.tap(saveAs);
+        for (
+          var index = 0;
+          index < 160 && picker.saves < expectedPickers;
+          index++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await tester.pump();
+        }
+      });
+      await _frames(tester);
+      expect(picker.saves, expectedPickers, reason: label);
+    }
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('the Windows File menu owns Print in the window', (tester) async {
     await _studio(tester);
@@ -352,32 +470,31 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets(
-    'New confirms dirty work and clears the previous history only after discard',
+    'New keeps dirty work in its tab and starts without its history',
     (tester) async {
       final word = await _studio(tester);
       word.insertText('Unsaved ');
       await _frames(tester);
       final previous = word.document;
       await _fileAction(tester, 'new');
-      expect(find.text('Save changes?'), findsOneWidget);
-      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
-      await _frames(tester);
+      expect(find.text('Save changes?'), findsNothing);
+      final created = tester
+          .widget<QudsWordEditor>(find.byType(QudsWordEditor))
+          .controller;
+      expect(created, isNot(same(word)));
+      expect(created.isDirty, isFalse);
+      expect(created.canUndo, isFalse);
+      expect(find.text('Document1.docx'), findsWidgets);
       expect(identical(word.document, previous), isTrue);
       expect(word.isDirty, isTrue);
-      await _fileAction(tester, 'new');
-      await tester.tap(find.widgetWithText(TextButton, 'Don’t Save'));
-      await _frames(tester);
-      expect(identical(word.document, previous), isFalse);
-      expect(word.isDirty, isFalse);
-      expect(word.canUndo, isFalse);
-      expect(find.text('Document1.docx'), findsOneWidget);
+      expect(word.canUndo, isTrue);
       expect(tester.takeException(), isNull);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
   testWidgets(
-    'Open confirms the destination spreadsheet and cancellation keeps its draft',
+    'A spreadsheet that cannot be read leaves the open draft and editor alone',
     (tester) async {
       final picker = _Picker()
         ..picked = FilePickerResult(<PlatformFile>[
@@ -401,13 +518,19 @@ void main() {
       await tester.tap(find.byTooltip('Documents'));
       await _frames(tester);
       await _fileAction(tester, 'open');
-      expect(picker.opens, 1);
-      expect(
-        find.text('Save changes to "Budget.xlsx" before closing it?'),
-        findsOneWidget,
-      );
-      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      for (
+        var attempt = 0;
+        attempt < 200 && find.byType(QudsWordEditor).evaluate().isEmpty;
+        attempt++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 25));
+      }
       await _frames(tester);
+      expect(picker.opens, 1);
+      expect(find.text('Save changes?'), findsNothing);
       expect(identical(word.document, document), isTrue);
       expect(sheet.isDirty, isTrue);
       expect(sheet.cellEditor.formulaBar, 'Unsaved cell');

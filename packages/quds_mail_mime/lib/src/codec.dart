@@ -6,6 +6,7 @@ import 'package:enough_mail/mime_core.dart' as mime;
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_office_engine/quds_word_rtf.dart';
 
+part 'crypto_inspect.dart';
 part 'rtf_body.dart';
 part 'scan.dart';
 part 'transfer.dart';
@@ -75,6 +76,7 @@ final class QudsMimeCodec implements MailCodec {
             rtfPartPath: body.rtfPartPath,
           ),
           attachments: reader.attachments,
+          cryptoStatus: reader.inspectCrypto(root, plainText: body.plain),
         );
         final unsupported = reader.diagnostics.any(
           (d) =>

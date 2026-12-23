@@ -12,7 +12,9 @@ dependencies:
   crisp_link_safety_flutter:
     path: ../../crisp_link_safety_flutter
   shared_preferences: ^2.5.3
-  pointycastle: ^4.0.0
+  crispoffice_credentials: ^0.1.0
+  crispoffice_cli: ^0.1.0
+  crispoffice_doc: ^0.1.0
   ffi: ^2.1.4
   meta: ^1.17.0
   crypto: ^3.0.7
@@ -64,7 +66,7 @@ dependencies:
     path: ../../quds_mail_ui
   window_manager: ^0.5.1
   url_launcher: ^6.3.1
-  flutter_secure_storage: ^9.2.4
+  flutter_secure_storage: ^10.3.4
   package_info_plus: ^9.0.1
   calendar_view: 2.0.0
 

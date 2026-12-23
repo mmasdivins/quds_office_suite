@@ -121,6 +121,15 @@ void main() {
     expect(StudioMailRecipients.tryParse(to: padded, cc: ' '), isNull);
   });
 
+  test('one separator may follow the last recipient', () {
+    final recipients = StudioMailRecipients.tryParse(
+      to: 'one@example.test; two@example.test; ',
+      cc: 'three@example.test,',
+    );
+    expect(recipients?.to, ['one@example.test', 'two@example.test']);
+    expect(recipients?.cc, ['three@example.test']);
+  });
+
   test('empty optional groups are allowed but an empty envelope is not', () {
     expect(StudioMailRecipients.tryParse(to: ' ', cc: '', bcc: ' '), isNull);
     expect(
@@ -131,7 +140,7 @@ void main() {
 
   for (final invalid in <String>[
     ',',
-    'one@example.test,',
+    'one@example.test,,',
     ',one@example.test',
     'one@example.test;;two@example.test',
     'Name <one@example.test>',

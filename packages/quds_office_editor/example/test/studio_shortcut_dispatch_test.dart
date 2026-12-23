@@ -197,6 +197,28 @@ void main() {
     );
   }
 
+  testWidgets('Word keys for breaks, headings and links', (tester) async {
+    final word = await _studio(tester);
+    final length = word.document.paragraphs.first.text.length;
+    word.caret
+      ..logicalIndex = length
+      ..collapseSelection();
+    await _press(tester, LogicalKeyboardKey.digit2, alt: true);
+    expect(word.activeHeadingLevel, 2);
+    await _press(tester, LogicalKeyboardKey.enter, control: true);
+    var paragraphs = word.document.paragraphs.toList();
+    expect(paragraphs, hasLength(2));
+    expect(paragraphs.last.text, isEmpty);
+    expect(paragraphs.last.properties.pageBreakBefore, isTrue);
+    expect(word.pageCount, 2);
+    await _press(tester, LogicalKeyboardKey.enter, control: true, shift: true);
+    paragraphs = word.document.paragraphs.toList();
+    expect(paragraphs, hasLength(3));
+    expect(paragraphs.last.text, isEmpty);
+    await _press(tester, LogicalKeyboardKey.keyK, control: true);
+    expect(find.byType(AlertDialog), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('an explicit remap wins over the focused editor default', (
     tester,
   ) async {

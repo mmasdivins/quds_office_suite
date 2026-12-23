@@ -20,6 +20,10 @@ on:
         type: choice
         options: [none, appstore, developer-id]
         default: none
+      build_number:
+        description: Build number (required for appstore, above the last upload)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -83,6 +87,14 @@ jobs:
           set -o pipefail
           packages/quds_office_editor/example/tool/build_macos_app.sh 2>&1 \
             | tee "$LOGS/build-macos-app.log"
+      - name: Right-to-left OCR text
+        working-directory: packages/quds_office_editor/example
+        run: |
+          frameworks="$PWD/build/macos/Build/Products/Release/CrispOffice.app/Contents/Frameworks"
+          xcrun clang++ -std=c++17 -target arm64-apple-macos13.0 \
+            tool/test_macos_rtl_text.cpp tool/MailRtlText.cpp -L "$frameworks" \
+            -lcrispembed -Xlinker -rpath -Xlinker "$frameworks" -o "$RUNNER_TEMP/rtl-text"
+          "$RUNNER_TEMP/rtl-text"
       - name: spaCy bundle gate
         working-directory: packages/quds_office_editor/example
         run: |
@@ -126,7 +138,8 @@ jobs:
 
   signed:
     name: Release-signed build (${{ inputs.sign }})
-    if: github.event_name == 'workflow_dispatch' && inputs.sign != 'none'
+    # Signing secrets are used only for a manual run on main.
+    if: github.event_name == 'workflow_dispatch' && inputs.sign != 'none' && github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 150
     env:
@@ -169,6 +182,10 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           set -euo pipefail
+          # Secrets are only applied here: no value is printed, decoded
+          # material is owner-only and never lands in $LOGS or an artifact.
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/signing.p12"' EXIT
           mkdir -p "$LOGS"
           if [ "$SIGN_MODE" = appstore ]; then
             p12="$APPSTORE_P12"; password="$APPSTORE_P12_PASSWORD"; profile="$APPSTORE_PROFILE"
@@ -181,6 +198,7 @@ jobs:
           fi
           keychain="$RUNNER_TEMP/signing.keychain-db"
           keychain_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$keychain_password"
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
@@ -202,7 +220,6 @@ jobs:
               echo "::error::App Store Connect API key secrets are required for notarization."
               exit 1
             fi
-            umask 077
             printf '%s' "$ASC_KEY" | base64 -D >"$RUNNER_TEMP/notary.p8"
             {
               echo "QUDS_NOTARY_KEY=$RUNNER_TEMP/notary.p8"
@@ -213,10 +230,16 @@ jobs:
       - name: Resolve workspace
         run: flutter pub get
       - name: Build and sign
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           set -o pipefail
+          if [ "$SIGN_MODE" = appstore ] && ! [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Set build_number above the last build in App Store Connect."
+            exit 1
+          fi
           packages/quds_office_editor/example/tool/build_macos_app.sh \
-            --sign "$SIGN_MODE" --build-number "${{ github.run_number }}" 2>&1 \
+            --sign "$SIGN_MODE" --build-number "${BUILD_NUMBER:-$GITHUB_RUN_NUMBER}" 2>&1 \
             | tee "$LOGS/build-macos-app-$SIGN_MODE.log"
       - name: Verify
         run: |
@@ -254,4 +277,4 @@ jobs:
         if: always()
         run: |
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
-          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/signing.provisionprofile"
+          rm -f "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/signing.provisionprofile"

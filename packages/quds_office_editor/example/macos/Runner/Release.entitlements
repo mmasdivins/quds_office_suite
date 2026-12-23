@@ -8,7 +8,7 @@
 	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
-	<!-- Desktop OAuth binds an ephemeral loopback callback listener. -->
+	<!-- OAuth sign-in and Live MCP access listen briefly on 127.0.0.1. -->
 	<key>com.apple.security.network.server</key>
 	<true/>
 	<key>com.apple.security.files.user-selected.read-write</key>

@@ -46,11 +46,11 @@ final class _Storage extends Fake implements FlutterSecureStorage {
   @override
   Future<String?> read({
     required String key,
-    IOSOptions? iOptions,
+    AppleOptions? iOptions,
     AndroidOptions? aOptions,
     LinuxOptions? lOptions,
     WebOptions? webOptions,
-    MacOsOptions? mOptions,
+    AppleOptions? mOptions,
     WindowsOptions? wOptions,
   }) async {
     calls.add('read');
@@ -62,11 +62,11 @@ final class _Storage extends Fake implements FlutterSecureStorage {
   Future<void> write({
     required String key,
     required String? value,
-    IOSOptions? iOptions,
+    AppleOptions? iOptions,
     AndroidOptions? aOptions,
     LinuxOptions? lOptions,
     WebOptions? webOptions,
-    MacOsOptions? mOptions,
+    AppleOptions? mOptions,
     WindowsOptions? wOptions,
   }) async {
     calls.add('write');
@@ -78,11 +78,11 @@ final class _Storage extends Fake implements FlutterSecureStorage {
   @override
   Future<void> delete({
     required String key,
-    IOSOptions? iOptions,
+    AppleOptions? iOptions,
     AndroidOptions? aOptions,
     LinuxOptions? lOptions,
     WebOptions? webOptions,
-    MacOsOptions? mOptions,
+    AppleOptions? mOptions,
     WindowsOptions? wOptions,
   }) async {
     calls.add('delete');
@@ -224,6 +224,41 @@ Future<void> _connectPreset(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   _registerPlatformCredentialTests();
+  testWidgets('Mail identifies missing access to the selected keychain', (
+    tester,
+  ) async {
+    final store = StudioMailAccountsStore(
+      storage: () async => throw PlatformException(
+        code: 'custom_keychain_access_required',
+        message: 'private keychain details',
+      ),
+    );
+    final result = await store.loadAccounts();
+    expect(
+      result.problem,
+      StudioMailAccountCatalogProblem.keychainAccessRequired,
+    );
+
+    await tester.binding.setSurfaceSize(const Size(1280, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StudioMailDialog(
+          draftStoreFactory: MemoryStudioMailDrafts().open,
+          strings: _strings,
+          credentialStore: store,
+        ),
+      ),
+    );
+    await _pump(tester);
+    expect(
+      find.text(_strings.mailAccountKeychainAccessRequired),
+      findsOneWidget,
+    );
+    expect(find.text(_strings.mailAccountsLoadFailed), findsNothing);
+    expect(find.text('private keychain details'), findsNothing);
+  });
+
   test(
     'old keychain records remain readable and new preset settings round trip',
     () {
@@ -731,7 +766,7 @@ void _registerPlatformCredentialTests() {
         final args = call.arguments as Map;
         final options = args['options'] as Map;
         final key = args['key'] as String;
-        if (options['useDataProtectionKeyChain'] == 'true') {
+        if (options['usesDataProtectionKeychain'] == 'true') {
           throw PlatformException(
             code: 'Unexpected security result code',
             details: denial,

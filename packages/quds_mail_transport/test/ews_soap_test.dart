@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:quds_mail_core/quds_mail_core.dart';
+import 'package:quds_mail_transport/src/ews/calendar.dart';
 import 'package:quds_mail_transport/src/ews/configuration.dart';
 import 'package:quds_mail_transport/src/ews/errors.dart';
 import 'package:quds_mail_transport/src/ews/soap.dart';
@@ -339,35 +340,39 @@ void main() {
       expect(page.changes[2].changeKey, isNull);
     });
 
-    test(
-      'sync rejects missing state, unknown changes and excessive page counts',
-      () {
-        String sync(String changes, {String state = 'valid'}) => _response(
+    test('sync rejects missing state, unknown changes and excessive page counts', () {
+      String sync(String changes, {String state = 'valid'}) => _response(
+        'SyncFolderItems',
+        _success(
           'SyncFolderItems',
-          _success(
-            'SyncFolderItems',
-            '<m:SyncState>$state</m:SyncState>'
-                '<m:IncludesLastItemInRange>true</m:IncludesLastItemInRange>'
-                '<m:Changes>$changes</m:Changes>',
-          ),
-        );
-        expect(
-          () => _codec().sync(sync('', state: '')),
-          _failure(MailProblemCode.providerFailure),
-        );
-        expect(
-          () => _codec().sync(sync('<t:Surprise/>')),
-          _failure(MailProblemCode.providerFailure),
-        );
-        final changes =
-            '<t:Create>${_item('a')}</t:Create>'
-            '<t:Create>${_item('b')}</t:Create>';
-        expect(
-          () => _codec(const MailEwsLimits(maxPageSize: 1)).sync(sync(changes)),
-          _failure(MailProblemCode.quotaExceeded),
-        );
-      },
-    );
+          '<m:SyncState>$state</m:SyncState>'
+              '<m:IncludesLastItemInRange>true</m:IncludesLastItemInRange>'
+              '<m:Changes>$changes</m:Changes>',
+        ),
+      );
+      expect(
+        () => _codec().sync(sync('', state: '')),
+        _failure(MailProblemCode.providerFailure),
+      );
+      expect(
+        () => _codec().sync(sync('<t:Surprise/>')),
+        _failure(MailProblemCode.providerFailure),
+      );
+      final changes =
+          '<t:Create>${_item('a')}</t:Create>'
+          '<t:Create>${_item('b')}</t:Create>';
+      expect(
+        () => _codec(const MailEwsLimits(maxPageSize: 1)).sync(sync(changes)),
+        _failure(MailProblemCode.quotaExceeded),
+      );
+      // Drafts and Deleted Items folders can contain non-mail items alongside messages.
+      final mixed =
+          '<t:Create>${_item('a')}</t:Create>'
+          '<t:Create><t:Contact><t:ItemId Id="c1" ChangeKey="k1"/></t:Contact></t:Create>'
+          '<t:Create><t:CalendarItem><t:ItemId Id="e1" ChangeKey="k2"/></t:CalendarItem></t:Create>';
+      final mixedSync = _codec().sync(sync(mixed));
+      expect(mixedSync.changes.map((c) => c.id), ['a']);
+    });
 
     test('projects complete GetItem headers and observed flags', () {
       final xml = _response(
@@ -694,6 +699,272 @@ void main() {
           _failure(MailProblemCode.providerFailure),
         );
       }
+    });
+  });
+
+  group('EWS category list', () {
+    const action = 'GetUserConfiguration';
+    String list(String xml) => _response(
+      action,
+      _success(
+        action,
+        '<m:UserConfiguration><t:XmlData>'
+        '${base64.encode(utf8.encode(xml))}'
+        '</t:XmlData></m:UserConfiguration>',
+      ),
+    );
+
+    test('reads names and colors that Outlook stores', () {
+      expect(
+        _codec().categoryList(
+          list(
+            '\ufeff<?xml version="1.0"?>'
+            '<categories default="A" xmlns="CategoryList.xsd">'
+            '<category name="Prüfung &amp; Lehre" color="7" guid="{1}"/>'
+            '<category name="Ohne" color="-1"/>'
+            '<category name="ohne" color="3"/>'
+            '<category name="Neu" color="99"/>'
+            '</categories>',
+          ),
+        ),
+        [
+          (name: 'Prüfung & Lehre', color: 7),
+          (name: 'Ohne', color: null),
+          (name: 'Neu', color: null),
+        ],
+      );
+    });
+
+    test('a mailbox without a list has no categories', () {
+      final codec = _codec();
+      expect(
+        codec.categoryList(
+          _response(action, _error(action, 'ErrorItemNotFound')),
+        ),
+        isEmpty,
+      );
+      expect(
+        () => codec.categoryList(
+          _response(action, _error(action, 'ErrorAccessDenied')),
+        ),
+        throwsA(isA<EwsException>()),
+      );
+    });
+
+    test('rejects damaged lists', () {
+      for (final xml in [
+        '<other xmlns="CategoryList.xsd"/>',
+        '<!DOCTYPE x><categories xmlns="CategoryList.xsd"/>',
+        '<categories',
+      ]) {
+        expect(
+          () => _codec().categoryList(list(xml)),
+          _failure(MailProblemCode.providerFailure),
+        );
+      }
+    });
+
+    test('builds and parses EWS folder management and meeting responses', () {
+      final codec = _codec();
+      final createXml = codec.createFolder('Projects');
+      expect(createXml, contains('<m:CreateFolder>'));
+      expect(createXml, contains('Id="msgfolderroot"'));
+      expect(createXml, contains('<t:DisplayName>Projects</t:DisplayName>'));
+
+      final created = codec.createdFolder(
+        _response(
+          'CreateFolder',
+          _success(
+            'CreateFolder',
+            '<m:Folders><t:Folder><t:FolderId Id="fld-1" ChangeKey="ck-1"/>'
+                '</t:Folder></m:Folders>',
+          ),
+        ),
+      );
+      expect(created.id, 'fld-1');
+      expect(created.changeKey, 'ck-1');
+
+      final renameXml = codec.renameFolder('fld-1', 'ck-1', 'Projects 2026');
+      expect(renameXml, contains('<m:UpdateFolder>'));
+      expect(renameXml, contains('FieldURI="folder:DisplayName"'));
+      codec.folderMutation(
+        _response('UpdateFolder', _success('UpdateFolder', '')),
+        'UpdateFolder',
+      );
+
+      final deleteXml = codec.deleteFolder('fld-1');
+      expect(deleteXml, contains('DeleteType="MoveToDeletedItems"'));
+      codec.folderMutation(
+        _response('DeleteFolder', _success('DeleteFolder', '')),
+        'DeleteFolder',
+      );
+
+      final itemId = codec.calendarItemIdentity(
+        _response(
+          'GetItem',
+          _success(
+            'GetItem',
+            '<m:Items><t:CalendarItem><t:ItemId Id="mtg-1" ChangeKey="mck-1"/>'
+                '</t:CalendarItem></m:Items>',
+          ),
+        ),
+        id: 'mtg-1',
+      );
+      expect(itemId.changeKey, 'mck-1');
+
+      final acceptXml = codec.respondToMeetingInvite(
+        'mtg-1',
+        'mck-1',
+        EwsMeetingResponse.accept,
+      );
+      expect(acceptXml, contains('MessageDisposition="SendAndSaveCopy"'));
+      expect(acceptXml, contains('<t:AcceptItem>'));
+      expect(acceptXml, contains('Id="mtg-1" ChangeKey="mck-1"'));
+      codec.meetingResponseResult(
+        _response('CreateItem', _success('CreateItem', '')),
+      );
+    });
+
+    test('EWS GetUserOofSettings and SetUserOofSettings round-trip', () {
+      final codec = _codec();
+      final getXml = codec.getUserOofSettings('user@example.com');
+      expect(getXml, contains('<m:GetUserOofSettingsRequest>'));
+      expect(getXml, contains('<t:Address>user@example.com</t:Address>'));
+
+      final parsed = codec.oofSettings(
+        '<s:Envelope xmlns:s="$_s" xmlns:m="$_m" xmlns:t="$_t">'
+        '<s:Body><m:GetUserOofSettingsResponse>'
+        '<m:ResponseMessage ResponseClass="Success">'
+        '<m:ResponseCode>NoError</m:ResponseCode>'
+        '</m:ResponseMessage>'
+        '<t:OofSettings>'
+        '<t:OofState>Scheduled</t:OofState>'
+        '<t:ExternalAudience>Known</t:ExternalAudience>'
+        '<t:Duration>'
+        '<t:StartTime>2026-12-20T08:00:00Z</t:StartTime>'
+        '<t:EndTime>2026-12-25T17:00:00Z</t:EndTime>'
+        '</t:Duration>'
+        '<t:InternalReply><t:Message>Internal OOF</t:Message></t:InternalReply>'
+        '<t:ExternalReply><t:Message>External OOF</t:Message></t:ExternalReply>'
+        '</t:OofSettings>'
+        '</m:GetUserOofSettingsResponse></s:Body></s:Envelope>',
+      );
+      expect(parsed.state, MailOofState.scheduled);
+      expect(parsed.startTime, DateTime.utc(2026, 12, 20, 8));
+      expect(parsed.endTime, DateTime.utc(2026, 12, 25, 17));
+      expect(parsed.internal?.enabled, isTrue);
+      expect(parsed.internal?.body, 'Internal OOF');
+      expect(parsed.externalKnown?.enabled, isTrue);
+      expect(parsed.externalUnknown?.enabled, isFalse);
+
+      final setXml = codec.setUserOofSettings('user@example.com', parsed);
+      expect(setXml, contains('<m:SetUserOofSettingsRequest>'));
+      expect(setXml, contains('<t:OofState>Scheduled</t:OofState>'));
+      expect(
+        setXml,
+        contains('<t:ExternalAudience>Known</t:ExternalAudience>'),
+      );
+      expect(setXml, contains('<t:Message>Internal OOF</t:Message>'));
+
+      codec.setOofAck(
+        '<s:Envelope xmlns:s="$_s" xmlns:m="$_m" xmlns:t="$_t">'
+        '<s:Body><m:SetUserOofSettingsResponse>'
+        '<m:ResponseMessage ResponseClass="Success">'
+        '<m:ResponseCode>NoError</m:ResponseCode>'
+        '</m:ResponseMessage>'
+        '</m:SetUserOofSettingsResponse></s:Body></s:Envelope>',
+      );
+
+      expect(
+        () => codec.oofSettings(
+          '<s:Envelope xmlns:s="$_s" xmlns:m="$_m" xmlns:t="$_t">'
+          '<s:Body><m:GetUserOofSettingsResponse>'
+          '<m:ResponseMessage ResponseClass="Error">'
+          '<m:ResponseCode>ErrorAccessDenied</m:ResponseCode>'
+          '</m:ResponseMessage>'
+          '</m:GetUserOofSettingsResponse></s:Body></s:Envelope>',
+        ),
+        throwsA(
+          isA<EwsException>().having(
+            (e) => e.code,
+            'code',
+            MailProblemCode.permissionDenied,
+          ),
+        ),
+      );
+    });
+
+    test('EWS Notes SOAP requests and response parsers round-trip', () {
+      final codec = _codec();
+      expect(codec.getNotesFolder(), contains('Id="notes"'));
+      expect(codec.findNoteIds('notes-1', offset: 0), contains('Id="notes-1"'));
+
+      final idPage = codec.noteIdPage(
+        _response(
+          'FindItem',
+          _success(
+            'FindItem',
+            '<m:RootFolder IncludesLastItemInRange="true">'
+                '<t:Items><t:Message><t:ItemId Id="note-1" ChangeKey="nck-1"/>'
+                '</t:Message></t:Items></m:RootFolder>',
+          ),
+        ),
+      );
+      expect(idPage.items.single.id, 'note-1');
+      expect(idPage.lastPage, isTrue);
+
+      final getXml = codec.getNotes(['note-1']);
+      expect(getXml, contains('FieldURI="item:Categories"'));
+      final keys = <String, String>{};
+      final notes = codec.noteItems(
+        _response(
+          'GetItem',
+          _success(
+            'GetItem',
+            '<m:Items><t:Message>'
+                '<t:ItemId Id="note-1" ChangeKey="nck-1"/>'
+                '<t:Subject>Sprint Notes</t:Subject>'
+                '<t:Body BodyType="Text">Ship Exchange Notes</t:Body>'
+                '<t:Categories><t:String>Work</t:String></t:Categories>'
+                '<t:LastModifiedTime>2026-12-20T09:00:00Z</t:LastModifiedTime>'
+                '</t:Message></m:Items>',
+          ),
+        ),
+        changeKeys: keys,
+      );
+      expect(notes.single.subject, 'Sprint Notes');
+      expect(notes.single.body, 'Ship Exchange Notes');
+      expect(notes.single.categories, ['Work']);
+      expect(keys['note-1'], 'nck-1');
+
+      final createXml = codec.createNote(
+        'notes-1',
+        subject: 'New Note',
+        body: 'Hello',
+        categories: ['QA'],
+      );
+      expect(createXml, contains('<t:ItemClass>IPM.StickyNote</t:ItemClass>'));
+      final createdId = codec.createdNoteId(
+        _response(
+          'CreateItem',
+          _success(
+            'CreateItem',
+            '<m:Items><t:Message><t:ItemId Id="note-2" ChangeKey="nck-2"/>'
+                '</t:Message></m:Items>',
+          ),
+        ),
+      );
+      expect(createdId, 'note-2');
+
+      final updateXml = codec.updateNote(
+        'note-2',
+        'nck-2',
+        subject: 'Updated',
+        body: 'World',
+        categories: const [],
+      );
+      expect(updateXml, contains('<t:DeleteItemField>'));
+      expect(updateXml, contains('FieldURI="item:Categories"'));
     });
   });
 }

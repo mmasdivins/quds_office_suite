@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crispoffice_doc/crispoffice_device_policy.dart';
 import 'package:http/http.dart' as http;
 import 'package:quds_office_engine/quds_office_engine.dart'
     show ZoteroHttpRequest, ZoteroHttpResponse;
@@ -70,6 +71,11 @@ class StudioZoteroTransport {
   };
 
   Future<ZoteroHttpResponse> send(ZoteroHttpRequest request) async {
+    if (crispOfficeAiAndMcpRestricted) {
+      throw const StudioZoteroException(
+        'Connected Zotero tools are disabled by your device administrator.',
+      );
+    }
     final uri = request.uri;
     if (_disposed) {
       throw const StudioZoteroException('The Zotero connection is closed.');

@@ -44,6 +44,39 @@ are preserved by the Office serializers.
 
 ## Execution model
 
+### What a model receives
+
+Studio assembles the tool prompt in
+[`studio_assistant_tools.dart`](../packages/quds_office_editor/example/lib/studio_assistant_tools.dart)
+and sends the current tool descriptors as function schemas. The Word writing
+panel uses a separate prompt in
+[`studio_document_assistant_prompt.dart`](../packages/quds_office_editor/example/lib/studio_document_assistant_prompt.dart)
+with schemas for structure reads, reviewed document proposals, and optional
+web search. MCP clients discover available tools via
+`tools/list`; the workspace MCP server also sends brief instructions in
+`initialize`. An agent can request precise operation arguments with
+`office_operations`, `studio_operations`, or
+`crispoffice --json doc operations --format xlsx`. These schemas and
+`OfficeOperationCatalog` define the callable surface. Markdown guides
+document it for clients and people.
+
+Use `office_macro_compile` to turn inline `quds-json`, `vba-excel`,
+`vba-word`, or `vba-powerpoint` source into a plan in Studio or MCP.
+The portable CLI exposes the same compilation through
+`crispoffice doc compile-macro --format xlsx --language vba-excel --source report.bas`.
+The result contains the native macro, and compilation takes no document path.
+Inspect the target and use `office_validate` or the Studio plan preview
+before applying. Plain CLI output is reusable native JSON. Run a native plan
+with `doc apply` or `office_apply`. Run supported explicit VBA source with
+`doc vba` or `office_vba`. Studio's `studio_preview_plan` accepts either a
+native plan or a source envelope for local compilation and reviewed execution.
+Pass literal arguments for declared macro parameters with `parameters` in
+Studio or MCP, or `--parameters FILE` with CLI validation and application.
+Studio checks the open editor revision and applies approved plans as one
+undoable edit. Review includes every resolved operation, changed package parts,
+and a before/after sample of the current view. An operation that matches many
+objects may have effects beyond that view.
+
 ```mermaid
 flowchart TD
   Recorded["Recorded tool calls"] --> Plan["Versioned macro plan"]
@@ -628,6 +661,28 @@ proposal review and performs any subsequent user-approved work through its
 normal editor and outbox.
 
 ## MCP security and headless hosting
+
+Studio reviews each tool request locally and separately asks before sharing
+its result with the model. The file workspace offers read-only access and
+explicit permission to create new outputs. The optional automatic-read mode
+grants routine reads and successful result sharing for one Studio dialog and
+one configured endpoint. File creation, edits and productivity actions still
+require approval. The packaged MCP server starts
+read-only. `--write` enables new outputs, and `--allow-overwrite` additionally
+permits explicit `force` for a distinct output. The bundled macro languages
+have no open-file, filesystem deletion, subprocess or network operations.
+Zotero network tools require `--allow-network` in the local server. The
+grant-based productivity tools use their own review and approval path.
+
+The file root checks confine resolved paths at tool admission. An OS-level
+restricted process is required for isolation from malicious native code,
+untrusted co-tenant processes, or concurrent changes to the workspace paths.
+Create-only output publication uses a single filesystem operation that fails
+if a destination already exists. The local process still uses the host
+account's filesystem permissions. Use the
+[rootless Linux hosting profile](../tool/hosted-mcp/README.md) for a separate
+worker with read-only inputs, create-only outputs, no external network,
+and OS resource limits.
 
 The document and snapshot bridges use local stdio with launch-selected inputs.
 The live productivity bridge also presents stdio to the client. Its private

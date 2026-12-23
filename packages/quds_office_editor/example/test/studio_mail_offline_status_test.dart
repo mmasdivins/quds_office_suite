@@ -37,6 +37,7 @@ void main() {
       final history = StudioMailOfflineHistory();
       final downloads = StudioMailOfflineDownloads();
       final gate = Completer<void>();
+      final done = Completer<void>();
       addTearDown(history.dispose);
       addTearDown(downloads.dispose);
       const strings = StudioStrings(StudioLanguage.en);
@@ -71,12 +72,25 @@ void main() {
       final pending = history.prefetchRecent(mailbox, (progress) async {
         progress(0, null);
         await gate.future;
-        progress(0, retry);
+        progress(12, null);
+        await done.future;
+        progress(12, retry);
       });
       await tester.pump();
       expect(find.text(strings.mailOfflineCaching), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
       gate.complete();
+      await tester.pump();
+      expect(find.text('Saving mail offline · 12'), findsOneWidget);
+      expect(
+        tester
+            .widget<CircularProgressIndicator>(
+              find.byType(CircularProgressIndicator),
+            )
+            .value,
+        isNull,
+      );
+      done.complete();
       await pending;
       await tester.pump();
       expect(find.textContaining('Offline retry at'), findsOneWidget);

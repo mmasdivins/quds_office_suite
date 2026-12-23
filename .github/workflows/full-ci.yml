@@ -1,0 +1,29 @@
+name: Full CI
+
+# Everything, including the slow suites that pull requests skip. Runs weekly,
+# by hand, and when a pull request gets the "full-ci" label.
+on:
+  schedule:
+    - cron: '17 2 * * 1'
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'full-ci'
+    uses: ./.github/workflows/ci.yml
+    with:
+      full: true
+  fidelity:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'full-ci'
+    uses: ./.github/workflows/office-fidelity.yml
+  macros:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'full-ci'
+    uses: ./.github/workflows/office-macros.yml
+  parsers:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'full-ci'
+    uses: ./.github/workflows/parser-security.yml

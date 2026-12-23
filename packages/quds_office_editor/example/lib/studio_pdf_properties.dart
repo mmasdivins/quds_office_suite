@@ -6,6 +6,7 @@ import 'package:intl/intl.dart' show NumberFormat;
 import 'package:quds_office_engine/pdf_file.dart'
     show PdfConformanceInspection, PdfDocInfo, PdfFile, pdfCosNumber;
 
+import 'studio_keyboard_dialog.dart';
 import 'studio_pdf_standards.dart';
 import 'studio_pdf_signatures.dart';
 
@@ -34,9 +35,8 @@ Future<void> showStudioPdfProperties(
   int currentPage = 0,
   bool hasUnsavedChanges = false,
   FutureOr<void> Function(StudioPdfPropertiesEdit)? onApply,
-}) => showDialog<void>(
+}) => showStudioKeyboardDialog<void>(
   context: context,
-  barrierDismissible: false,
   builder: (_) => _PdfPropertiesDialog(
     file: file,
     canEdit: canEdit,
@@ -535,28 +535,33 @@ class _PdfPropertiesDialogState extends State<_PdfPropertiesDialog>
           for (final field in _PdfMetadataField.values)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
-              child: TextFormField(
-                key: ValueKey('pdf-properties-${field.name}'),
-                controller: _fields[field],
-                focusNode: _focus[field],
-                autofocus: _editable && field == _PdfMetadataField.title,
-                readOnly: !_editable || _applying,
-                enableInteractiveSelection: _copyAllowed,
-                textInputAction: TextInputAction.done,
-                textDirection: field == _PdfMetadataField.language
-                    ? TextDirection.ltr
-                    : null,
-                decoration: InputDecoration(
-                  labelText: _label(field),
-                  hintText: field == _PdfMetadataField.language
-                      ? 'en-US'
+              child: studioSubmitOnEnter(
+                controller: _fields[field]!,
+                canSubmit: () => _editable && !_applying,
+                submit: _apply,
+                child: TextFormField(
+                  key: ValueKey('pdf-properties-${field.name}'),
+                  controller: _fields[field],
+                  focusNode: _focus[field],
+                  autofocus: _editable && field == _PdfMetadataField.title,
+                  readOnly: !_editable || _applying,
+                  enableInteractiveSelection: _copyAllowed,
+                  textInputAction: TextInputAction.done,
+                  textDirection: field == _PdfMetadataField.language
+                      ? TextDirection.ltr
                       : null,
-                  border: const OutlineInputBorder(),
+                  decoration: InputDecoration(
+                    labelText: _label(field),
+                    hintText: field == _PdfMetadataField.language
+                        ? 'en-US'
+                        : null,
+                    border: const OutlineInputBorder(),
+                  ),
+                  validator: (_) =>
+                      _editable ? _fieldError(field, _value(field)) : null,
+                  onChanged: (_) => setState(() => _error = null),
+                  onFieldSubmitted: _editable ? (_) => _apply() : null,
                 ),
-                validator: (_) =>
-                    _editable ? _fieldError(field, _value(field)) : null,
-                onChanged: (_) => setState(() => _error = null),
-                onFieldSubmitted: _editable ? (_) => _apply() : null,
               ),
             ),
         ],

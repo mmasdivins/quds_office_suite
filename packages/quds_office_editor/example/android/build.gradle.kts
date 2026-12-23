@@ -19,6 +19,8 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+apply(from = "cargokit_gradle9_compat.gradle")
+
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }

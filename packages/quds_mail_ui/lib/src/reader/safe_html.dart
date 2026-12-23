@@ -37,7 +37,9 @@ MailSafeHtml sanitizeMailHtml(String source, {required MailReadBudget budget}) {
   try {
     final document = html_parser.parse(source);
     final styles = <String>[];
+    final rules = _MailStyleRules();
     for (final element in document.querySelectorAll('style').take(64)) {
+      rules.add(element.text);
       final css = _safeCss(element.text);
       if (css == null || css.trim().isEmpty) {
         blocked++;
@@ -102,6 +104,11 @@ MailSafeHtml sanitizeMailHtml(String source, {required MailReadBudget budget}) {
           return;
         }
         final attributes = _safeAttributes(node);
+        final ruled = rules.styleFor(tag, node.classes);
+        if (ruled.isNotEmpty) {
+          final own = attributes['style'];
+          attributes['style'] = own == null ? ruled : '$ruled;$own';
+        }
         output.write('<$tag');
         for (final entry in attributes.entries) {
           output.write(' ${entry.key}="');
@@ -162,6 +169,93 @@ MailSafeHtml sanitizeMailHtml(String source, {required MailReadBudget budget}) {
 final class _SafeHtmlReject implements Exception {
   const _SafeHtmlReject(this.message);
   final String message;
+}
+
+/// Simple rules from the message's own style sheets, such as
+/// `p.MsoNormal { margin: 0 }`.
+///
+/// The Flutter HTML widget ignores style sheets, so matching rules are copied
+/// to each element's inline style. Only tag and class selectors and harmless
+/// text properties are used.
+final class _MailStyleRules {
+  static const _maxRules = 2000;
+  static final _comment = RegExp(r'/\*.*?\*/|<!--|-->', dotAll: true);
+  static final _selector = RegExp(r'^([a-z][a-z0-9]*)?(?:\.([\w-]{1,128}))?$');
+  static final _property = RegExp(
+    r'^(?:color|background-color|font-(?:family|size|style|weight)|'
+    r'text-align|text-decoration(?:-line)?|vertical-align|'
+    r'(?:margin|padding)(?:-(?:top|right|bottom|left))?)$',
+  );
+  static final _value = RegExp(r'''^[#\w,.%"' -]{1,256}$''');
+  static final _color = RegExp(
+    r'^(?:#[0-9a-f]{3,8}|[a-z]{3,32}|rgba?\([0-9., %]{1,48}\))$',
+  );
+
+  final _styles = <String, String>{};
+  var _count = 0;
+
+  void add(String source) {
+    if (source.length > 64 * 1024) return;
+    final css = source.replaceAll(_comment, ' ');
+    var index = 0;
+    while (_count < _maxRules) {
+      final open = css.indexOf('{', index);
+      if (open < 0) return;
+      // A statement such as @import ends before the next selector starts.
+      final head = css.substring(index, open).split(';').last.trim();
+      var close = open + 1;
+      for (var depth = 1; close < css.length; close++) {
+        final unit = css.codeUnitAt(close);
+        if (unit == 0x7b) depth++;
+        if (unit == 0x7d && --depth == 0) break;
+      }
+      if (close >= css.length) return;
+      index = close + 1;
+      _count++;
+      // Conditional rules such as @media do not necessarily apply here.
+      if (head.startsWith('@')) continue;
+      final declarations = _declarations(css.substring(open + 1, close));
+      if (declarations.isEmpty) continue;
+      for (final part in head.split(',').take(64)) {
+        final match = _selector.firstMatch(part.trim());
+        if (match == null || match[0]!.isEmpty) continue;
+        final old = _styles[match[0]!];
+        _styles[match[0]!] = old == null ? declarations : '$old;$declarations';
+      }
+    }
+  }
+
+  static String _declarations(String block) {
+    final result = <String>[];
+    for (final declaration in block.split(';').take(64)) {
+      final colon = declaration.indexOf(':');
+      if (colon < 0) continue;
+      var name = declaration.substring(0, colon).trim().toLowerCase();
+      final value = declaration
+          .substring(colon + 1)
+          .replaceAll(RegExp(r'!\s*important', caseSensitive: false), '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (name == 'background') name = 'background-color';
+      if (!_property.hasMatch(name)) continue;
+      final valid = name.endsWith('color')
+          ? _color.hasMatch(value.toLowerCase())
+          : _value.hasMatch(value);
+      if (valid) result.add('$name:$value');
+    }
+    return result.join(';');
+  }
+
+  /// Less specific rules come first, so that later ones override them.
+  String styleFor(String tag, Iterable<String> classes) {
+    if (_styles.isEmpty) return '';
+    final names = classes.take(16).toList();
+    return [
+      ?_styles[tag],
+      for (final name in names) ?_styles['.$name'],
+      for (final name in names) ?_styles['$tag.$name'],
+    ].join(';');
+  }
 }
 
 const _baseCss = '''

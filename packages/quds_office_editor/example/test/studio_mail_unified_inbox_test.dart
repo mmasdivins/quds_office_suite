@@ -590,6 +590,77 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('opening an unread message in Unified Inbox marks it read', (
+    tester,
+  ) async {
+    final inbox = _inbox('work');
+    final source = StudioMailUnifiedInboxSource();
+    addTearDown(source.dispose);
+    final header = _header(
+      inbox,
+      'Unread test',
+      3,
+    ).copyWith(flags: const MailMessageFlags(isFlagged: false, isRead: false));
+    final cache = _Cache();
+    final actions = <MailBulkFlagAction>[];
+    source.attach(
+      inbox,
+      label: 'Work account',
+      store: cache,
+      refresh: () async {},
+      flagCommand: (identity, action) async {
+        expect(identity, header.remote);
+        actions.add(action);
+        final plan = MailBulkFlagPlan(
+          id: 'opened-unified',
+          mailbox: inbox,
+          messages: [header.remote],
+          action: action,
+        );
+        return MailBulkFlagReport.restore(
+          plan: plan,
+          stopReason: null,
+          results: [
+            MailBulkFlagItemResult(
+              operation: plan.operationAt(0),
+              outcome: MailBulkFlagOutcome.confirmed,
+            ),
+          ],
+        );
+      },
+    );
+    source.update(inbox, [header], hasOlder: false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StudioMailUnifiedInbox(
+            strings: const StudioStrings(StudioLanguage.en),
+            active: true,
+            accounts: [(source: source, fallback: 'Work', openAccount: () {})],
+            accountMenu: const SizedBox.shrink(),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Unread test'));
+    await tester.pump();
+    expect(actions, isEmpty);
+    cache.reply.complete(
+      MailMessage(
+        raw: MailBytes(Uint8List(0)),
+        envelope: header.envelope,
+        body: const MailBody(plainText: 'Opened body'),
+        localId: StudioMailUnifiedInboxSource.merge([source]).single.header.id,
+        remoteIdentity: header.remote,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(actions, [MailBulkFlagAction.markRead]);
+    await tester.tap(find.byTooltip('Message actions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mark as unread'), findsOneWidget);
+  });
+
   testWidgets('merges scoped Inbox rows and reads from their own caches', (
     tester,
   ) async {

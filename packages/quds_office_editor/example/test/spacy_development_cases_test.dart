@@ -20,7 +20,9 @@ void main() {
       for (final item in manifest['cases'] as List) (item as Map)['id'],
     ]);
     for (final item in cases) {
-      final bytes = File('$root/${item['id']}/case.json').readAsBytesSync();
+      // The "nul" case is stored as "_nul": Windows reserves the plain name.
+      final directory = item['id'] == 'nul' ? '_nul' : item['id'];
+      final bytes = File('$root/$directory/case.json').readAsBytesSync();
       expect(sha256.convert(bytes).toString(), item['case_sha256']);
       final reference = jsonDecode(utf8.decode(bytes)) as Map;
       expect(item['text'], (reference['case'] as Map)['text']);

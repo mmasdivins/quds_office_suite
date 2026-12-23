@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
 
+import 'studio_keyboard_dialog.dart';
+
 Future<bool> showStudioPdfPassword(
   BuildContext context, {
   required String name,
   required String Function(String, String, String) t,
   required Future<bool> Function(String) unlock,
 }) async =>
-    await showDialog<bool>(
+    await showStudioKeyboardDialog<bool>(
       context: context,
-      barrierDismissible: false,
       builder: (_) => _PdfPasswordDialog(name: name, t: t, unlock: unlock),
     ) ??
     false;
@@ -87,23 +88,27 @@ class _PdfPasswordDialogState extends State<_PdfPasswordDialog> {
             children: [
               Text(widget.name, maxLines: 2, overflow: TextOverflow.ellipsis),
               const SizedBox(height: 12),
-              TextField(
-                key: const ValueKey('pdf-open-password'),
+              studioSubmitOnEnter(
                 controller: _password,
-                focusNode: _focus,
-                autofocus: true,
-                readOnly: _busy,
-                obscureText: true,
-                autocorrect: false,
-                enableSuggestions: false,
-                keyboardType: TextInputType.visiblePassword,
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) => _submit(),
-                decoration: InputDecoration(
-                  labelText: t('Password', 'Passwort', 'كلمة المرور'),
-                  errorText: _error,
-                  errorMaxLines: 3,
-                  border: const OutlineInputBorder(),
+                submit: _submit,
+                child: TextField(
+                  key: const ValueKey('pdf-open-password'),
+                  controller: _password,
+                  focusNode: _focus,
+                  autofocus: true,
+                  readOnly: _busy,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  keyboardType: TextInputType.visiblePassword,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _submit(),
+                  decoration: InputDecoration(
+                    labelText: t('Password', 'Passwort', 'كلمة المرور'),
+                    errorText: _error,
+                    errorMaxLines: 3,
+                    border: const OutlineInputBorder(),
+                  ),
                 ),
               ),
               if (_busy) ...[

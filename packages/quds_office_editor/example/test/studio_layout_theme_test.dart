@@ -562,19 +562,33 @@ void main() {
         () => credentialSelection.select(previousMode, path: previousPath),
       );
       await _studio(tester);
-      final mail = find.byWidgetPredicate(
-        (w) => w is StudioAppSwitcher && w.label == 'Mail',
-      );
-      await tester.tap(mail);
+      Future<void> openMail() async {
+        await tester.tap(_key('studio-organizer-menu'));
+        await _frames(tester);
+        final item = find.widgetWithText(CheckedPopupMenuItem<int>, 'Mail');
+        final ribbon = find.descendant(
+          of: find.byType(StudioMailDialog),
+          matching: find.byType(StudioRibbonSurface),
+        );
+        await tester.runAsync(() async {
+          await tester.tap(item);
+          await _frames(tester);
+          for (
+            var attempt = 0;
+            attempt < 120 && ribbon.evaluate().isEmpty;
+            attempt++
+          ) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+            await tester.pump();
+          }
+        });
+        await _frames(tester);
+      }
+
+      await openMail();
       await _frames(tester);
       await tester.pump(const Duration(milliseconds: 600));
       expect(tester.takeException(), isNull);
-      final selected = tester.widget<StudioAppSwitcher>(
-        find.byWidgetPredicate(
-          (w) => w is StudioAppSwitcher && w.label == 'Mail' && w.selected,
-        ),
-      );
-      expect(selected.selected, isTrue);
       final mailDialog = find.byType(StudioMailDialog);
       final mailPrimary = Theme.of(
         tester.element(mailDialog),
@@ -587,26 +601,21 @@ void main() {
       expect(find.text('Credential storage'), findsNothing);
       final ribbon = find.descendant(
         of: mailDialog,
-        matching: find.byType(StudioRibbonStrip),
+        matching: find.byType(StudioRibbonSurface),
       );
       expect(ribbon, findsOneWidget);
       expect(
-        find.descendant(
-          of: mailDialog,
-          matching: find.byType(StudioTabChip),
-        ),
+        find.descendant(of: mailDialog, matching: find.byType(StudioTabChip)),
         findsNothing,
       );
       expect(
         tester.getTopLeft(ribbon).dy,
         greaterThanOrEqualTo(tester.getBottomLeft(trafficLightSpace).dy),
       );
-      final close = find.descendant(
-        of: ribbon,
-        matching: find.byTooltip('Close'),
+      final documents = find.byWidgetPredicate(
+        (w) => w is StudioAppSwitcher && w.icon == Icons.description_outlined,
       );
-      expect(close, findsOneWidget);
-      await tester.tap(close);
+      await tester.tap(documents);
       await _frames(tester);
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.byType(QudsWordEditor), findsOneWidget);
@@ -616,8 +625,7 @@ void main() {
       await tester.tap(presentations);
       await _frames(tester);
       expect(tester.widget<StudioAppSwitcher>(presentations).selected, isTrue);
-      await tester.tap(mail);
-      await _frames(tester);
+      await openMail();
       expect(
         Theme.of(tester.element(mailDialog)).colorScheme.primary,
         mailPrimary,

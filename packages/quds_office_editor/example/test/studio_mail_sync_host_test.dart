@@ -634,7 +634,7 @@ void main() {
 
   for (final kind in [MailProviderKind.gmail, MailProviderKind.graph]) {
     testWidgets(
-      '${kind.name} automatic retention uses a separate connection and continues after an unchanged poll',
+      '${kind.name} automatic retention saves the list over a separate connection in one pass',
       (tester) async {
         final harness = await _fixture(tester, kind);
         harness.automaticBodies = true;
@@ -686,7 +686,7 @@ void main() {
         await _until(
           tester,
           () =>
-              offline.bodyReads == 12 && offline.bodyLease?.isCurrent == false,
+              offline.bodyReads == 14 && offline.bodyLease?.isCurrent == false,
         );
 
         await tester.tap(_key('studio-mail-account-settings'));
@@ -699,12 +699,8 @@ void main() {
           startsWith('Last checked '),
         );
         await tester.tap(find.text('Check now'));
-        await _until(
-          tester,
-          () =>
-              offline.bodyReads == 14 && offline.bodyLease?.isCurrent == false,
-        );
-        expect(foreground.headerReads, 2);
+        await _until(tester, () => foreground.headerReads == 2);
+        expect(offline.bodyReads, 14, reason: 'Saved bodies stay saved.');
         expect(foreground.bodyReads, 1);
         expect(find.byType(MailMessageView), findsOneWidget);
 

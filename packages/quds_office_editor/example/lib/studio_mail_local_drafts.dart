@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
 
+import 'studio_keyboard_dialog.dart';
 import 'studio_mail_compose.dart';
 import 'studio_mail_compose_tools.dart';
 import 'studio_mail_draft_store.dart';
@@ -186,9 +187,8 @@ class _StudioMailLocalDraftsDialogState
             identical(store, _store) &&
             catalog.selectedDraftId == draftId &&
             catalog.selectionEpoch == epoch;
-        await showDialog<StudioMailDraft>(
+        await showStudioKeyboardDialog<StudioMailDraft>(
           context: context,
-          barrierDismissible: false,
           builder: (_) => StudioMailComposeDialog(
             strings: widget.strings,
             from: widget.sender,
@@ -201,7 +201,8 @@ class _StudioMailLocalDraftsDialogState
             },
             isComposeToolsCurrent: currentDraft,
             loadRecentRecipients: studioMailRecentRecipientLoader(
-              mailbox, isCurrent: currentDraft,
+              mailbox,
+              isCurrent: currentDraft,
             ),
             onClearMailCache: mailbox == null
                 ? null

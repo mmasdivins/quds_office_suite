@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'credentials/biometric_secret_store.dart';
+import 'studio_keyboard_dialog.dart';
 import 'studio_credential_biometric_strings.dart';
 import 'studio_credential_storage.dart';
 import 'studio_strings.dart';
@@ -45,9 +46,8 @@ Future<StudioVaultUnlockOutcome> unlockStudioCredentialVault(
   }
   if (!context.mounted) return StudioVaultUnlockOutcome.cancelled;
   final usable = availability == BiometricUnlockAvailability.available;
-  return await showDialog<StudioVaultUnlockOutcome>(
+  return await showStudioKeyboardDialog<StudioVaultUnlockOutcome>(
         context: context,
-        barrierDismissible: false,
         builder: (_) => StudioVaultUnlockDialog(
           manager: manager,
           strings: strings,
@@ -196,14 +196,20 @@ class _StudioVaultUnlockDialogState extends State<StudioVaultUnlockDialog> {
                   ),
                 ),
               const SizedBox(height: 12),
-              TextField(
-                key: const ValueKey('studio-mail-vault-password'),
+              studioSubmitOnEnter(
                 controller: _password,
-                obscureText: true,
-                autofocus: true,
-                enabled: !_busy,
-                onSubmitted: (_) => _unlock(),
-                decoration: const InputDecoration(labelText: 'Master password'),
+                submit: _unlock,
+                child: TextField(
+                  key: const ValueKey('studio-mail-vault-password'),
+                  controller: _password,
+                  obscureText: true,
+                  autofocus: true,
+                  enabled: !_busy,
+                  onSubmitted: (_) => _unlock(),
+                  decoration: const InputDecoration(
+                    labelText: 'Master password',
+                  ),
+                ),
               ),
               if (_offerTouchId)
                 CheckboxListTile(

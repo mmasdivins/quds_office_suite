@@ -2,7 +2,38 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException;
 import 'package:quds_mail_core/quds_mail_core.dart';
+
+export 'studio_activesync_state_store_stub.dart'
+    if (dart.library.io) 'studio_activesync_state_store_native.dart';
+
+bool get studioSupportsExchangeDevicePolicies => !kIsWeb;
+
+const _exchangePolicy = MethodChannel('crispoffice/exchange-policy');
+
+Future<bool> verifyStudioExchangeInactivityLock(Duration timeout) =>
+    _exchangeDeviceLock('checkInactivityLock', timeout);
+
+Future<bool> applyStudioExchangeInactivityLock(Duration timeout) =>
+    _exchangeDeviceLock('applyInactivityLock', timeout);
+
+Future<bool> _exchangeDeviceLock(String method, Duration timeout) async {
+  if (!studioSupportsExchangeDevicePolicies) return false;
+  try {
+    return await _exchangePolicy.invokeMethod<bool>(
+          method,
+          timeout.inSeconds,
+        ) ??
+        false;
+  } on PlatformException {
+    return false;
+  } on MissingPluginException {
+    return false;
+  }
+}
 
 final class StudioEwsCredentials implements MailCredentialStore {
   const StudioEwsCredentials(this.reference, this.readPassword);

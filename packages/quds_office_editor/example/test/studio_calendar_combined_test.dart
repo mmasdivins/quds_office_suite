@@ -57,6 +57,7 @@ final class _ExchangeReader implements EwsCalendarReader {
   var activeReads = 0;
   var reads = 0;
   Completer<void>? pauseAgenda;
+  TaskProblemCode? discoveryFailure;
 
   String? get appointmentRevision => null;
   String get appointmentTitle => 'Exchange appointment';
@@ -70,6 +71,9 @@ final class _ExchangeReader implements EwsCalendarReader {
     final secret = await credentials.load(configuration.credential);
     final record = (secret as MailSuccess<MailCredentialRecord?>).value;
     expectSync(utf8.decode(record!.opaqueData.bytes), 'exchange-secret');
+    if (discoveryFailure case final code?) {
+      return TaskFailure(TaskProblem(code));
+    }
     return TaskSuccess([
       EwsCalendar(
         id: TaskListId('main', account: account),
@@ -111,7 +115,7 @@ final class _ExchangeReader implements EwsCalendarReader {
 }
 
 final class _ExchangeWriter extends _ExchangeReader
-    implements EwsCalendarCategoryWriter {
+    implements EwsCalendarCategoryWriter, EwsCategoryListReader {
   _ExchangeWriter(super.account, super.configuration, super.credentials);
 
   @override
@@ -124,6 +128,14 @@ final class _ExchangeWriter extends _ExchangeReader
   @override
   List<String> get appointmentCategories =>
       savedCategories ?? const ['Original category'];
+
+  @override
+  Future<TaskResult<List<EwsCategory>>> categoryList(
+    MailOperationLease lease,
+  ) async => const TaskSuccess([
+    (name: 'Teaching', color: 7),
+    (name: 'Travel', color: null),
+  ]);
 
   @override
   bool get canDeleteAppointments => false;
@@ -175,7 +187,128 @@ final class _ExchangeWriter extends _ExchangeReader
   }) async => throw StateError('Unexpected deletion');
 }
 
+final class _ExchangeMeetingResponder extends _ExchangeWriter
+    implements EwsCalendarMeetingResponder {
+  _ExchangeMeetingResponder(
+    super.account,
+    super.configuration,
+    super.credentials,
+  );
+
+  final responses = <(TaskListId, EwsCalendarEvent, EwsMeetingResponse)>[];
+
+  @override
+  Future<TaskResult<List<EwsCalendarEvent>>> agenda(
+    TaskListId calendar, {
+    required DateTime start,
+    required DateTime end,
+    required MailOperationLease lease,
+  }) async {
+    reads++;
+    return TaskSuccess([
+      EwsCalendarEvent(
+        id: 'meeting-invite-1',
+        title: 'Weekly Sync Invite',
+        start: DateTime.utc(2026, 11, 25, 14),
+        end: DateTime.utc(2026, 11, 25, 15),
+        location: 'Room A',
+        isMeeting: true,
+      ),
+    ]);
+  }
+
+  @override
+  Future<TaskResult<String?>> respondToMeetingInvite(
+    TaskListId calendar,
+    EwsCalendarEvent observed,
+    EwsMeetingResponse response,
+    MailOperationLease lease,
+  ) async {
+    responses.add((calendar, observed, response));
+    return const TaskSuccess('cal-accepted-1');
+  }
+}
+
 void main() {
+  testWidgets(
+    'matching ActiveSync calendars absorb only the refused EWS duplicate',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = StudioCredentialStorage(
+        systemStorageFactory: () async => InMemorySecureStorage(),
+      );
+      addTearDown(storage.dispose);
+
+      StudioOrganizerExchangeRoute connect(
+        String endpoint,
+        String domain,
+        String username,
+      ) {
+        final identity = StudioMailDraftAccount(
+          provider: 'ews',
+          endpoint: endpoint,
+          login: jsonEncode([domain, username]),
+          sender: 'work@example.test',
+        );
+        final route = StudioOrganizerExchangeRoute(
+          identity,
+          username,
+          domain,
+          MailEwsAuthentication.basic,
+          () async => 'exchange-secret',
+        );
+        addTearDown(registerStudioOrganizerExchange(route));
+        return route;
+      }
+
+      final legacy = connect(
+        'https://exchange.example.test/EWS/Exchange.asmx',
+        'WORK',
+        'user',
+      );
+      final activeSync = connect(
+        'https://exchange.example.test/Microsoft-Server-ActiveSync',
+        '',
+        r'WORK\user',
+      );
+      final readAccounts = <TaskAccountId>{};
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StudioCalendarPage(
+            title: 'Calendar',
+            chromeBuilder: (_) => const SizedBox.shrink(),
+            openConnections: () {},
+            initialDate: DateTime(2026, 11, 25),
+            credentialStorage: storage,
+            openEwsReader: (account, configuration, credentials) {
+              readAccounts.add(account);
+              return _ExchangeReader(account, configuration, credentials)
+                ..discoveryFailure = configuration.usesActiveSync
+                    ? null
+                    : TaskProblemCode.permissionDenied;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(readAccounts, {legacy.taskId, activeSync.taskId});
+      expect(find.text('Exchange appointment'), findsOneWidget);
+      final warning = find.text('One calendar source could not load');
+      expect(warning, findsNothing);
+
+      final other = connect(
+        'https://other.example.test/EWS/Exchange.asmx',
+        'WORK',
+        'user',
+      );
+      await tester.pumpAndSettle();
+      expect(readAccounts, contains(other.taskId));
+      expect(find.text('Exchange appointment'), findsOneWidget);
+      expect(warning, findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets(
     'a verified Mail Exchange session supplies Calendar without a Tasks record',
     (tester) async {
@@ -601,17 +734,103 @@ void main() {
       find.widgetWithText(TextField, 'Title'),
       'Changed appointment',
     );
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Categories'),
-      'New category',
-    );
+    final field = find.widgetWithText(TextField, 'Categories');
+    Finder chip(String name) => find.widgetWithText(FilterChip, name);
+    expect(tester.widget<FilterChip>(chip('Original category')).selected, true);
+    expect(tester.widget<FilterChip>(chip('Teaching')).selected, false);
+
+    // Typing filters the list, but keeps what is selected.
+    await tester.enterText(field, 'teach');
+    await tester.pumpAndSettle();
+    expect(chip('Travel'), findsNothing);
+    expect(chip('Original category'), findsOneWidget);
+    await tester.ensureVisible(chip('Teaching'));
+    await tester.pumpAndSettle();
+    await tester.tap(chip('Teaching'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    await tester.ensureVisible(chip('Original category'));
+    await tester.pumpAndSettle();
+    await tester.tap(chip('Original category'));
+    await tester.pumpAndSettle();
+
+    // A known name keeps its spelling. An unconfirmed one is saved as well.
+    await tester.enterText(field, 'TRAVEL');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, 'New category');
     await tester.tap(find.text('Save event'));
     await tester.pumpAndSettle();
     expect(find.text('Changed appointment'), findsOneWidget);
     await tester.tap(find.text('Changed appointment'));
     await tester.pumpAndSettle();
-    expect(find.text('New category'), findsOneWidget);
+    expect(find.text('Teaching, Travel, New category'), findsOneWidget);
   });
+  testWidgets('the list starts today and can show past events', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final vault = InMemorySecureStorage();
+    await vault.write(
+      studioTasksAccountsKey,
+      jsonEncode({
+        'active': ['ews', 'work'],
+        'accounts': [
+          {
+            'id': 'work',
+            'provider': 'ews',
+            'url': 'https://exchange.example.test/EWS/Exchange.asmx',
+            'login': 'work-login',
+            'domain': 'WORK',
+            'secret': 'exchange-secret',
+          },
+        ],
+      }),
+    );
+    final storage = StudioCredentialStorage(
+      systemStorageFactory: () async => vault,
+    );
+    addTearDown(storage.dispose);
+    Future<void> show(DateTime now) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StudioCalendarPage(
+            key: ValueKey(now),
+            title: 'Calendar',
+            chromeBuilder: (_) => const SizedBox.shrink(),
+            openConnections: () {},
+            initialDate: DateTime(2026, 11, 25),
+            now: () => now,
+            credentialStorage: storage,
+            openEwsReader: _ExchangeReader.new,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final event = find.text('Exchange appointment');
+    await show(DateTime(2026, 11, 1, 12));
+    expect(event, findsOneWidget);
+    expect(find.byTooltip('Show past events'), findsNothing);
+
+    await show(DateTime(2026, 11, 30, 12));
+    expect(event, findsNothing);
+    expect(find.text('No more events this month.'), findsOneWidget);
+    await tester.ensureVisible(find.byTooltip('Show past events'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Show past events'));
+    await tester.pumpAndSettle();
+    expect(event, findsOneWidget);
+    await tester.ensureVisible(find.byTooltip('Hide past events'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Hide past events'));
+    await tester.pumpAndSettle();
+    expect(event, findsNothing);
+
+    // A past month that the user opens is complete.
+    await show(DateTime(2026, 12, 14));
+    expect(event, findsOneWidget);
+  });
+
   testWidgets('New event starts on the day selected in the month grid', (
     tester,
   ) async {
@@ -705,4 +924,123 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Agenda item 6'), findsNothing);
   });
+
+  testWidgets(
+    'loads live Mail Exchange calendar even when the credential store throws',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      SharedPreferences.setMockInitialValues({});
+      final storage = StudioCredentialStorage(
+        systemStorageFactory: () async =>
+            throw StateError('Keychain grant missing'),
+      );
+      final identity = StudioMailDraftAccount(
+        provider: 'ews',
+        endpoint: 'https://exchange.example.test/EWS/Exchange.asmx',
+        login: jsonEncode(['WORK', 'work-login']),
+        sender: 'work@example.test',
+      );
+      final release = registerStudioOrganizerExchange(
+        StudioOrganizerExchangeRoute(
+          identity,
+          'work-login',
+          'WORK',
+          MailEwsAuthentication.ntlm,
+          () async => 'exchange-secret',
+        ),
+      );
+      addTearDown(release);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StudioCalendarPage(
+              title: 'Calendar',
+              chromeBuilder: (_) => const SizedBox.shrink(),
+              openConnections: () {},
+              credentialStorage: storage,
+              now: () => DateTime(2026, 11, 25),
+              openEwsReader: (account, configuration, credentials) =>
+                  _ExchangeReader(account, configuration, credentials),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Calendar could not load.'), findsNothing);
+      expect(find.text('Exchange appointment'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'responds to Exchange meeting invites from Calendar event details',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      SharedPreferences.setMockInitialValues({});
+      final storage = StudioCredentialStorage(
+        systemStorageFactory: () async => InMemorySecureStorage(),
+      );
+      addTearDown(storage.dispose);
+      final identity = StudioMailDraftAccount(
+        provider: 'ews',
+        endpoint: 'https://exchange.example.test/Microsoft-Server-ActiveSync',
+        login: jsonEncode(['WORK', 'work-login']),
+        sender: 'work@example.test',
+      );
+      final release = registerStudioOrganizerExchange(
+        StudioOrganizerExchangeRoute(
+          identity,
+          'work-login',
+          'WORK',
+          MailEwsAuthentication.basic,
+          () async => 'exchange-secret',
+        ),
+      );
+      addTearDown(release);
+      late _ExchangeMeetingResponder responder;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StudioCalendarPage(
+              title: 'Calendar',
+              chromeBuilder: (_) => const SizedBox.shrink(),
+              openConnections: () {},
+              credentialStorage: storage,
+              initialDate: DateTime(2026, 11, 25),
+              now: () => DateTime(2026, 11, 25),
+              openEwsReader: (account, configuration, credentials) =>
+                  responder = _ExchangeMeetingResponder(
+                    account,
+                    configuration,
+                    credentials,
+                  ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Weekly Sync Invite'), findsOneWidget);
+      await tester.tap(find.text('Weekly Sync Invite').first);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('calendar-meeting-accept')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('calendar-meeting-tentative')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('calendar-meeting-decline')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('calendar-meeting-accept')));
+      await tester.pumpAndSettle();
+      expect(responder.responses, hasLength(1));
+      expect(responder.responses.single.$2.id, 'meeting-invite-1');
+      expect(responder.responses.single.$3, EwsMeetingResponse.accept);
+      expect(find.text('Meeting response sent.'), findsOneWidget);
+    },
+  );
 }

@@ -68,6 +68,56 @@ extension EwsCalendarSoap on EwsSoap {
         return (complete: complete, events: events);
       });
 
+  /// Exchange keeps the list in a hidden item of the primary calendar.
+  String getCategoryList() => _request('GetUserConfiguration', (builder) {
+    builder.element(
+      'm:UserConfigurationName',
+      attributes: const {'Name': 'CategoryList'},
+      nest: () => _folderId(builder, 'calendar', distinguished: true),
+    );
+    builder.element('m:UserConfigurationProperties', nest: 'XmlData');
+  });
+
+  /// The list in its own order. A new mailbox has none.
+  List<EwsCategory> categoryList(String xml) => EwsSoap._guard(() {
+    final response = _responses(
+      xml,
+      'GetUserConfiguration',
+      allowMissing: true,
+    ).single;
+    if (response == null) return const [];
+    final data = EwsSoap._optional(
+      EwsSoap._one(response, 'UserConfiguration', _messages),
+      'XmlData',
+      _types,
+    );
+    if (data == null) return const [];
+    final text = utf8.decode(
+      base64.decode(data.innerText.replaceAll(RegExp(r'\s'), '')),
+    );
+    if (text.contains('<!DOCTYPE')) EwsSoap._invalid();
+    const namespace = 'CategoryList.xsd';
+    final root = XmlDocument.parse(text.replaceFirst('\ufeff', '')).rootElement;
+    if (root.name.local != 'categories' || root.namespaceUri != namespace) {
+      EwsSoap._invalid();
+    }
+    final result = <String, EwsCategory>{};
+    for (final element in root.childElements) {
+      final name = element.getAttribute('name')?.trim() ?? '';
+      if (element.name.local != 'category' || name.isEmpty) continue;
+      final color = int.tryParse(element.getAttribute('color') ?? '');
+      result.putIfAbsent(
+        name.toLowerCase(),
+        () => (
+          name: name,
+          color: color == null || color < 0 || color > 24 ? null : color,
+        ),
+      );
+      if (result.length > limits.maxPageSize) EwsSoap._quota();
+    }
+    return List.unmodifiable(result.values);
+  });
+
   String getCalendarAppointment(String id) => _request('GetItem', (builder) {
     builder.element(
       'm:ItemShape',
@@ -144,10 +194,15 @@ extension EwsCalendarSoap on EwsSoap {
           builder.element(
             't:CalendarItem',
             nest: () {
-              for (final entry in _appointmentProperties(
-                fields,
-                categories,
-              ).entries) {
+              for (final entry in {
+                ..._appointmentProperties(_onCivilDates(fields), categories),
+                // Exchange would otherwise block the whole day and remind
+                // 15 minutes before midnight.
+                if (fields.allDay) ...{
+                  'calendar:LegacyFreeBusyStatus': 'Free',
+                  'item:ReminderIsSet': 'false',
+                },
+              }.entries) {
                 if (entry.value != null) {
                   _writeCalendarProperty(builder, entry.key, entry.value!);
                 }
@@ -161,7 +216,28 @@ extension EwsCalendarSoap on EwsSoap {
       'MessageDisposition': 'SaveOnly',
       'SendMeetingInvitations': 'SendToNone',
     },
+    timeZone: timeZone,
   );
+
+  /// Exchange rounds all-day bounds out to midnight in the request's zone,
+  /// which is UTC unless the request names one. Without a known zone, send the
+  /// civil dates themselves so that the event keeps its length.
+  EwsAppointmentFields _onCivilDates(EwsAppointmentFields fields) {
+    if (!fields.allDay || timeZone != null) return fields;
+    DateTime date(DateTime instant) {
+      final local = instant.toLocal();
+      return DateTime.utc(local.year, local.month, local.day);
+    }
+
+    return (
+      title: fields.title,
+      start: date(fields.start),
+      end: date(fields.end),
+      location: fields.location,
+      description: fields.description,
+      allDay: true,
+    );
+  }
 
   String updateCalendarAppointment(
     String id,
@@ -214,6 +290,7 @@ extension EwsCalendarSoap on EwsSoap {
       'ConflictResolution': 'NeverOverwrite',
       'SendMeetingInvitationsOrCancellations': 'SendToNone',
     },
+    timeZone: timeZone,
   );
 
   String deleteCalendarAppointment(String id, String revision) => _request(
@@ -226,6 +303,52 @@ extension EwsCalendarSoap on EwsSoap {
       'SendMeetingCancellations': 'SendToNone',
     },
   );
+
+  String respondToMeetingInvite(
+    String id,
+    String revision,
+    EwsMeetingResponse response,
+  ) => _request('CreateItem', (builder) {
+    final tag = switch (response) {
+      EwsMeetingResponse.accept => 't:AcceptItem',
+      EwsMeetingResponse.tentative => 't:TentativelyAcceptItem',
+      EwsMeetingResponse.decline => 't:DeclineItem',
+    };
+    builder.element(
+      'm:Items',
+      nest: () {
+        builder.element(
+          tag,
+          nest: () {
+            builder.element(
+              't:ReferenceItemId',
+              attributes: {'Id': id, 'ChangeKey': revision},
+            );
+          },
+        );
+      },
+    );
+  }, attributes: const {'MessageDisposition': 'SendAndSaveCopy'});
+
+  EwsItemId calendarItemIdentity(String xml, {required String id}) =>
+      EwsSoap._guard(() {
+        final responses = _responses(xml, 'GetItem');
+        if (responses.length != 1) EwsSoap._invalid();
+        final items = EwsSoap._one(
+          responses.single!,
+          'Items',
+          _messages,
+        ).childElements.toList();
+        if (items.length != 1) EwsSoap._invalid();
+        final itemId = _calendarItemId(items.single);
+        if (itemId.id != id) EwsSoap._invalid();
+        return itemId;
+      });
+
+  void meetingResponseResult(String xml) => EwsSoap._guard(() {
+    final responses = _responses(xml, 'CreateItem');
+    if (responses.length != 1) EwsSoap._invalid();
+  });
 
   EwsItemId? calendarMutation(String xml, String action) => EwsSoap._guard(() {
     final responses = _responses(xml, action, taskMutation: true);

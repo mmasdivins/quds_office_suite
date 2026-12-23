@@ -437,6 +437,11 @@ void _expectCounts(WidgetTester tester, int shown, int loaded) {
   );
 }
 
+/// Opening an unread message marks it read and changes nothing else.
+final _openedRead = [
+  isA<MailSetRead>().having((command) => command.read, 'read', true),
+];
+
 void main() {
   testWidgets(
     'cloud Inbox tabs retain independent OAuth sessions and readers',
@@ -590,7 +595,7 @@ void main() {
       await tap(find.text('Mark as read'));
       final scheduledRemote = gmail.provider!.identity('remote-message');
       expect(
-        gmail.provider!.commands.single,
+        gmail.provider!.commands.last,
         isA<MailSetRead>()
             .having((action) => action.message, 'message', scheduledRemote)
             .having((action) => action.read, 'read', true),
@@ -604,7 +609,7 @@ void main() {
             .having((action) => action.message, 'message', scheduledRemote)
             .having((action) => action.flagged, 'flagged', true),
       );
-      expect(graph.provider!.commands, isEmpty);
+      expect(graph.provider!.commands, _openedRead);
       expect(gmail.provider!.reads, 1);
       expect(graph.provider!.reads, 1);
       await tap(directActions);
@@ -660,8 +665,8 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(gmail.provider!.commands, hasLength(2));
-      expect(graph.provider!.commands, isEmpty);
+      expect(gmail.provider!.commands, hasLength(3));
+      expect(graph.provider!.commands, _openedRead);
       final original = gmail.provider!.message();
       gmail.provider!.messageGate = Completer<MailResult<MailMessage>>()
         ..complete(
@@ -699,8 +704,8 @@ void main() {
             .having((action) => action.message, 'message', refreshedRemote)
             .having((action) => action.flagged, 'flagged', true),
       );
-      expect(gmail.provider!.commands, hasLength(3));
-      expect(graph.provider!.commands, isEmpty);
+      expect(gmail.provider!.commands, hasLength(4));
+      expect(graph.provider!.commands, _openedRead);
       graph.provider!.headerGate = null;
       await switchAccount(graph.authLease!.account);
       expect(
@@ -1064,7 +1069,7 @@ void main() {
           same(reader),
         );
         expect(harness.provider!.reads, 1);
-        expect(harness.provider!.commands, isEmpty);
+        expect(harness.provider!.commands, _openedRead);
         expect(tester.takeException(), isNull);
       },
     );
@@ -1079,9 +1084,8 @@ void main() {
         await _pump(tester);
         await tester.tap(_field('ews-message-cloud-message'));
         await _pump(tester);
-        await tester.tap(find.byTooltip(_strings.markRead));
-        await _pump(tester);
-        expect(_field('ews-message-cloud-message'), findsNothing);
+        // The open message keeps its row until another one is opened.
+        expect(_field('ews-message-cloud-message'), findsOneWidget);
         expect(find.byType(MailMessageView), findsOneWidget);
         await tester.tap(find.byTooltip(_strings.ewsMarkUnread));
         await _pump(tester);
@@ -1503,7 +1507,7 @@ void main() {
         await tester.tap(find.text('Cloud message'));
         await _pump(tester);
         expect(find.byType(MailMessageView), findsOneWidget);
-        expect(harness.provider!.commands, isEmpty);
+        expect(harness.provider!.commands, _openedRead);
         expect(tester.takeException(), isNull);
       },
     );
@@ -2401,7 +2405,7 @@ void main() {
         expect(provenance!.folder, 'Inbox');
         expect(provenance!.sourceMessageId, 'remote-message');
         expect(provider.reads, 1);
-        expect(provider.commands, isEmpty);
+        expect(provider.commands, _openedRead);
         expect(provider.submissions, isEmpty);
         expect(archiveCalls, 1);
         expect(find.text(_strings.archiveMessageStored), findsWidgets);
@@ -2445,7 +2449,7 @@ void main() {
         expect(profile!.includeSubfolders, isFalse);
         expect(profile!.id, startsWith('studio-mailbox:'));
         expect(harness.provider!.reads, 1);
-        expect(harness.provider!.commands, isEmpty);
+        expect(harness.provider!.commands, _openedRead);
         expect(harness.provider!.submissions, isEmpty);
         expect(
           find.text(_strings.archiveFolderCounts(3, 1, 0, 2, 300)),

@@ -138,12 +138,14 @@ class _StudioMailOfflineStatusState extends State<StudioMailOfflineStatus> {
     final retry = _retryAt;
     String label;
     String exact;
-    var spinning = false;
+    var working = false;
+    double? fraction;
     var showingCoverage = false;
     var icon = Icons.download_for_offline_outlined;
 
     if (queue.progress case final progress? when queue.running) {
-      spinning = true;
+      working = true;
+      if (progress.total > 0) fraction = progress.processed / progress.total;
       label = strings.mailOfflineProgress(
         compactMailCount(progress.processed),
         compactMailCount(progress.total),
@@ -154,11 +156,13 @@ class _StudioMailOfflineStatusState extends State<StudioMailOfflineStatus> {
         progress.remaining,
       );
     } else if (active != null) {
-      spinning = true;
-      label = active.downloaded == null
-          ? strings.mailOfflineFindingOlder
-          : strings.mailOfflineCaching;
+      working = true;
       final downloaded = active.downloaded;
+      label = switch (downloaded) {
+        null => strings.mailOfflineFindingOlder,
+        0 => strings.mailOfflineCaching,
+        _ => '${strings.mailOfflineCaching} · ${compactMailCount(downloaded)}',
+      };
       exact = downloaded == null ? label : strings.mailOfflineSaved(downloaded);
     } else if (retry != null) {
       icon = Icons.schedule;
@@ -204,10 +208,13 @@ class _StudioMailOfflineStatusState extends State<StudioMailOfflineStatus> {
           child: Row(
             key: const ValueKey('studio-mail-live-offline-status'),
             children: [
-              if (spinning)
-                const SizedBox.square(
+              if (working)
+                SizedBox.square(
                   dimension: 11,
-                  child: CircularProgressIndicator(strokeWidth: 1.5),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.5,
+                    value: fraction,
+                  ),
                 )
               else
                 Icon(icon, size: 13, color: theme.colorScheme.onSurfaceVariant),

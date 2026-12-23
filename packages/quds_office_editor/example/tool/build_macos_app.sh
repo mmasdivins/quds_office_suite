@@ -434,6 +434,14 @@ codesign "${SIGN_ARGS[@]}" ${APP_IDENTITY_ARGS[@]+"${APP_IDENTITY_ARGS[@]}"} --e
 
 log "Verify"
 codesign --verify --deep --strict --verbose=1 "$SIGNED_APP"
+# App Review rejects references to the private ICU functions of macOS.
+while IFS= read -r binary; do
+  file -b "$binary" | grep -q '^Mach-O' || continue
+  if nm -u "$binary" 2>/dev/null | grep -E '(^|[[:space:]])_(ubidi|u_[a-z]|ucnv|unorm|ubrk|ucol)'; then
+    echo "$binary: uses non-public ICU functions" >&2
+    exit 1
+  fi
+done < <(find "$SIGNED_APP/Contents" -type f \( -perm -u+x -o -name '*.dylib' \))
 APP_MINIMUM_OS="$(plutil -extract LSMinimumSystemVersion raw -o - "$SIGNED_APP/Contents/Info.plist")"
 # Return 0 when version $1 <= version $2, 1 when greater, and 2 for an
 # invalid version. Missing minor/patch components and leading zeros are

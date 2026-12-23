@@ -1,6 +1,23 @@
 name: CrispOffice binaries
 
 on:
+  workflow_call:
+    inputs:
+      artifact_retention_days:
+        description: Retention for packaged binary artifacts in this run
+        required: false
+        type: number
+        default: 14
+      windows_source_ref:
+        description: Build only Windows from this release ref
+        required: false
+        type: string
+        default: ''
+      macos_source_ref:
+        description: Build only macOS from this release ref
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       windows_source_ref:
@@ -24,8 +41,8 @@ jobs:
   macos:
     if: inputs.windows_source_ref == ''
     name: macOS
-    runs-on: ${{ inputs.macos_source_ref != '' && 'macos-15' || 'macos-latest' }}
-    timeout-minutes: 45
+    runs-on: macos-15
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
@@ -58,7 +75,9 @@ jobs:
             packages/quds_office_editor/example/build/macos/Build/Products/Release/CrispOffice.app
       - name: Package
         run: |
+          set -euo pipefail
           cd packages/quds_office_editor/example
+          codesign --verify --deep --strict build/macos/Build/Products/Release/CrispOffice.app
           ditto -c -k --sequesterRsrc --keepParent \
             build/macos/Build/Products/Release/CrispOffice.app \
             "$GITHUB_WORKSPACE/crispoffice-macos.zip"
@@ -67,7 +86,7 @@ jobs:
           name: crispoffice-macos
           path: crispoffice-macos.zip
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ inputs.artifact_retention_days || 14 }}
 
   windows-source:
     if: inputs.macos_source_ref == ''
@@ -79,9 +98,7 @@ jobs:
         with:
           ref: ${{ inputs.windows_source_ref || github.sha }}
       - name: Archive the Windows workspace
-        # Git for Windows rejects an unrelated proofing fixture named "nul"
-        # before it applies the sparse checkout. Materialize only the source
-        # used by the Windows build.
+        # Materialize only the source used by the Windows build.
         run: |
           archive="$RUNNER_TEMP/crispoffice-windows-source.tar.gz"
           git archive --format=tar.gz --output="$archive" HEAD \
@@ -137,7 +154,7 @@ jobs:
           name: crispoffice-windows-x64
           path: crispoffice-windows-x64.zip
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ inputs.artifact_retention_days || 14 }}
 
   linux:
     if: inputs.windows_source_ref == '' && inputs.macos_source_ref == ''
@@ -175,7 +192,7 @@ jobs:
           name: crispoffice-linux-x64
           path: crispoffice-linux-x64.tar.gz
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ inputs.artifact_retention_days || 14 }}
 
   android:
     if: inputs.windows_source_ref == '' && inputs.macos_source_ref == ''
@@ -221,7 +238,37 @@ jobs:
           name: crispoffice-android
           path: crispoffice-android.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ inputs.artifact_retention_days || 14 }}
+
+  ios:
+    if: inputs.windows_source_ref == '' && inputs.macos_source_ref == ''
+    name: iOS and iPadOS arm64 (unsigned)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Resolve workspace
+        run: flutter pub get
+      - name: Build unsigned device bundle
+        working-directory: packages/quds_office_editor/example
+        run: |
+          flutter config --no-enable-swift-package-manager
+          flutter build ios --release --no-codesign
+          test -s build/ios/iphoneos/Runner.app/Runner
+          xcrun lipo build/ios/iphoneos/Runner.app/Runner -verify_arch arm64
+          ditto -c -k --sequesterRsrc --keepParent build/ios/iphoneos/Runner.app \
+            "$GITHUB_WORKSPACE/crispoffice-ios-arm64-unsigned.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crispoffice-ios-arm64-unsigned
+          path: crispoffice-ios-arm64-unsigned.zip
+          if-no-files-found: error
+          retention-days: ${{ inputs.artifact_retention_days || 14 }}
 
   web:
     if: inputs.windows_source_ref == '' && inputs.macos_source_ref == ''
@@ -264,7 +311,12 @@ jobs:
             --install-web packages/quds_office_editor/example/web/proofing
       - name: Build web
         working-directory: packages/quds_office_editor/example
-        run: flutter build web --release --no-wasm-dry-run
+        run: |
+          flutter build web --wasm --release --no-web-resources-cdn --base-href / \
+            --dart-define=CRISPOFFICE_ASSISTANT_ENABLED=false
+          test -s build/web/main.dart.wasm
+          test -s build/web/main.dart.js
+          cp web/custom_service_worker.js build/web/flutter_service_worker.js
       - name: Package
         working-directory: packages/quds_office_editor/example
         run: tar czf "$GITHUB_WORKSPACE/crispoffice-web.tar.gz" -C build/web .
@@ -273,4 +325,4 @@ jobs:
           name: crispoffice-web
           path: crispoffice-web.tar.gz
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ inputs.artifact_retention_days || 14 }}

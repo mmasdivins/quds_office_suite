@@ -41,9 +41,12 @@ Inbox default, use manual downloads, or download from the last 30, 90 or 365
 days or all dates.
 Rules survive restart and share the account's enable switches and quotas.
 A configured rule considers the captured browse window (up to 1,000 loaded
-headers), skips existing bodies, and makes at most 12 small requests per pass.
+headers), skips existing bodies, and saves up to 100 messages per pass. The
+Inbox default saves the newest 100 loaded messages in one pass. Background
+copies use the same size limit as opening a message. A message the server
+cannot deliver is skipped and tried last in the next pass.
 The age filters use the sent date. Undated messages are eligible under All
-dates. Larger messages can be opened or explicitly downloaded. A rule applies
+dates. A rule applies
 on the next connected browse or refresh of that folder. Automatic downloads
 respect server retry delays and pause briefly after a network failure.
 The connected Exchange and cloud workspace can continue the next batch from

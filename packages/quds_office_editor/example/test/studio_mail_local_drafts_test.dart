@@ -52,9 +52,15 @@ Finder get _send => find.descendant(
 );
 
 Future<void> _until(WidgetTester tester, bool Function() ready) async {
-  for (var turn = 0; turn < 200 && !ready(); turn++) {
+  // The dialog may open a fresh on-disk database. Advance Flutter's fake
+  // clock without timing out the actual file operation after a fixed frame count.
+  const timeout = Duration(seconds: 15);
+  final elapsed = Stopwatch()..start();
+  while (!ready() && elapsed.elapsed < timeout) {
     await tester.pump(const Duration(milliseconds: 10));
-    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 1)),
+    );
   }
   expect(ready(), isTrue, reason: 'The local draft operation must settle.');
   await pumpOutboxWidgets(tester);

@@ -390,6 +390,10 @@ final class NativeStudioMailMessageLoader
         persistentAccount: account,
       );
 
+  /// False when a host supplies its own, possibly shared, provider.
+  bool get opensNativeConnections =>
+      identical(_providerFactory, _createProvider);
+
   /// Uses the current account credentials on an independent native reader.
   MailProvider openOfflineProvider() {
     if (_session.isDisposed) {

@@ -1,0 +1,70 @@
+name: CrispOffice Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Prerelease version from main, for example 1.0.0-beta.3
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crispoffice-release-main
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Verify the version and release tag
+        id: version
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+$ ]]; then
+            echo '::error::Enter a prerelease version such as 1.0.0-beta.3.'
+            exit 1
+          fi
+          app_version=$(sed -nE 's/^version: ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' packages/quds_office_editor/example/pubspec.yaml)
+          if [[ "${VERSION%%-*}" != "$app_version" ]]; then
+            echo "::error::The requested version must match app version $app_version."
+            exit 1
+          fi
+          tag="crispoffice-v$VERSION"
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
+            --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
+          if [[ -n "$actual" && "$actual" != "$GITHUB_SHA" ]]; then
+            echo "::error::The existing tag $tag points to a different commit."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: validate
+    uses: ./.github/workflows/crispoffice-binaries.yml
+
+  deploy-web:
+    needs: build
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
+
+  publish:
+    needs: [validate, build, deploy-web]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/crispoffice-publish.yml
+    with:
+      tag: ${{ needs.validate.outputs.tag }}

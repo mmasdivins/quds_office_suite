@@ -164,13 +164,7 @@ void main() {
       expect(find.byType(_MailPage), findsNothing);
       expect(find.byType(_MailPage, skipOffstage: false), findsOneWidget);
 
-      await tester.tap(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is StudioAppSwitcher && widget.label == _strings.mail,
-        ),
-      );
-      await _finishRoutes(tester);
+      await _selectMail(tester);
       expect(find.byType(_MailPage), findsOneWidget);
       expect(identical(tester.state(find.byType(_MailPage)), state), isTrue);
       expect(owner.disposed, isFalse);
@@ -285,13 +279,15 @@ Future<void> _openMail(WidgetTester tester, _DraftOwner owner) async {
       .controller;
   word.proofing.enabled = false;
   word.proofing.configure(OfficeProofingService(providers: []));
-  await tester.tap(
-    find.byWidgetPredicate(
-      (widget) => widget is StudioAppSwitcher && widget.label == _strings.mail,
-    ),
-  );
-  await _finishRoutes(tester);
+  await _selectMail(tester);
   expect(find.byType(_MailPage), findsOneWidget);
+}
+
+Future<void> _selectMail(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('studio-organizer-menu')));
+  await _finishRoutes(tester);
+  await tester.tap(find.widgetWithText(CheckedPopupMenuItem<int>, _strings.mail));
+  await _finishRoutes(tester);
 }
 
 Future<void> _compose(WidgetTester tester) async {

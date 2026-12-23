@@ -46,6 +46,7 @@ final class MailReaderPresentation {
     this.usedHtml = false,
     this.safeHtml,
     this.blockedResourceCount = 0,
+    this.cryptoStatus = MailCryptoStatus.none,
     List<Uri>? remoteImageUrls,
     List<Uri>? remoteImageUris,
   }) : runs = List.unmodifiable(runs),
@@ -82,6 +83,7 @@ final class MailReaderPresentation {
   /// must use the text projection; it is never a claim that the HTML was safe.
   final String? safeHtml;
   final int blockedResourceCount;
+  final MailCryptoStatus cryptoStatus;
 
   /// Unloaded, explicit HTTP(S) images in the admitted HTML projection.
   /// Active elements, comments, CSS, credentials and relative URLs are excluded.
@@ -352,6 +354,7 @@ MailReaderPresentation buildMailPresentation(
       usedHtml: useHtml,
       safeHtml: safeHtml,
       blockedResourceCount: builder.blocked,
+      cryptoStatus: message.cryptoStatus,
       remoteImageUrls: !useRtf && externalImagePlaceholders
           ? builder.remoteImageUrls
           : const [],

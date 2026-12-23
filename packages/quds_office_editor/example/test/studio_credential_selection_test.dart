@@ -276,6 +276,8 @@ void main() {
   });
 
   test('missing entitlement never opens the default file keychain', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     const channel = MethodChannel(
       'plugins.it_nomads.com/flutter_secure_storage',
     );
@@ -285,7 +287,7 @@ void main() {
     messenger.setMockMethodCallHandler(channel, (call) async {
       final arguments = call.arguments as Map<Object?, Object?>;
       final options = arguments['options'] as Map<Object?, Object?>;
-      optionsSeen.add(options['useDataProtectionKeyChain'] as String?);
+      optionsSeen.add(options['usesDataProtectionKeychain'] as String?);
       throw PlatformException(code: 'Unexpected security result: -34018');
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
@@ -300,6 +302,10 @@ void main() {
   test(
     'platform probe selects host options and verifies read-back before deletion',
     () async {
+      // flutter_secure_storage 10 selects options from defaultTargetPlatform,
+      // which defaults to Android under flutter test.
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       const channel = MethodChannel(
         'plugins.it_nomads.com/flutter_secure_storage',
       );
@@ -310,13 +316,7 @@ void main() {
       messenger.setMockMethodCallHandler(channel, (c) async {
         final args = c.arguments as Map<Object?, Object?>;
         final options = args['options'] as Map<Object?, Object?>;
-        // The plugin chooses options using dart:io Platform, independently
-        // of Flutter's visual platform override used by the custom-store test.
-        if (Platform.isMacOS) {
-          expect(options['useDataProtectionKeyChain'], 'true');
-        } else {
-          expect(options.containsKey('useDataProtectionKeyChain'), isFalse);
-        }
+        expect(options['usesDataProtectionKeychain'], 'true');
         calls.add(c.method);
         switch (c.method) {
           case 'write':

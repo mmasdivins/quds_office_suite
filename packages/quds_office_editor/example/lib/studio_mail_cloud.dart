@@ -8,6 +8,7 @@ import 'studio_mail_archive_folder_action.dart';
 import 'studio_mail_ews.dart';
 import 'studio_mail_draft_store.dart';
 import 'studio_mail_local_accounts.dart';
+import 'studio_mobile_oauth.dart';
 import 'studio_strings.dart';
 
 /// Browser authorization and the shared guarded foreground mailbox view.
@@ -21,6 +22,8 @@ class StudioMailCloudDialog extends StatelessWidget {
     this.providerFactory,
     this.offlineProviderFactory,
     this.openBrowser,
+    this.mobileRedirectUri,
+    this.mobileAuthenticate,
     this.initialClientId,
     this.archiveWriter,
     this.archiveFolderWriter,
@@ -38,6 +41,8 @@ class StudioMailCloudDialog extends StatelessWidget {
   final StudioCloudProviderFactory? providerFactory;
   final StudioCloudProviderFactory? offlineProviderFactory;
   final Future<bool> Function(Uri)? openBrowser;
+  final Uri? mobileRedirectUri;
+  final StudioMobileOAuthAuthenticate? mobileAuthenticate;
   final String? initialClientId;
   final StudioMailArchiveWriter? archiveWriter;
   final StudioMailArchiveFolderWriter? archiveFolderWriter;
@@ -56,6 +61,8 @@ class StudioMailCloudDialog extends StatelessWidget {
     cloudProviderFactory: providerFactory,
     offlineCloudProviderFactory: offlineProviderFactory,
     openBrowser: openBrowser,
+    mobileRedirectUri: mobileRedirectUri,
+    mobileAuthenticate: mobileAuthenticate,
     initialClientId: initialClientId,
     archiveWriter: archiveWriter,
     archiveFolderWriter: archiveFolderWriter,

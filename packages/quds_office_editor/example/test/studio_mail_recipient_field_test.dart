@@ -90,4 +90,102 @@ void main() {
     expect(controller.selection.extentOffset, 28);
     expect(loads, 1);
   });
+
+  testWidgets('Tab enters the suggestion or the typed address', (tester) async {
+    final controller = StudioMailRecipientController();
+    final next = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(next.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              StudioMailRecipientField(
+                controller: controller,
+                decoration: const InputDecoration(labelText: 'To'),
+                loadRecent: () async => const [
+                  MailAddress('robea@site.test'),
+                  MailAddress('bea@site.test', displayName: 'Bea Smith'),
+                ],
+              ),
+              TextField(focusNode: next),
+            ],
+          ),
+        ),
+      ),
+    );
+    Future<void> type(String text) async {
+      controller.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await tester.tap(find.byType(TextField).first);
+    await type('be');
+    expect(
+      tester.getTopLeft(find.text('Bea Smith · bea@site.test')).dy,
+      lessThan(tester.getTopLeft(find.text('robea@site.test')).dy),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(controller.text, 'bea@site.test; ');
+    expect(next.hasFocus, isFalse);
+
+    await type('bea@site.test; new@other.test');
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(controller.text, 'bea@site.test; new@other.test; ');
+    expect(controller.selection.extentOffset, controller.text.length);
+    expect(next.hasFocus, isFalse);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(controller.text, 'bea@site.test; new@other.test; ');
+    expect(next.hasFocus, isTrue);
+
+    await tester.tap(find.byType(TextField).first);
+    await type('not an address');
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(controller.text, 'not an address');
+    expect(next.hasFocus, isTrue);
+  });
+
+  testWidgets('entered recipients are marked and the typed one is not', (
+    tester,
+  ) async {
+    final controller = StudioMailRecipientController(
+      text: 'bea@site.test; broken@; bob@site.test',
+    );
+    addTearDown(controller.dispose);
+    late BuildContext context;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (value) {
+            context = value;
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    Map<String, TextStyle?> styles() => {
+      for (final span
+          in controller
+              .buildTextSpan(context: context, withComposing: false)
+              .children!
+              .cast<TextSpan>())
+        span.text!: span.style,
+    };
+    final colors = Theme.of(context).colorScheme;
+    expect(styles()['bea@site.test']?.backgroundColor, isNotNull);
+    expect(styles()['broken@']?.color, colors.error);
+    expect(styles()['bob@site.test']?.backgroundColor, isNotNull);
+    controller.typing = true;
+    expect(styles()['bea@site.test']?.backgroundColor, isNotNull);
+    expect(styles()['bob@site.test'], isNull);
+  });
 }

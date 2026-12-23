@@ -14,6 +14,7 @@ final class StudioShortcutAction {
     this.shift = false,
     this.alt = false,
     this.primary = true,
+    this.macPrimary,
     this.macKey,
     this.macShift,
     this.macControl = false,
@@ -25,6 +26,9 @@ final class StudioShortcutAction {
   final bool shift;
   final bool alt;
   final bool primary;
+
+  /// Whether macOS uses Command when it differs from [primary].
+  final bool? macPrimary;
   final LogicalKeyboardKey? macKey;
   final bool? macShift;
   final bool macControl;
@@ -34,7 +38,7 @@ final class StudioShortcutAction {
     if (trigger == null) return null;
     return StudioShortcutBinding(
       keyId: trigger.keyId,
-      meta: primary && mac && !macControl,
+      meta: (macPrimary ?? primary) && mac && !macControl,
       control: primary && (!mac || macControl),
       shift: mac ? macShift ?? shift : shift,
       alt: alt,
@@ -185,6 +189,20 @@ abstract final class StudioShortcutCatalog {
       label: 'Close file',
       key: LogicalKeyboardKey.keyW,
     ),
+    // Control on macOS too: Command-Tab switches applications there.
+    StudioShortcutAction(
+      id: 'view.nextDocument',
+      label: 'Next document',
+      key: LogicalKeyboardKey.tab,
+      macControl: true,
+    ),
+    StudioShortcutAction(
+      id: 'view.previousDocument',
+      label: 'Previous document',
+      key: LogicalKeyboardKey.tab,
+      shift: true,
+      macControl: true,
+    ),
     StudioShortcutAction(
       id: 'edit.undo',
       label: 'Undo',
@@ -282,6 +300,31 @@ abstract final class StudioShortcutCatalog {
       key: LogicalKeyboardKey.keyN,
       shift: true,
     ),
+    // Alt alone on Windows and Linux: Ctrl+Alt is AltGr there.
+    StudioShortcutAction(
+      id: 'format.heading1',
+      label: 'Heading 1',
+      key: LogicalKeyboardKey.digit1,
+      alt: true,
+      primary: false,
+      macPrimary: true,
+    ),
+    StudioShortcutAction(
+      id: 'format.heading2',
+      label: 'Heading 2',
+      key: LogicalKeyboardKey.digit2,
+      alt: true,
+      primary: false,
+      macPrimary: true,
+    ),
+    StudioShortcutAction(
+      id: 'format.heading3',
+      label: 'Heading 3',
+      key: LogicalKeyboardKey.digit3,
+      alt: true,
+      primary: false,
+      macPrimary: true,
+    ),
     StudioShortcutAction(id: 'format.numbering', label: 'Numbered list'),
     StudioShortcutAction(
       id: 'format.indent',
@@ -330,6 +373,17 @@ abstract final class StudioShortcutCatalog {
       id: 'insert.pageBreak',
       label: 'Page break',
       key: LogicalKeyboardKey.enter,
+    ),
+    StudioShortcutAction(
+      id: 'insert.columnBreak',
+      label: 'Column break',
+      key: LogicalKeyboardKey.enter,
+      shift: true,
+    ),
+    StudioShortcutAction(
+      id: 'insert.link',
+      label: 'Link…',
+      key: LogicalKeyboardKey.keyK,
     ),
     StudioShortcutAction(
       id: 'insert.comment',

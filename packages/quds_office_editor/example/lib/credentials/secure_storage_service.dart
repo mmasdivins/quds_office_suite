@@ -5,52 +5,17 @@
 // Persistent implementations encrypt at rest or delegate to OS credential
 // storage. Session-only storage deliberately keeps no durable credentials.
 
-import 'dart:convert';
 import 'dart:math';
 
+import 'package:crispoffice_credentials/crispoffice_credentials.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-import 'log_service.dart';
-import 'credential_storage_diagnostics.dart';
 import 'keychain_interaction.dart';
 
-const _secureLog = Log('SecureStorage');
-
-/// Abstract interface for secure key-value storage of credentials.
-///
-/// Persistent implementations must encrypt data at rest (or delegate to a
-/// platform mechanism that does). Ephemeral implementations must override
-/// [isPersistent] so migration never treats an in-memory write as durable.
-abstract class SecureStorage {
-  bool get isPersistent => true;
-
-  Future<String?> read(String key);
-  Future<void> write(String key, String value);
-  Future<void> delete(String key);
-  Future<bool> containsKey(String key);
-  Future<void> deleteAll();
-
-  /// Convenience: store a JSON-serialisable map.
-  Future<void> writeMap(String key, Map<String, String> data) async {
-    await write(key, json.encode(data));
-  }
-
-  /// Convenience: read a stored JSON map.
-  Future<Map<String, String>?> readMap(String key) async {
-    final raw = await read(key);
-    if (raw == null) return null;
-    try {
-      return Map<String, String>.from(
-        json.decode(raw) as Map<Object?, Object?>,
-      );
-    } catch (e) {
-      _secureLog.warn('Failed to decode map for key "$key"', e);
-      return null;
-    }
-  }
-}
+export 'package:crispoffice_credentials/crispoffice_credentials.dart'
+    show InMemorySecureStorage, SecureStorage;
 
 /// Native implementation backed by flutter_secure_storage.
 class PlatformSecureStorage extends SecureStorage
@@ -62,12 +27,12 @@ class PlatformSecureStorage extends SecureStorage
   PlatformSecureStorage({bool dataProtectionKeychain = true})
     : _dataProtectionKeychain = dataProtectionKeychain,
       _storage = FlutterSecureStorage(
-        aOptions: const AndroidOptions(encryptedSharedPreferences: true),
+        aOptions: const AndroidOptions(),
         iOptions: const IOSOptions(
           accessibility: KeychainAccessibility.first_unlock,
         ),
         mOptions: MacOsOptions(
-          useDataProtectionKeyChain: dataProtectionKeychain,
+          usesDataProtectionKeychain: dataProtectionKeychain,
         ),
       );
 
@@ -191,34 +156,4 @@ class PlatformSecureStorage extends SecureStorage
 
   @override
   Future<void> deleteAll() => _storage.deleteAll();
-}
-
-/// Ephemeral storage for session-only mode and tests. No legacy credentials
-/// may be imported or deleted on the strength of writes to this store.
-class InMemorySecureStorage extends SecureStorage {
-  final Map<String, String> _store = {};
-
-  @override
-  bool get isPersistent => false;
-
-  @override
-  Future<String?> read(String key) async => _store[key];
-
-  @override
-  Future<void> write(String key, String value) async {
-    _store[key] = value;
-  }
-
-  @override
-  Future<void> delete(String key) async {
-    _store.remove(key);
-  }
-
-  @override
-  Future<bool> containsKey(String key) async => _store.containsKey(key);
-
-  @override
-  Future<void> deleteAll() async {
-    _store.clear();
-  }
 }

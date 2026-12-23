@@ -219,7 +219,7 @@ void main() {
     );
     final body = _body(tester);
     body.selectAll();
-    body.applyRunFormat((props) => props.color = 'FF0000');
+    body.applyRunFormat((props) => props.allCaps = true);
     await _pump(tester);
     await _tap(tester, _key('template-apply'));
     expect(saved, isNull);
@@ -230,8 +230,8 @@ void main() {
           .whereType<WmlRun>()
           .first
           .properties
-          .color,
-      'FF0000',
+          .allCaps,
+      isTrue,
     );
     body.undo();
     await _pump(tester);

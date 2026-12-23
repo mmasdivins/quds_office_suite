@@ -8,6 +8,7 @@ import 'package:quds_mail_store/quds_mail_store.dart';
 import 'package:quds_mail_ui/quds_mail_ui.dart';
 
 import 'credentials/utils/async_lock.dart';
+import 'studio_chrome.dart';
 import 'studio_mail_mailbox_store.dart';
 import 'studio_mail_message_view.dart';
 import 'studio_mail_reader_labels.dart';
@@ -673,6 +674,28 @@ class _StudioMailUnifiedInboxState extends State<StudioMailUnifiedInbox> {
         );
       }
     });
+    if (message != null) await _markOpenedRead(row);
+  }
+
+  /// A failure needs no report, because the message just stays unread.
+  Future<void> _markOpenedRead(StudioMailUnifiedInboxRow row) async {
+    final confirmed = row.source._confirmedFlags[row.header.remote];
+    if ((confirmed?.read ?? row.header.flags?.isRead) != false ||
+        row.header.flags?.isDraft == true ||
+        !widget.active ||
+        _applyingFlag ||
+        _refreshing ||
+        _loadingSaved) {
+      return;
+    }
+    setState(() => _applyingFlag = true);
+    try {
+      await row.source._applyFlag(row, MailBulkFlagAction.markRead);
+    } on Object {
+      // The next refresh shows what the server has.
+    } finally {
+      if (mounted) setState(() => _applyingFlag = false);
+    }
   }
 
   Future<void> _refresh() async {
@@ -1183,107 +1206,115 @@ class _StudioMailUnifiedInboxState extends State<StudioMailUnifiedInbox> {
   @override
   Widget build(BuildContext context) => Column(
     children: [
-      Row(
-        children: [
-          Expanded(
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: SizedBox(width: 255, child: widget.accountMenu),
-            ),
+      StudioRibbonSurface(
+        child: SizedBox(
+          height: StudioRibbonStrip.preferredHeight(
+            context,
+            showCommandLabels: false,
           ),
-          if (_refreshing ||
-              _loadingSaved ||
-              _loadingOfflineAccounts ||
-              _applyingFlag)
-            const SizedBox.square(
-              dimension: 16,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-          IconButton(
-            tooltip: t(
-              'Refresh Inbox accounts',
-              'Posteingänge aktualisieren',
-              'تحديث الحسابات الواردة',
-            ),
-            onPressed:
-                _refreshing ||
-                    _loadingSaved ||
-                    _loadingOfflineAccounts ||
-                    _applyingFlag ||
-                    !_sources.any((source) => source._refresh != null)
-                ? null
-                : () => unawaited(_refresh()),
-            icon: const Icon(Icons.refresh),
-          ),
-          IconButton(
-            tooltip: t(
-              'Load saved Inbox messages',
-              'Gespeicherte Nachrichten laden',
-              'تحميل رسائل الوارد المحفوظة',
-            ),
-            onPressed:
-                _loadingSaved ||
-                    _refreshing ||
-                    _loadingOfflineAccounts ||
-                    _applyingFlag ||
-                    !_sources.any((source) => source._canLoadSaved)
-                ? null
-                : () => unawaited(_loadSaved()),
-            icon: const Icon(Icons.history),
-          ),
-          if (widget.loadOfflineAccounts != null)
-            IconButton(
-              isSelected: _offlineAccounts != null,
-              tooltip: _offlineAccountsFailed
-                  ? t(
-                      'Could not load offline accounts. Retry',
-                      'Offlinekonten konnten nicht geladen werden. Erneut versuchen',
-                      'تعذر تحميل الحسابات غير المتصلة. أعد المحاولة',
-                    )
-                  : t(
-                      'Include offline accounts',
-                      'Offlinekonten einbeziehen',
-                      'تضمين الحسابات غير المتصلة',
-                    ),
-              onPressed: _loadingSaved || _refreshing || _loadingOfflineAccounts
-                  ? null
-                  : () => unawaited(_toggleOfflineAccounts()),
-              icon: Icon(
-                _offlineAccountsFailed
-                    ? Icons.error_outline
-                    : Icons.cloud_off_outlined,
+          child: Row(
+            children: [
+              Expanded(
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: SizedBox(width: 255, child: widget.accountMenu),
+                ),
               ),
-            ),
-          IconButton(
-            tooltip: t('Conversations', 'Unterhaltungen', 'المحادثات'),
-            isSelected: _groupConversations,
-            icon: const Icon(Icons.forum_outlined),
-            onPressed: () => setState(() {
-              _groupConversations = !_groupConversations;
-              _updateList();
-            }),
+              if (_refreshing ||
+                  _loadingSaved ||
+                  _loadingOfflineAccounts ||
+                  _applyingFlag)
+                const SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              IconButton(
+                tooltip: t(
+                  'Refresh Inbox accounts',
+                  'Posteingänge aktualisieren',
+                  'تحديث الحسابات الواردة',
+                ),
+                onPressed:
+                    _refreshing ||
+                        _loadingSaved ||
+                        _loadingOfflineAccounts ||
+                        _applyingFlag ||
+                        !_sources.any((source) => source._refresh != null)
+                    ? null
+                    : () => unawaited(_refresh()),
+                icon: const Icon(Icons.refresh),
+              ),
+              IconButton(
+                tooltip: t(
+                  'Load saved Inbox messages',
+                  'Gespeicherte Nachrichten laden',
+                  'تحميل رسائل الوارد المحفوظة',
+                ),
+                onPressed:
+                    _loadingSaved ||
+                        _refreshing ||
+                        _loadingOfflineAccounts ||
+                        _applyingFlag ||
+                        !_sources.any((source) => source._canLoadSaved)
+                    ? null
+                    : () => unawaited(_loadSaved()),
+                icon: const Icon(Icons.history),
+              ),
+              if (widget.loadOfflineAccounts != null)
+                IconButton(
+                  isSelected: _offlineAccounts != null,
+                  tooltip: _offlineAccountsFailed
+                      ? t(
+                          'Could not load offline accounts. Retry',
+                          'Offlinekonten konnten nicht geladen werden. Erneut versuchen',
+                          'تعذر تحميل الحسابات غير المتصلة. أعد المحاولة',
+                        )
+                      : t(
+                          'Include offline accounts',
+                          'Offlinekonten einbeziehen',
+                          'تضمين الحسابات غير المتصلة',
+                        ),
+                  onPressed:
+                      _loadingSaved || _refreshing || _loadingOfflineAccounts
+                      ? null
+                      : () => unawaited(_toggleOfflineAccounts()),
+                  icon: Icon(
+                    _offlineAccountsFailed
+                        ? Icons.error_outline
+                        : Icons.cloud_off_outlined,
+                  ),
+                ),
+              IconButton(
+                tooltip: t('Conversations', 'Unterhaltungen', 'المحادثات'),
+                isSelected: _groupConversations,
+                icon: const Icon(Icons.forum_outlined),
+                onPressed: () => setState(() {
+                  _groupConversations = !_groupConversations;
+                  _updateList();
+                }),
+              ),
+              IconButton(
+                tooltip: t(
+                  'Inbox coverage',
+                  'Umfang des Posteingangs',
+                  'نطاق صندوق الوارد',
+                ),
+                onPressed: _showCoverage,
+                icon: Icon(
+                  _sources.any(
+                        (source) =>
+                            source._failed ||
+                            source._deferred ||
+                            source._savedFailed,
+                      )
+                      ? Icons.info
+                      : Icons.info_outline,
+                ),
+              ),
+            ],
           ),
-          IconButton(
-            tooltip: t(
-              'Inbox coverage',
-              'Umfang des Posteingangs',
-              'نطاق صندوق الوارد',
-            ),
-            onPressed: _showCoverage,
-            icon: Icon(
-              _sources.any(
-                    (source) =>
-                        source._failed ||
-                        source._deferred ||
-                        source._savedFailed,
-                  )
-                  ? Icons.info
-                  : Icons.info_outline,
-            ),
-          ),
-        ],
+        ),
       ),
-      const Divider(height: 1),
       Expanded(
         child: LayoutBuilder(
           builder: (context, constraints) {

@@ -1,23 +1,31 @@
 {
+    "id": "./",
     "name": "CrispOffice",
     "short_name": "CrispOffice",
-    "start_url": ".",
+    "description": "Edit DOCX, XLSX and PPTX, and read PDFs in your browser. CrispOffice runs locally in the page without an account.",
+    "start_url": "./",
+    "scope": "./",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "CrispOffice — documents, spreadsheets, presentations and PDFs.",
-    "orientation": "portrait-primary",
+    "display_override": ["window-controls-overlay", "standalone", "browser"],
+    "orientation": "any",
+    "background_color": "#FFFFFF",
+    "theme_color": "#2B579A",
+    "lang": "en",
+    "dir": "auto",
+    "categories": ["productivity", "business", "utilities"],
     "prefer_related_applications": false,
     "icons": [
         {
             "src": "icons/Icon-192.png",
             "sizes": "192x192",
-            "type": "image/png"
+            "type": "image/png",
+            "purpose": "any"
         },
         {
             "src": "icons/Icon-512.png",
             "sizes": "512x512",
-            "type": "image/png"
+            "type": "image/png",
+            "purpose": "any"
         },
         {
             "src": "icons/Icon-maskable-192.png",
@@ -30,6 +38,22 @@
             "sizes": "512x512",
             "type": "image/png",
             "purpose": "maskable"
+        }
+    ],
+    "screenshots": [
+        {
+            "src": "screenshots/documents.png",
+            "sizes": "2160x1350",
+            "type": "image/png",
+            "form_factor": "wide",
+            "label": "Editing a DOCX document"
+        },
+        {
+            "src": "screenshots/pdf.png",
+            "sizes": "2160x1350",
+            "type": "image/png",
+            "form_factor": "wide",
+            "label": "Reading a PDF"
         }
     ]
 }

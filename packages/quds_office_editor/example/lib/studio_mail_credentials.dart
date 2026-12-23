@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'credentials/secure_storage_service.dart';
@@ -201,6 +202,7 @@ final class StudioMailAccountCatalog {
 
 enum StudioMailAccountCatalogProblem {
   unavailable,
+  keychainAccessRequired,
   invalid,
   limitReached,
   notFound,
@@ -422,6 +424,12 @@ final class _PlatformStudioMailCredentialStore
         return StudioMailAccountCatalogResult.success(await operation(storage));
       } on _CatalogFailure catch (failure) {
         return StudioMailAccountCatalogResult.failure(failure.problem);
+      } on PlatformException catch (error) {
+        return StudioMailAccountCatalogResult.failure(
+          error.code == 'custom_keychain_access_required'
+              ? StudioMailAccountCatalogProblem.keychainAccessRequired
+              : StudioMailAccountCatalogProblem.unavailable,
+        );
       } on Object {
         return const StudioMailAccountCatalogResult.failure(
           StudioMailAccountCatalogProblem.unavailable,

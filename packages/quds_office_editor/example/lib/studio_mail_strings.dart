@@ -69,6 +69,11 @@ extension StudioMailFeedback on StudioStrings {
     'Gespeicherte Konten konnten nicht geöffnet werden. Kontoeinstellungen können manuell eingegeben werden; vorhandene gespeicherte Konten wurden nicht ersetzt.',
     'تعذر فتح الحسابات المحفوظة. يمكنك إدخال إعدادات الحساب يدويًا؛ لم تُستبدل الحسابات المحفوظة الحالية.',
   );
+  String get mailAccountKeychainAccessRequired => _mailText(
+    'Saved accounts are in your selected keychain. Use Credential storage → Browse to grant access to that same file again.',
+    'Die gespeicherten Konten befinden sich im ausgewählten Schlüsselbund. Wählen Sie unter Zugangsdaten speichern → Durchsuchen dieselbe Datei erneut aus, um den Zugriff wiederherzustellen.',
+    'الحسابات المحفوظة في سلسلة المفاتيح المحددة. اختر ملف سلسلة المفاتيح نفسه مجددًا من تخزين بيانات الدخول لاستعادة الوصول.',
+  );
   String get mailAccountSelectFailed => _mailText(
     'Could not select this saved account. Your current settings are unchanged. Try again.',
     'Das gespeicherte Konto konnte nicht ausgewählt werden. Die aktuellen Einstellungen bleiben erhalten. Erneut versuchen.',
@@ -377,14 +382,49 @@ extension StudioMailFeedback on StudioStrings {
     'خادم Exchange ‏(EWS)',
   );
   String get ewsSetupHelp => _mailText(
-    'Connect directly to your organization’s Exchange Server using its EWS address.',
-    'Direkt über die EWS-Adresse mit dem Exchange-Server Ihrer Organisation verbinden.',
-    'اتصل مباشرة بخادم Exchange لمؤسستك باستخدام عنوان EWS.',
+    'Connect directly to your organization’s Exchange Server.',
+    'Direkt mit dem Exchange-Server Ihrer Organisation verbinden.',
+    'اتصل مباشرة بخادم Exchange لمؤسستك.',
   );
   String get ewsEndpoint => _mailText(
-    'EWS address (HTTPS)',
-    'EWS-Adresse (HTTPS)',
-    'عنوان EWS ‏(HTTPS)',
+    'Exchange address (HTTPS)',
+    'Exchange-Adresse (HTTPS)',
+    'عنوان Exchange ‏(HTTPS)',
+  );
+  String get ewsActiveSyncEndpointHelp => _mailText(
+    'Use an EWS URL or an approved /Microsoft-Server-ActiveSync URL.',
+    'Eine EWS-URL oder eine freigegebene /Microsoft-Server-ActiveSync-URL verwenden.',
+    'استخدم عنوان EWS أو عنوان /Microsoft-Server-ActiveSync معتمدًا.',
+  );
+  String get ewsUseActiveSync => _mailText(
+    'Use ActiveSync on this server',
+    'ActiveSync auf diesem Server verwenden',
+    'استخدام ActiveSync على هذا الخادم',
+  );
+  String get ewsActiveSyncAccessFailed => _mailText(
+    'Exchange denied ActiveSync access. Ask your Exchange administrator whether this device can enroll under the mailbox policy.',
+    'Exchange hat den ActiveSync-Zugriff verweigert. Fragen Sie Ihre Exchange-Administration, ob dieses Gerät gemäß der Postfachrichtlinie registriert werden kann.',
+    'رفض Exchange الوصول عبر ActiveSync. اسأل مسؤول Exchange عما إذا كان يمكن تسجيل هذا الجهاز وفقًا لسياسة علبة البريد.',
+  );
+  String ewsActiveSyncLockRequired(int seconds) => _mailText(
+    'Exchange requires this device to lock after at most $seconds seconds of inactivity.',
+    'Exchange verlangt, dass dieses Gerät nach spätestens $seconds Sekunden Inaktivität gesperrt wird.',
+    'يتطلب Exchange قفل هذا الجهاز بعد $seconds ثانية من عدم النشاط كحد أقصى.',
+  );
+  String get ewsActiveSyncEnableLock => _mailText(
+    'Enable the device inactivity lock',
+    'Gerätesperre bei Inaktivität aktivieren',
+    'تفعيل قفل الجهاز عند عدم النشاط',
+  );
+  String get ewsActiveSyncLockReady => _mailText(
+    'The device inactivity lock is verified. Connect again to finish setting up Exchange.',
+    'Die Gerätesperre wurde bestätigt. Stelle die Verbindung erneut her, um Exchange einzurichten.',
+    'تم التحقق من قفل عدم النشاط. اتصل مرة أخرى لإكمال إعداد Exchange.',
+  );
+  String get ewsActiveSyncLockFailed => _mailText(
+    'Could not verify the required device inactivity lock.',
+    'Die erforderliche Gerätesperre bei Inaktivität konnte nicht bestätigt werden.',
+    'تعذر التحقق من قفل عدم النشاط المطلوب للجهاز.',
   );
   String get ewsLogin => _mailText(
     'Login (leave blank to use email)',
@@ -463,9 +503,9 @@ extension StudioMailFeedback on StudioStrings {
     'تعذرت مصادقة هذا الحساب لدى Exchange. تحقق من اسم الدخول والنطاق وكلمة المرور وطريقة المصادقة المفعّلة.',
   );
   String get ewsAccessFailed => _mailText(
-    'Exchange access was refused. Check mailbox permissions and the server’s trusted HTTPS certificate.',
-    'Der Exchange-Zugriff wurde abgelehnt. Postfachberechtigungen und das vertrauenswürdige HTTPS-Zertifikat des Servers prüfen.',
-    'رُفض الوصول إلى Exchange. تحقق من أذونات صندوق البريد وشهادة HTTPS الموثوقة للخادم.',
+    'Exchange Web Services (EWS) refused the connection.',
+    'Exchange Web Services (EWS) hat die Verbindung abgelehnt.',
+    'رفضت خدمات ويب Exchange ‏(EWS) الاتصال.',
   );
   String get ewsUnsupported => _mailText(
     'This Exchange server does not support the requested operation or authentication method.',
@@ -704,5 +744,73 @@ extension StudioMailFeedback on StudioStrings {
     'The saved account could not be removed from the selected credential store. Try Forget saved account again.',
     'Das gespeicherte Konto konnte nicht aus dem gewählten Zugangsdaten-Speicher entfernt werden. „Gespeichertes Konto entfernen“ erneut versuchen.',
     'تعذر إزالة الحساب المحفوظ من مخزن بيانات الاعتماد المحدد. حاول نسيان الحساب المحفوظ مجددًا.',
+  );
+  String get mailOutOfOffice => _mailText(
+    'Automatic replies (Out of Office)',
+    'Automatische Antworten (Abwesenheit)',
+    'الردود التلقائية (خارج المكتب)',
+  );
+  String get mailOofOff => _mailText('Off', 'Aus', 'متوقف');
+  String get mailOofOn => _mailText('On', 'Ein', 'مفعّل');
+  String get mailOofScheduled =>
+      _mailText('Scheduled', 'Zeitgesteuert', 'مجدول');
+  String get mailOofInternalMessage => _mailText(
+    'Internal reply message',
+    'Interne Antwortnachricht',
+    'رسالة الرد الداخلية',
+  );
+  String get mailOofExternalMessage => _mailText(
+    'External reply message (optional)',
+    'Externe Antwortnachricht (optional)',
+    'رسالة الرد الخارجية (اختياري)',
+  );
+  String get mailOofSaved => _mailText(
+    'Automatic replies updated.',
+    'Automatische Antworten aktualisiert.',
+    'تم تحديث الردود التلقائية.',
+  );
+  String get mailOofFailed => _mailText(
+    'Could not load or update automatic replies.',
+    'Automatische Antworten konnten nicht geladen oder gespeichert werden.',
+    'تعذر تحميل الردود التلقائية أو تحديثها.',
+  );
+  String get mailNewFolder =>
+      _mailText('New folder', 'Neuer Ordner', 'مجلد جديد');
+  String get mailRenameFolder =>
+      _mailText('Rename folder', 'Ordner umbenennen', 'إعادة تسمية المجلد');
+  String get mailDeleteFolder =>
+      _mailText('Delete folder', 'Ordner löschen', 'حذف المجلد');
+  String get mailFolderName =>
+      _mailText('Folder name', 'Ordnername', 'اسم المجلد');
+  String mailFolderDeleteConfirm(String name) => _mailText(
+    'Delete folder "$name"?',
+    'Ordner „$name“ löschen?',
+    'حذف المجلد "$name"؟',
+  );
+  String get mailFolderActionFailed => _mailText(
+    'Folder change could not be completed.',
+    'Ordneränderung konnte nicht abgeschlossen werden.',
+    'تعذر إكمال تغيير المجلد.',
+  );
+  String get mailMeetingInvitation =>
+      _mailText('Meeting invitation', 'Besprechungseinladung', 'دعوة اجتماع');
+  String get mailMeetingAccept => _mailText('Accept', 'Zusagen', 'قبول');
+  String get mailMeetingTentative =>
+      _mailText('Tentative', 'Mit Vorbehalt', 'مبدئي');
+  String get mailMeetingDecline => _mailText('Decline', 'Ablehnen', 'رفض');
+  String get mailMeetingResponded => _mailText(
+    'Meeting response sent.',
+    'Besprechungsantwort gesendet.',
+    'تم إرسال الرد على الاجتماع.',
+  );
+  String get mailMeetingRespondFailed => _mailText(
+    'Could not send meeting response.',
+    'Besprechungsantwort konnte nicht gesendet werden.',
+    'تعذر إرسال الرد على الاجتماع.',
+  );
+  String get mailSmartForwardServerNotice => _mailText(
+    'Original server attachments will be included by Exchange.',
+    'Ursprüngliche Server-Anhänge werden von Exchange beigefügt.',
+    'سيُدرج Exchange المرفقات الأصلية من الخادم.',
   );
 }

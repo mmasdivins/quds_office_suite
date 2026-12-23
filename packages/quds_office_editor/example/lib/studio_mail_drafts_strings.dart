@@ -11,9 +11,9 @@ extension StudioMailDraftsStrings on StudioStrings {
   String get mailNewDraft =>
       _draftsText('New draft', 'Neuer Entwurf', 'مسودة جديدة');
   String get mailDraftListExplanation => _draftsText(
-    'Drafts are saved locally for this account. Start a new message or resume a saved draft. Opening a draft never sends it.',
-    'Entwürfe werden lokal für dieses Konto gespeichert. Beginnen Sie eine neue Nachricht oder setzen Sie einen gespeicherten Entwurf fort. Das Öffnen versendet keine Nachricht.',
-    'تُحفظ المسودات محليًا لهذا الحساب. ابدأ رسالة جديدة أو استأنف مسودة محفوظة. فتح المسودة لا يرسلها.',
+    'Drafts are saved on this device. With Exchange, a copy also goes to your mailbox when you close a draft. Start a new message or resume a saved draft. Opening a draft never sends it.',
+    'Entwürfe werden auf diesem Gerät gespeichert. Bei Exchange kommt beim Schließen auch eine Kopie ins Postfach. Beginnen Sie eine neue Nachricht oder setzen Sie einen gespeicherten Entwurf fort. Das Öffnen versendet keine Nachricht.',
+    'تُحفظ المسودات على هذا الجهاز. مع Exchange تُحفظ نسخة أيضًا في صندوق بريدك عند إغلاق المسودة. ابدأ رسالة جديدة أو استأنف مسودة محفوظة. فتح المسودة لا يرسلها.',
   );
   String get mailDraftListEmpty => _draftsText(
     'No saved drafts on this page.',
@@ -43,6 +43,31 @@ extension StudioMailDraftsStrings on StudioStrings {
     'Delete this local draft and its saved attachments? Other drafts and server messages are kept.',
     'Diesen lokalen Entwurf und seine gespeicherten Anhänge löschen? Andere Entwürfe und Nachrichten auf dem Server bleiben erhalten.',
     'حذف هذه المسودة المحلية ومرفقاتها المحفوظة؟ تبقى المسودات الأخرى ورسائل الخادم محفوظة.',
+  );
+  String get mailDraftDeleteLinkedExplanation => _draftsText(
+    'Delete this draft and its saved attachments? Its copy in your mailbox moves to Deleted Items, unless it was changed elsewhere.',
+    'Diesen Entwurf und seine gespeicherten Anhänge löschen? Die Kopie in Ihrem Postfach kommt in „Gelöschte Elemente“, außer sie wurde anderswo geändert.',
+    'حذف هذه المسودة ومرفقاتها المحفوظة؟ تُنقل نسختها في صندوق بريدك إلى العناصر المحذوفة، ما لم تُغيَّر في مكان آخر.',
+  );
+  String get mailDraftContinue => _draftsText(
+    'Continue draft',
+    'Entwurf weiterbearbeiten',
+    'متابعة المسودة',
+  );
+  String get mailDraftContinueFailed => _draftsText(
+    'This draft could not be opened for editing. Refresh the folder and try again. It is unchanged in your mailbox.',
+    'Dieser Entwurf konnte nicht zur Bearbeitung geöffnet werden. Aktualisieren Sie den Ordner und versuchen Sie es erneut. In Ihrem Postfach ist er unverändert.',
+    'تعذر فتح هذه المسودة للتحرير. حدّث المجلد وحاول مجددًا. لم تتغير في صندوق بريدك.',
+  );
+  String get mailDraftContinueSimplified => _draftsText(
+    'This draft contains pictures, tables, lists or headings that can’t be edited here. If you change it, your simplified version replaces it in the mailbox and the original moves to Deleted Items.',
+    'Dieser Entwurf enthält Bilder, Tabellen, Listen oder Überschriften, die hier nicht bearbeitet werden können. Wenn Sie ihn ändern, ersetzt Ihre vereinfachte Fassung ihn im Postfach, und das Original kommt in „Gelöschte Elemente“.',
+    'تحتوي هذه المسودة على صور أو جداول أو قوائم أو عناوين لا يمكن تحريرها هنا. إذا غيّرتها فستحل نسختك المبسطة محلها في صندوق البريد، وينتقل الأصل إلى العناصر المحذوفة.',
+  );
+  String get mailDraftServerSaveFailed => _draftsText(
+    'The draft is saved on this device. It could not be saved to your mailbox.',
+    'Der Entwurf ist auf diesem Gerät gespeichert. Im Postfach konnte er nicht gespeichert werden.',
+    'حُفظت المسودة على هذا الجهاز. تعذر حفظها في صندوق بريدك.',
   );
   String get mailDraftDeleteUncertainExplanation => _draftsText(
     'An earlier send may have been accepted. Deleting this draft does not recall that message or resolve its delivery status.',

@@ -8,12 +8,9 @@ import 'package:quds_mail_store/quds_mail_store.dart';
 
 import 'studio_ocr_model.dart';
 
-const studioMailBackgroundBodyBudget = MailReadBudget(
-  maxRawBytes: 512 * 1024,
-  maxDecodedBytes: 512 * 1024,
-  maxBodyBytes: 512 * 1024,
-  maxAttachmentBytes: 512 * 1024,
-);
+/// Background copies accept every message that can be opened, so a click never
+/// has to wait for a download that could have happened before.
+const studioMailBackgroundBodyBudget = MailReadBudget();
 
 abstract interface class StudioMailAttachmentOcrStore {
   Future<bool> loadAttachmentOcrEnabled();
@@ -154,8 +151,16 @@ StudioMailRecentRecipientLoader? studioMailRecentRecipientLoader(
   String? sentPath,
   String? inboxPath,
   List<String> excludedPaths = const [],
+  Future<List<MailRecentCorrespondent>>? history,
 }) {
-  if (store is! StudioMailRecentRecipientsStore) return null;
+  if (store is! StudioMailRecentRecipientsStore) {
+    return history == null
+        ? null
+        : () async {
+            final people = await history;
+            return isCurrent() ? people : const [];
+          };
+  }
   final mailbox = store!;
   final source = store as StudioMailRecentRecipientsStore;
   final account = mailbox.account;
@@ -214,7 +219,16 @@ StudioMailRecentRecipientLoader? studioMailRecentRecipientLoader(
         if (inboxPath != null) MailMailboxId(inboxPath, account: account),
       ],
     );
-    return isCurrent() ? matches : const [];
+    // Stored mail stays usable when the server history is slow or offline.
+    final people = await history?.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () => const [],
+    );
+    if (!isCurrent()) return const [];
+    if (people == null || people.isEmpty) return matches;
+    int age(MailRecentCorrespondent entry) =>
+        entry.observedAt?.microsecondsSinceEpoch ?? 0;
+    return [...matches, ...people]..sort((a, b) => age(b).compareTo(age(a)));
   };
 }
 
@@ -1259,6 +1273,10 @@ final class StudioMailMailboxCapture {
   MailCancellationSource? _prefetch;
   DateTime? _prefetchRetryAfter;
   final _oversizedPrefetchBodies = <MailRemoteIdentity>{};
+
+  // Messages the server could not deliver. Later passes try them last, so one
+  // of them cannot keep the messages below it from being saved.
+  final _failedPrefetchBodies = <MailRemoteIdentity>{};
   MailCachedMailboxView? _savedWindow;
   Map<MailMessageId, MailHeaderRecord> _sources = const {};
   int _projectedRevision = 0;
@@ -1501,7 +1519,9 @@ final class StudioMailMailboxCapture {
       final cutoff = age == null
           ? null
           : startedAt.subtract(Duration(days: age));
-      const maxRequests = 12;
+      const maxRequests = 100;
+      const maxFailuresInARow = 2;
+      const longestWait = Duration(seconds: 10);
       const maxDefaultCandidates = 100;
       Iterable<MailHeaderRecord> candidates = headers.take(
         maxDefaultCandidates,
@@ -1523,7 +1543,14 @@ final class StudioMailMailboxCapture {
       }
       var requests = 0;
       var saved = 0;
-      for (final header in candidates) {
+      var failures = 0;
+      final ordered = candidates.toList();
+      for (final header in [
+        for (final header in ordered)
+          if (!_failedPrefetchBodies.contains(header.remote)) header,
+        for (final header in ordered)
+          if (_failedPrefetchBodies.contains(header.remote)) header,
+      ]) {
         final sent = header.envelope.sentAt;
         if (cutoff != null && (sent == null || sent.isBefore(cutoff))) continue;
         if (requests == maxRequests) break;
@@ -1546,6 +1573,8 @@ final class StudioMailMailboxCapture {
         lease.checkCurrent();
         switch (result) {
           case MailSuccess(:final value):
+            failures = 0;
+            _failedPrefetchBodies.remove(header.remote);
             if (value.raw.length > budget.maxRawBytes) {
               _rememberOversizedPrefetchBody(header.remote);
               continue;
@@ -1553,7 +1582,20 @@ final class StudioMailMailboxCapture {
             await cacheMessage(header, value, cancellation: cancellation.token);
             onProgress?.call(++saved, null);
           case MailFailure(:final problem):
+            if (problem.code == MailProblemCode.quotaExceeded &&
+                problem.retryAfter == null) {
+              _rememberOversizedPrefetchBody(header.remote);
+              continue;
+            }
+            _rememberPrefetchBody(_failedPrefetchBodies, header.remote);
             final delay = problem.retryAfter;
+            if (delay != null &&
+                delay > Duration.zero &&
+                delay <= longestWait &&
+                ++failures < maxFailuresInARow) {
+              await Future<void>.delayed(delay);
+              continue;
+            }
             if (delay != null && delay > Duration.zero) {
               _prefetchRetryAfter = (now ?? DateTime.now()).add(delay);
               onProgress?.call(saved, _prefetchRetryAfter);
@@ -1567,8 +1609,12 @@ final class StudioMailMailboxCapture {
               onProgress?.call(saved, _prefetchRetryAfter);
               return;
             }
-            if (problem.code != MailProblemCode.quotaExceeded) return;
-            _rememberOversizedPrefetchBody(header.remote);
+            if (problem.code != MailProblemCode.conflict &&
+                    problem.code != MailProblemCode.invalidInput &&
+                    problem.code != MailProblemCode.unsupported ||
+                ++failures >= maxFailuresInARow) {
+              return;
+            }
         }
       }
     } on MailCancelled {
@@ -1581,12 +1627,18 @@ final class StudioMailMailboxCapture {
     }
   }
 
-  void _rememberOversizedPrefetchBody(MailRemoteIdentity identity) {
+  void _rememberOversizedPrefetchBody(MailRemoteIdentity identity) =>
+      _rememberPrefetchBody(_oversizedPrefetchBodies, identity);
+
+  void _rememberPrefetchBody(
+    Set<MailRemoteIdentity> bodies,
+    MailRemoteIdentity identity,
+  ) {
     const maxRemembered = 100;
-    if (_oversizedPrefetchBodies.length == maxRemembered) {
-      _oversizedPrefetchBodies.remove(_oversizedPrefetchBodies.first);
+    if (bodies.length == maxRemembered) {
+      bodies.remove(bodies.first);
     }
-    _oversizedPrefetchBodies.add(identity);
+    bodies.add(identity);
   }
 
   Future<void> cacheMessage(

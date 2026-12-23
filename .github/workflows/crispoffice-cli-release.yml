@@ -1,0 +1,111 @@
+name: crispoffice CLI binaries
+
+# Builds the `crispoffice` command line (accounts, calendars, `doc` and `mcp`)
+# with `dart compile exe` for Linux x64/arm64, Windows x64 and macOS arm64.
+# Each binary is smoke-tested without a Dart SDK on its runner. A tag
+# `crispoffice-cli-v*` publishes the binaries and SHA256SUMS as a release;
+# a manual run only uploads them as artifacts.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['crispoffice-cli-v*']
+  pull_request:
+    paths:
+      - '.github/workflows/crispoffice-cli-release.yml'
+      - 'packages/crispoffice_cli/tool/smoke.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crispoffice-cli-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: 3.47.8
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 runners keep the glibc requirement at Ubuntu 22.04.
+          - { name: crispoffice-linux-x64, os: ubuntu-22.04, exe: '' }
+          - { name: crispoffice-linux-arm64, os: ubuntu-22.04-arm, exe: '' }
+          - { name: crispoffice-windows-x64, os: windows-latest, exe: .exe }
+          - { name: crispoffice-macos-arm64, os: macos-14, exe: '' }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Allow long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: subosito/flutter-action@v2
+        # Flutter publishes no Linux arm64 SDK archive; that runner clones it.
+        if: matrix.os != 'ubuntu-22.04-arm'
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Flutter from git (Linux arm64)
+        if: matrix.os == 'ubuntu-22.04-arm'
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >>"$GITHUB_PATH"
+      - run: flutter --version
+      - run: flutter pub get
+      - name: Compile
+        shell: bash
+        working-directory: packages/crispoffice_cli
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          dart compile exe bin/crispoffice.dart \
+            -DGIT_HASH="${GITHUB_SHA::12}" \
+            -o "$GITHUB_WORKSPACE/dist/${{ matrix.name }}${{ matrix.exe }}"
+      - name: Smoke test (no Dart SDK on PATH)
+        shell: bash
+        run: |
+          bin="$GITHUB_WORKSPACE/dist/${{ matrix.name }}${{ matrix.exe }}"
+          env -i PATH=/usr/bin:/bin HOME="$HOME" SYSTEMROOT="${SYSTEMROOT:-}" \
+            bash packages/crispoffice_cli/tool/smoke.sh "$bin"
+      - name: Checksum
+        shell: bash
+        working-directory: dist
+        run: |
+          file="${{ matrix.name }}${{ matrix.exe }}"
+          if command -v sha256sum >/dev/null; then sha256sum "$file"; else shasum -a 256 "$file"; fi >"$file.sha256"
+          cat "$file.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/crispoffice-cli-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS
+        working-directory: dist
+        run: cat *.sha256 >SHA256SUMS && rm *.sha256 && cat SHA256SUMS
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "crispoffice CLI ${TAG#crispoffice-cli-v}" \
+            --notes "The crispoffice command line: accounts, calendars, documents (doc) and an MCP server (mcp). Check downloads against SHA256SUMS."

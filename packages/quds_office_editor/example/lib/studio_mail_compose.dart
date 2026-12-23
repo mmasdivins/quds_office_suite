@@ -19,6 +19,7 @@ import 'studio_mail_mailbox_store.dart';
 import 'studio_mail_compose_tools.dart';
 import 'studio_mail_compose_tools_dialog.dart';
 import 'studio_mail_compose_tools_strings.dart';
+import 'studio_mail_crypto_keyring.dart';
 import 'studio_mail_draft.dart';
 import 'studio_mail_drafts_strings.dart';
 import 'studio_mail_identity_strings.dart';
@@ -73,12 +74,14 @@ class StudioMailComposeDialog extends StatefulWidget {
     this.originalMessage,
     this.previousSubmissionUncertain = false,
     this.onSaveDraft,
+    this.onReady,
     this.onDiscardDraft,
     this.onQueueDraft,
     this.onClearMailCache,
     this.canSend = true,
     this.allowSenderAliases = false,
     this.loadRecentRecipients,
+    this.searchDirectory,
     this.composeToolsStore,
     this.isComposeToolsCurrent,
     this.maxAttachmentBytes = StudioMailAttachments.defaultMaxTotalBytes,
@@ -104,6 +107,9 @@ class StudioMailComposeDialog extends StatefulWidget {
 
   final StudioMailRecentRecipientLoader? loadRecentRecipients;
 
+  /// Finds people in the organization's directory by name or address.
+  final Future<List<MailAddress>> Function(String query)? searchDirectory;
+
   /// Account-owned writing tools, independent of the draft's immutable text.
   final StudioMailComposeToolsStore? composeToolsStore;
   final bool Function()? isComposeToolsCurrent;
@@ -115,6 +121,10 @@ class StudioMailComposeDialog extends StatefulWidget {
   /// Persists an immutable editor snapshot, including unfinished recipients.
   /// A failed save keeps the composer open and prevents submission.
   final Future<void> Function(StudioMailDraft draft)? onSaveDraft;
+
+  /// Reports the content as the editor shows it before the first user edit.
+  /// Saved snapshots can be compared with it to see whether anything changed.
+  final ValueChanged<StudioMailDraft>? onReady;
 
   /// Clears only the draft owned by this composer, including autosaved edits.
   final Future<void> Function()? onDiscardDraft;
@@ -140,7 +150,7 @@ class _StudioMailComposeDialogState extends State<StudioMailComposeDialog> {
 
   Future<List<MailAddress>> _readRecentRecipients() async =>
       studioComposeRecentAddresses(
-        await widget.loadRecentRecipients!(),
+        await widget.loadRecentRecipients?.call() ?? const [],
         widget.from,
       );
 
@@ -192,6 +202,10 @@ class _StudioMailComposeDialogState extends State<StudioMailComposeDialog> {
   bool _editingLink = false;
   bool _changingFormat = false;
   MailComposeFormat? _format;
+  late StudioMailCryptoMode _signMode =
+      widget.initialDraft?.signMode ?? StudioMailCryptoMode.none;
+  late StudioMailCryptoMode _encryptMode =
+      widget.initialDraft?.encryptMode ?? StudioMailCryptoMode.none;
   String? _richFeedback;
   _MailToolbarState? _lastToolbarState;
   bool _toolbarRefreshPending = false;
@@ -199,9 +213,9 @@ class _StudioMailComposeDialogState extends State<StudioMailComposeDialog> {
   @override
   void initState() {
     super.initState();
-    _to = TextEditingController(text: widget.initialDraft?.to ?? '');
-    _cc = TextEditingController(text: widget.initialDraft?.cc ?? '');
-    _bcc = TextEditingController(text: widget.initialDraft?.bcc ?? '');
+    _to = StudioMailRecipientController(text: widget.initialDraft?.to ?? '');
+    _cc = StudioMailRecipientController(text: widget.initialDraft?.cc ?? '');
+    _bcc = StudioMailRecipientController(text: widget.initialDraft?.bcc ?? '');
     _showCopies = _cc.text.isNotEmpty || _bcc.text.isNotEmpty;
     _attachments =
         widget.initialDraft?.attachments ?? const StudioMailAttachments.empty();
@@ -265,6 +279,7 @@ class _StudioMailComposeDialogState extends State<StudioMailComposeDialog> {
     _toolsOwner = widget.composeToolsStore;
     _toolsAccount = _toolsOwner?.account;
     _initialToolsPending = _toolsOwner != null && widget.initialDraft == null;
+    if (!_initialToolsPending) _reportReady();
     if (_toolsOwner != null) unawaited(_loadComposeTools());
     // A new reply/forward is already meaningful work before the first edit.
     if (widget.onSaveDraft != null && widget.initialDraft != null) {
@@ -311,7 +326,18 @@ class _StudioMailComposeDialogState extends State<StudioMailComposeDialog> {
       sender: _sender,
       thread: _thread,
       attachments: _attachments,
+      signMode: _signMode,
+      encryptMode: _encryptMode,
     );
+  }
+
+  void _reportReady() {
+    if (widget.onReady == null || _bodyUnsupported) return;
+    try {
+      widget.onReady!(_snapshot());
+    } on Object {
+      // Without a starting point, the content counts as changed.
+    }
   }
 
   StudioMailDraft? _snapshotOrReport({bool validateTransport = false}) {
@@ -887,6 +913,7 @@ class _StudioMailComposeDialogState extends State<StudioMailComposeDialog> {
           _body.jumpToParagraph(0);
         }
         _edited();
+        _reportReady();
       }
     } on Object {
       if (_toolsCurrent && epoch == _toolsEpoch) {
@@ -2061,12 +2088,12 @@ class _StudioMailComposeDialogState extends State<StudioMailComposeDialog> {
       );
       return row(
         label,
-        keyboardType == TextInputType.emailAddress &&
-                widget.loadRecentRecipients != null
+        keyboardType == TextInputType.emailAddress
             ? StudioMailRecipientField(
                 controller: controller,
                 decoration: decoration,
                 loadRecent: _loadRecentRecipients,
+                searchDirectory: widget.searchDirectory,
               )
             : TextField(
                 controller: controller,
@@ -2326,6 +2353,76 @@ class _StudioMailComposeDialogState extends State<StudioMailComposeDialog> {
             icon: const Icon(Icons.outbox_outlined),
             label: Text(strings.mailQueue),
           ),
+        PopupMenuButton<StudioMailCryptoMode>(
+          key: const ValueKey('studio-compose-sign-mode'),
+          tooltip: 'Sign message (S/MIME / OpenPGP)',
+          initialValue: _signMode,
+          onSelected: (mode) => setState(() => _signMode = mode),
+          itemBuilder: (_) => const [
+            PopupMenuItem(
+              value: StudioMailCryptoMode.none,
+              child: Text('Sign: Off'),
+            ),
+            PopupMenuItem(
+              value: StudioMailCryptoMode.smime,
+              child: Text('Sign: S/MIME'),
+            ),
+            PopupMenuItem(
+              value: StudioMailCryptoMode.pgp,
+              child: Text('Sign: OpenPGP'),
+            ),
+          ],
+          child: Chip(
+            avatar: Icon(
+              _signMode == StudioMailCryptoMode.none
+                  ? Icons.verified_user_outlined
+                  : Icons.verified_user,
+              size: 16,
+            ),
+            label: Text(
+              switch (_signMode) {
+                StudioMailCryptoMode.none => 'Sign',
+                StudioMailCryptoMode.smime => 'Sign: S/MIME',
+                StudioMailCryptoMode.pgp => 'Sign: PGP',
+              },
+            ),
+          ),
+        ),
+        PopupMenuButton<StudioMailCryptoMode>(
+          key: const ValueKey('studio-compose-encrypt-mode'),
+          tooltip: 'Encrypt message (S/MIME / OpenPGP)',
+          initialValue: _encryptMode,
+          onSelected: (mode) => setState(() => _encryptMode = mode),
+          itemBuilder: (_) => const [
+            PopupMenuItem(
+              value: StudioMailCryptoMode.none,
+              child: Text('Encrypt: Off'),
+            ),
+            PopupMenuItem(
+              value: StudioMailCryptoMode.smime,
+              child: Text('Encrypt: S/MIME'),
+            ),
+            PopupMenuItem(
+              value: StudioMailCryptoMode.pgp,
+              child: Text('Encrypt: OpenPGP'),
+            ),
+          ],
+          child: Chip(
+            avatar: Icon(
+              _encryptMode == StudioMailCryptoMode.none
+                  ? Icons.lock_open_outlined
+                  : Icons.lock_outline,
+              size: 16,
+            ),
+            label: Text(
+              switch (_encryptMode) {
+                StudioMailCryptoMode.none => 'Encrypt',
+                StudioMailCryptoMode.smime => 'Encrypt: S/MIME',
+                StudioMailCryptoMode.pgp => 'Encrypt: PGP',
+              },
+            ),
+          ),
+        ),
         FilledButton.icon(
           onPressed:
               !widget.canSend ||

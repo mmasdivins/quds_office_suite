@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' as io;
+import 'dart:typed_data';
 
 import 'package:enough_mail/enough_mail.dart' as mail;
 import 'package:flutter/material.dart';
@@ -20,6 +22,8 @@ import 'package:quds_mail_store/quds_mail_store.dart';
 import 'package:quds_mail_transport/quds_mail_transport.dart';
 import 'package:quds_mail_ui/quds_mail_ui.dart';
 
+import 'studio_background_sync.dart';
+import 'studio_keyboard_dialog.dart';
 import 'studio_diagnostics.dart';
 import 'studio_live_productivity.dart';
 import 'studio_mcp_mail_actions.dart';
@@ -49,8 +53,10 @@ import 'studio_mail_archive_folder_action.dart';
 import 'studio_mail_cloud.dart';
 import 'studio_mail_cached_strings.dart';
 import 'studio_mail_compose.dart';
+import 'studio_mail_compose_request.dart';
 import 'studio_mail_compose_tools.dart';
 import 'studio_mail_credentials.dart';
+import 'studio_mail_crypto_keyring.dart';
 import 'credentials/secure_storage_macos_keychain.dart';
 import 'credentials/secure_storage_service.dart' show SecureStorage;
 import 'studio_productivity_accounts.dart';
@@ -73,6 +79,7 @@ import 'studio_mail_ews.dart';
 import 'studio_mail_local_drafts.dart';
 import 'studio_mail_message_loader.dart';
 import 'studio_mail_mutation_strings.dart';
+import 'studio_mail_correspondents.dart';
 import 'studio_mail_mailbox_store.dart';
 import 'studio_mail_indexed_search_dialog.dart';
 import 'studio_mail_cached_search_strings.dart';
@@ -101,6 +108,7 @@ import 'studio_mail_sync_strings.dart';
 import 'studio_saved_mail.dart';
 import 'studio_strings.dart';
 import 'studio_mail_reader_labels.dart';
+import 'studio_mail_multi_account_sync.dart';
 import 'studio_mail_unified_inbox.dart';
 
 /// Never salvage a partial or oversized References header from an IMAP page.
@@ -175,6 +183,9 @@ class StudioMailDialog extends StatefulWidget {
     this.initialAccount,
     this.accountDestinationBuilder,
     this.ewsProviderFactory,
+    this.jmapProviderFactory,
+    this.pop3ProviderFactory,
+    this.smtpFactory,
     this.cloudAuthorizer,
     this.cloudProviderFactory,
     this.enableInboxTabs = false,
@@ -183,6 +194,7 @@ class StudioMailDialog extends StatefulWidget {
     this.inboxPaneActive = true,
     this.unifiedInboxSource,
     this.unifiedInboxScheduler,
+    this.multiAccountCoordinator,
     this.inboxPaneGeneration = 0,
     this.workspaceKeychainRevision = 0,
     this.claimWorkspaceAccount,
@@ -224,6 +236,9 @@ class StudioMailDialog extends StatefulWidget {
   )?
   accountDestinationBuilder;
   final StudioEwsProviderFactory? ewsProviderFactory;
+  final StudioJmapProviderFactory? jmapProviderFactory;
+  final StudioPop3ProviderFactory? pop3ProviderFactory;
+  final StudioSmtpSubmissionFactory? smtpFactory;
   final StudioCloudAuthorizer? cloudAuthorizer;
   final StudioCloudProviderFactory? cloudProviderFactory;
 
@@ -235,6 +250,7 @@ class StudioMailDialog extends StatefulWidget {
   final bool inboxPaneActive;
   final StudioMailUnifiedInboxSource? unifiedInboxSource;
   final StudioMailUnifiedInboxScheduler? unifiedInboxScheduler;
+  final StudioMailMultiAccountSyncCoordinator? multiAccountCoordinator;
   final int inboxPaneGeneration;
   final int workspaceKeychainRevision;
   final bool Function(StudioMailDraftAccount)? claimWorkspaceAccount;
@@ -296,7 +312,41 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     MailProviderKind.ews,
     MailProviderKind.gmail,
     MailProviderKind.graph,
+    MailProviderKind.jmap,
+    MailProviderKind.pop3,
   ];
+  bool _imapMeetingResponseBusy = false;
+  MailAccountId? _bgSyncAccount;
+
+  void _registerImapBackgroundSync(
+    mail.MailClient client,
+    mail.MailAccount account,
+    int generation,
+  ) {
+    _unregisterImapBackgroundSync();
+    final host = account.incoming.serverConfig.hostname;
+    final id = MailAccountId(
+      'imap-bg:${account.email}',
+      profile: MailProfileId('imap', hostId: host.isNotEmpty ? host : 'imap'),
+    );
+    _bgSyncAccount = id;
+    StudioBackgroundSyncService.instance.registerAccount(id, (
+      lease, {
+      folderId,
+    }) async {
+      if (!mounted || !_currentSession(client, generation) || _busy) return 0;
+      final before = _messages.length;
+      await _refreshMailbox();
+      return _messages.length >= before ? (_messages.length - before) : 0;
+    });
+  }
+
+  void _unregisterImapBackgroundSync() {
+    final id = _bgSyncAccount;
+    if (id == null) return;
+    _bgSyncAccount = null;
+    StudioBackgroundSyncService.instance.unregisterAccount(id);
+  }
   late final _primaryInbox = _ProviderInbox(MailProviderKind.imap);
   late final _providerInboxes = {MailProviderKind.imap: _primaryInbox};
   final _extraInboxes = <_ProviderInbox>[];
@@ -439,12 +489,15 @@ class _StudioMailDialogState extends State<StudioMailDialog>
   StudioMailOutboxDialog? _outboxFolder;
   StudioMailMailboxCapture? _mailboxCapture;
   final _offlineHistory = StudioMailOfflineHistory();
+  (MailAccountId, Future<List<MailRecentCorrespondent>>)? _correspondents;
   final _offlineDownloads = StudioMailOfflineDownloads();
   Future<void>? _offlineBodiesPass;
   StudioMailMailboxSession? _mailboxViewSession;
   StreamSubscription<StudioMailMailboxSnapshot>? _mailboxViewSubscription;
   Future<void> _mailboxViewClosing = Future<void>.value();
   bool _mailboxViewReleaseFailed = false;
+  bool _mailboxViewReady = false;
+  bool _draftRestoreNoticePending = false;
   int _mailboxViewGeneration = 0;
   Future<void> _draftStoreClosing = Future<void>.value();
   int _pendingDraftStoreCloses = 0;
@@ -456,6 +509,11 @@ class _StudioMailDialogState extends State<StudioMailDialog>
   bool _refreshingHeaders = false;
   Completer<void>? _verifiedHeaderRefresh;
   Object? _cacheOpenTicket;
+
+  /// The running write of [_markOpenedRead], and the latest message that waits
+  /// for it.
+  Future<void>? _markingRead;
+  Object? _openAfterMarking;
   mail.Mailbox? _openingFolder;
   bool _dialogOpen = false;
   bool _manual = false;
@@ -484,7 +542,10 @@ class _StudioMailDialogState extends State<StudioMailDialog>
   bool get _mailCloseBlocked =>
       _accountNavigationPending ||
       _draftOwnershipPending ||
-      _navigationReleaseRequired;
+      _navigationReleaseRequired ||
+      // A staged observer that has not produced its first snapshot still owns
+      // the mailbox; closing now would release it without a confirmed view.
+      (_mailboxViewSession != null && !_mailboxViewReady);
 
   bool get _cacheOpenBlocked =>
       !_imapPaneActive ||
@@ -746,7 +807,11 @@ class _StudioMailDialogState extends State<StudioMailDialog>
       if (!result.isSuccess) {
         recordStudioDiagnostic(StudioDiagnosticEvent.mailCredentialLoadFailed);
         if (current) {
-          _credentialError = widget.strings.mailAccountsLoadFailed;
+          _credentialError =
+              result.problem ==
+                  StudioMailAccountCatalogProblem.keychainAccessRequired
+              ? widget.strings.mailAccountKeychainAccessRequired
+              : widget.strings.mailAccountsLoadFailed;
           // An encrypted vault is intentionally locked on process start.
           // Offer its master password instead of presenting a permanently
           // unavailable catalog; the user can still cancel and set up a new
@@ -1028,6 +1093,7 @@ class _StudioMailDialogState extends State<StudioMailDialog>
 
   @override
   void dispose() {
+    _unregisterImapBackgroundSync();
     if (_unifiedInboxOpened) {
       unawaited(_offlineUnifiedCache.release().catchError((Object _) {}));
     }
@@ -1367,7 +1433,15 @@ class _StudioMailDialogState extends State<StudioMailDialog>
         _error = _submissionUncertain
             ? widget.strings.mailSubmissionUncertain
             : null;
-        if (restored != null) _notice = widget.strings.mailDraftRestored;
+        if (restored != null) {
+          // A staged mailbox observer publishes the draft only once its first
+          // snapshot is ready; a non-emitting store must not claim a restore.
+          if (mailboxOwner != null && records != null && !_mailboxViewReady) {
+            _draftRestoreNoticePending = true;
+          } else {
+            _notice = widget.strings.mailDraftRestored;
+          }
+        }
       });
       return true;
     } on Object catch (error) {
@@ -1481,6 +1555,7 @@ class _StudioMailDialogState extends State<StudioMailDialog>
         provider: capture.provider,
       );
       _mailboxViewSession = session;
+      _mailboxViewReady = false;
       final viewGeneration = _mailboxViewGeneration;
       void accept(StudioMailMailboxSnapshot snapshot) {
         if (!current() ||
@@ -1540,6 +1615,11 @@ class _StudioMailDialogState extends State<StudioMailDialog>
               ..clear()
               ..addAll(flags);
             _cacheViewWarning = null;
+            _mailboxViewReady = true;
+            if (_draftRestoreNoticePending) {
+              _draftRestoreNoticePending = false;
+              _notice = widget.strings.mailDraftRestored;
+            }
           });
         } on Object {
           setState(
@@ -1563,7 +1643,40 @@ class _StudioMailDialogState extends State<StudioMailDialog>
       }
     } on Object {
       if (current()) {
-        setState(() => _cacheViewWarning = widget.strings.mailCacheSaveFailed);
+        setState(() {
+          if (_mailboxViewReleaseFailed) {
+            // The view owner is quarantined; the release banner is the
+            // actionable message, not a generic cache warning.
+            _error = widget.strings.mailDraftStorageFailed;
+          } else {
+            _cacheViewWarning = widget.strings.mailCacheSaveFailed;
+          }
+        });
+      }
+    }
+  }
+
+  Future<List<MailRecentCorrespondent>> _readCorrespondents(
+    NativeStudioMailMessageLoader loader,
+  ) async {
+    MailMailboxId? folder(mail.Mailbox? box) =>
+        box == null ? null : MailMailboxId(box.path, account: loader.account);
+    final session = MailAccountSession(loader.account);
+    var people = const <MailRecentCorrespondent>[];
+    try {
+      return people = await loadStudioMailCorrespondents(
+        provider: loader.openOfflineProvider(),
+        session: session,
+        sent: folder(studioMailSentMailbox(_mailboxes)),
+        inbox: folder(_mailboxes.where((box) => box.isInbox).firstOrNull),
+      );
+    } on Object {
+      return people;
+    } finally {
+      session.dispose();
+      // Try again at the next check if nothing could be read.
+      if (people.isEmpty && _correspondents?.$1 == loader.account) {
+        _correspondents = null;
       }
     }
   }
@@ -1589,6 +1702,10 @@ class _StudioMailDialogState extends State<StudioMailDialog>
         _messageMailbox?.path == mailbox.id.value &&
         _mailbox?.path == mailbox.id.value;
     if (!current()) return;
+    if (loader.opensNativeConnections &&
+        _correspondents?.$1 != loader.account) {
+      _correspondents = (loader.account, _readCorrespondents(loader));
+    }
     final pending = _offlineBodiesPass;
     // Refresh and folder changes revoke the previous pass. Let it release its
     // connection before starting the new one. An overlapping poll can wait
@@ -1690,14 +1807,17 @@ class _StudioMailDialogState extends State<StudioMailDialog>
         ]);
       } on Object {
         _mailboxViewReleaseFailed = true;
-        if (mounted &&
-            (session != null && identical(_mailboxViewSession, session) ||
-                subscription != null &&
-                    identical(_mailboxViewSubscription, subscription))) {
-          // Refresh and folder replacement retire the same repository observers
-          // as account navigation. A failed cancellation must keep their owner
-          // quarantined until the user explicitly retries release.
-          _holdNavigationAccount();
+        if (mounted) {
+          if (session != null && identical(_mailboxViewSession, session) ||
+              subscription != null &&
+                  identical(_mailboxViewSubscription, subscription)) {
+            // Refresh and folder replacement retire the same repository
+            // observers as account navigation. A failed cancellation must keep
+            // their owner quarantined until the user explicitly retries.
+            _holdNavigationAccount();
+          }
+          // A concurrent refresh may already have staged its next view; the
+          // failed cancellation still needs the visible release affordance.
           setState(() => _error = widget.strings.mailDraftStorageFailed);
         }
         throw const StudioMailMailboxStoreException(
@@ -1783,6 +1903,7 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     final imapHost = _imapHost.text.trim();
     final smtpHost = _smtpHost.text.trim();
     final target = _navigationTarget;
+    var validationTarget = target;
     final initialTarget = widget.initialAccount;
     final directory = _localAccounts;
     final draftStoreFactory = widget.draftStoreFactory;
@@ -1794,10 +1915,11 @@ class _StudioMailDialogState extends State<StudioMailDialog>
         identical(draftStoreFactory, widget.draftStoreFactory);
     Future<void> validateNavigation() async {
       if (!sameDestination()) throw const _StudioMailNavigationExpired();
-      if (target != null) {
+      final check = validationTarget;
+      if (check != null) {
         if (directory == null) throw const _StudioMailNavigationExpired();
         try {
-          await target.validateCurrent(directory);
+          await check.validateCurrent(directory);
         } on Object {
           throw const _StudioMailNavigationExpired();
         }
@@ -1949,31 +2071,17 @@ class _StudioMailDialogState extends State<StudioMailDialog>
         _refreshingHeaders = true;
         _notice = null;
       });
+      _registerImapBackgroundSync(client, account, generation);
       adopted = true;
       _retireReader(previous);
       unawaited(_inboxChecks.attach(identity.account.value));
-      final restored = await _restoreDraftStore(
-        client,
-        account,
-        generation,
-        expectedTarget: target,
-        validateNavigation: validateNavigation,
-        rememberNavigation: target == null || directory == null
-            ? null
-            : (identity) => target.rememberConnection(
-                directory,
-                identity,
-                isCurrent: sameDestination,
-              ),
-      );
-      if (!_currentSession(client, generation)) return;
       final result = await _fetchActivity.run(
         MailMessageFetchStage.openingFolder,
         () async {
           if (loader is StudioMailMailboxBrowser) {
             final selected = await client.selectMailbox(inbox);
             if (!_currentAttempt(generation)) return null;
-            if (!restored) await validateNavigation();
+            await validateNavigation();
             if (!_currentAttempt(generation)) return null;
             final observed = (client.selectedMailbox ?? selected).copyWith();
             return (
@@ -1999,12 +2107,12 @@ class _StudioMailDialogState extends State<StudioMailDialog>
       if (result == null) return;
       final (mailbox: observedMailbox, :page) = result;
       if (!_currentAttempt(generation)) return;
-      if (!restored) await validateNavigation();
+      await validateNavigation();
       if (!_currentAttempt(generation)) return;
       _validateHeaderPage(page, observedMailbox, limit: _pageSize);
       final membershipCapabilities = await _readMembershipCapabilities(loader);
       if (!_currentAttempt(generation)) return;
-      if (!restored) await validateNavigation();
+      await validateNavigation();
       if (!_currentAttempt(generation)) return;
       if (inbox.isInbox) unawaited(_inboxChecks.succeeded());
       setState(() {
@@ -2013,6 +2121,26 @@ class _StudioMailDialogState extends State<StudioMailDialog>
         _messages = page.messages;
         _nextHeaders = page.next;
       });
+      await _restoreDraftStore(
+        client,
+        account,
+        generation,
+        expectedTarget: target,
+        validateNavigation: validateNavigation,
+        rememberNavigation: target == null || directory == null
+            ? null
+            : (identity) async {
+                await target.rememberConnection(
+                  directory,
+                  identity,
+                  isCurrent: sameDestination,
+                );
+                // The successful remember advanced the stored revision; keep
+                // later destination checks bound to the admitted record.
+                validationTarget = await target.refreshed(directory);
+              },
+      );
+      if (!_currentSession(client, generation)) return;
       final mailboxStore = _mailboxCapture?.store;
       final owner = _draftStore;
       if (loader is NativeStudioMailMessageLoader &&
@@ -2054,7 +2182,6 @@ class _StudioMailDialogState extends State<StudioMailDialog>
           _startMailPolling(client, account, observedMailbox, generation),
         );
       }
-      await _saveCachedView(client, generation);
       if (!_currentSession(client, generation)) return;
       setState(() {
         _busy = false;
@@ -2064,7 +2191,7 @@ class _StudioMailDialogState extends State<StudioMailDialog>
       if (_pollAccount != null) {
         unawaited(_expireMailSnapshots(client, account, generation));
       }
-      if (!restored) await validateNavigation();
+      await validateNavigation();
       if (!sameDestination()) throw const _StudioMailNavigationExpired();
       // Only a fully validated session may fulfil the selected sign-in intent.
       // Remembering it can advance the directory revision, so later explicit
@@ -2092,7 +2219,18 @@ class _StudioMailDialogState extends State<StudioMailDialog>
       );
     } on Object catch (error) {
       if (!_currentAttempt(generation)) return;
-      if (adopted && error is _StudioMailNavigationExpired) _disconnect();
+      if (adopted) {
+        // A session that never produced its first page must not keep the only
+        // connection slot. Release it so the user can connect again with the
+        // credentials that are still in the form.
+        final typedPassword = _password.text;
+        final typedEmail = _email.text;
+        _disconnect();
+        if (mounted) {
+          _password.text = typedPassword;
+          _email.text = typedEmail;
+        }
+      }
       setState(() {
         _connecting = false;
         _busy = false;
@@ -2241,7 +2379,7 @@ class _StudioMailDialogState extends State<StudioMailDialog>
       try {
         await _stopCachedView(retainMetadata: more);
       } on StudioMailMailboxStoreException {
-        // The failed drain quarantines the affected account for explicit release.
+        // A failed drain quarantines the account for explicit release.
         return;
       }
     }
@@ -2275,7 +2413,23 @@ class _StudioMailDialogState extends State<StudioMailDialog>
       _error = null;
       _notice = null;
       _openingFolder = replacing && !unreadOnly ? mailbox : null;
-      if (preview != null) replaceFolder();
+      if (preview != null) {
+        replaceFolder();
+      } else if (replacing) {
+        // A different folder never keeps the previous folder's rows on screen
+        // while its own headers load. The mailbox itself is adopted by the
+        // commit or the failure, so the failure banner still names the switch.
+        final previous = _reader;
+        _selected = null;
+        _messages = const <mail.MimeMessage>[];
+        _cachedTailBoundary = null;
+        _nextHeaders = null;
+        _usedHeaderCursors.clear();
+        _confirmedFlags.clear();
+        _reader = null;
+        _showCompactMessage = false;
+        _retireReader(previous);
+      }
     });
 
     var mailboxEpochChanged = false;
@@ -2343,6 +2497,12 @@ class _StudioMailDialogState extends State<StudioMailDialog>
           ? _membershipCapabilities
           : await _readMembershipCapabilities(loader);
       if (!_currentSession(client, generation)) return;
+      if (refreshing) {
+        // Keep the verified rows and their reader available during the fetch.
+        // Retire their observer before publishing the replacement.
+        await _stopCachedView(retainMetadata: true);
+        if (!_currentSession(client, generation)) return;
+      }
       // Commit the new scope and its verified page in the same frame.
       replaceFolder();
       _adoptHeaderPage(
@@ -2388,6 +2548,10 @@ class _StudioMailDialogState extends State<StudioMailDialog>
               _folderPreview = null;
             }
             _error = widget.strings.mailWorkspaceRefreshRequired;
+          } else if (_mailboxViewReleaseFailed) {
+            // The view release failed during this refresh; keep the quarantine
+            // message instead of replacing it with a generic refresh error.
+            _error = widget.strings.mailDraftStorageFailed;
           } else {
             _error = refreshing || preview != null
                 ? widget.strings.mailMailboxRefreshFailed
@@ -2617,11 +2781,38 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     }
     if (cached != null) {
       final current = currentMessage();
-      if (current != null) {
-        _displayMessage(
-          current,
-          MailParseResult(status: MailParseStatus.complete, message: cached),
+      if (current == null) return;
+      _displayMessage(
+        current,
+        MailParseResult(status: MailParseStatus.complete, message: cached),
+      );
+      await refresh.future;
+      if (currentMessage() != null && _selected?.uid == uid) {
+        await _markOpenedRead();
+      }
+      return;
+    }
+    // The mailbox connection serves the refresh. Read over a second one.
+    final fetched = await _fetchDuringRefresh(loader, mailbox, message);
+    if (fetched != null) {
+      final current = currentMessage();
+      if (current == null) return;
+      _displayMessage(
+        current,
+        MailParseResult(status: MailParseStatus.complete, message: fetched),
+      );
+      try {
+        await capture.cacheMessage(
+          (loader as StudioMailMailboxRecords).observedHeader(mailbox, message),
+          fetched,
         );
+        _offlineHistory.cacheChanged();
+      } on Object {
+        // The message is on screen; the next pass can save it.
+      }
+      await refresh.future;
+      if (currentMessage() != null && _selected?.uid == uid) {
+        await _markOpenedRead();
       }
       return;
     }
@@ -2630,10 +2821,43 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     if (current != null) await _openMessage(current, reload: true);
   }
 
+  MailAccountId? get _messageLoaderAccount => switch (_messageLoader) {
+    final NativeStudioMailMessageLoader loader => loader.account,
+    _ => null,
+  };
+
+  /// Returns null when the loader has no second connection or the read fails.
+  Future<MailMessage?> _fetchDuringRefresh(
+    StudioMailMessageLoader? loader,
+    mail.Mailbox mailbox,
+    mail.MimeMessage message,
+  ) async {
+    if (loader is! NativeStudioMailMessageLoader) return null;
+    final session = MailAccountSession(loader.account);
+    try {
+      final header = loader.observedHeader(mailbox, message);
+      final result = await loader.fetchForBodyCache(
+        header.remote,
+        const MailReadBudget(),
+        session.begin(),
+      );
+      return switch (result) {
+        MailSuccess(:final value)
+            when value.remoteIdentity == header.remote &&
+                (value.localId == null || value.localId == header.id) =>
+          value,
+        _ => null,
+      };
+    } on Object {
+      return null;
+    } finally {
+      session.dispose();
+    }
+  }
+
   void _displayMessage(mail.MimeMessage message, MailParseResult result) {
     final reader = MailReaderController(
       result: result,
-      preferHtml: false,
       includeHeaders: false,
       labels: StudioMailReaderLabels(widget.strings.language),
     );
@@ -2644,13 +2868,126 @@ class _StudioMailDialogState extends State<StudioMailDialog>
       _showCompactMessage = true;
     });
     _retireReader(previous);
+    final parsedMsg = result.message;
+    if (parsedMsg != null && parsedMsg.cryptoStatus != MailCryptoStatus.none) {
+      unawaited(_verifyOrDecryptDisplayedMessage(message, result, reader));
+    }
   }
+
+  Future<StudioMailCryptoKeyringStore> _loadImapCryptoKeyring() async {
+    try {
+      final storage = await (_sharedStorage ?? StudioCredentialStorage.instance)
+          .storage;
+      final store = StudioMailCryptoKeyringStore(storage: storage);
+      await store.load();
+      return store;
+    } on Object {
+      return StudioMailCryptoKeyringStore();
+    }
+  }
+
+  Future<void> _verifyOrDecryptDisplayedMessage(
+    mail.MimeMessage message,
+    MailParseResult originalResult,
+    MailReaderController originalReader,
+  ) async {
+    final parsedMsg = originalResult.message;
+    if (parsedMsg == null) return;
+    final store = await _loadImapCryptoKeyring();
+    final updated = verifyOrDecryptStudioMessage(
+      parsedMsg,
+      store.toCryptoKeyring(),
+    );
+    if (!mounted || !identical(_reader, originalReader)) return;
+    if (identical(updated, parsedMsg)) return;
+    final refreshedResult = MailParseResult(
+      status: originalResult.status,
+      message: updated,
+      original: originalResult.original,
+      diagnostics: originalResult.diagnostics,
+    );
+    final nextReader = MailReaderController(
+      result: refreshedResult,
+      includeHeaders: false,
+      labels: StudioMailReaderLabels(widget.strings.language),
+    );
+    setState(() {
+      _selected = message;
+      _reader = nextReader;
+    });
+    _retireReader(originalReader);
+  }
+
+  Future<void> _openCryptoKeyring() => runStudioMailOperation(() async {
+    if (_dialogOpen) return;
+    final store = await _loadImapCryptoKeyring();
+    if (!mounted) return;
+    setState(() => _dialogOpen = true);
+    try {
+      await showStudioMailKeyringDialog(context, store: store);
+    } finally {
+      if (mounted) setState(() => _dialogOpen = false);
+    }
+  });
+
+  Future<void> _openSieveRules() => runStudioMailOperation(() async {
+    final account = _account;
+    if (account == null || _dialogOpen) return;
+    final incoming = account.incoming;
+    final auth = incoming.authentication;
+    if (auth is! mail.PlainAuthentication) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'ManageSieve rules require username/password authentication.',
+        );
+      }
+      return;
+    }
+    final host = incoming.serverConfig.hostname;
+    final mailAcct = MailAccountId(
+      'imap-sieve:${account.email}',
+      profile: MailProfileId('imap', hostId: host),
+    );
+    final ref = MailCredentialReference(account: mailAcct, key: 'sieve');
+    final session = MailAccountSession(mailAcct);
+    final sieveClient = createMailSieveClient(
+      configuration: MailSieveConfiguration(
+        account: mailAcct,
+        endpoint: MailServerEndpoint(
+          host: host,
+          port: 4190,
+          tls: MailTlsMode.startTls,
+        ),
+        username: auth.userName,
+        credential: ref,
+      ),
+      credentialStore: _ImapSingleSecretStore(ref, auth.password),
+    );
+    setState(() => _dialogOpen = true);
+    try {
+      await showStudioServerRulesDialog(
+        context,
+        strings: widget.strings,
+        provider: sieveClient,
+        beginLease: session.begin,
+      );
+    } finally {
+      session.dispose();
+      if (mounted) setState(() => _dialogOpen = false);
+    }
+  });
 
   Future<void> _openMessage(
     mail.MimeMessage message, {
     bool reload = false,
     bool Function()? handoffIsCurrent,
   }) => runStudioMailOperation(() async {
+    if (_markingRead case final marking?) {
+      final ticket = _openAfterMarking = Object();
+      await marking;
+      if (!mounted || !identical(_openAfterMarking, ticket)) return;
+    }
     final client = _client;
     final loader = _messageLoader;
     final mailbox = _messageMailbox;
@@ -2731,9 +3068,9 @@ class _StudioMailDialogState extends State<StudioMailDialog>
           }
         }
       }
-      if (_currentSession(client, generation)) {
-        setState(() => _busy = false);
-      }
+      if (!_currentSession(client, generation)) return;
+      setState(() => _busy = false);
+      await _markOpenedRead();
     } on Object {
       if (_currentSession(client, generation)) {
         setState(() {
@@ -2744,7 +3081,55 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     }
   });
 
-  Future<void> _compose() => _openComposer(null);
+  /// Marks the displayed message as read on the server. A failure needs no
+  /// report, because the message just stays unread.
+  Future<void> _markOpenedRead() async {
+    final client = _client;
+    final loader = _messageLoader;
+    final mailbox = _messageMailbox;
+    final opened = _selected;
+    if (client == null ||
+        loader == null ||
+        mailbox == null ||
+        opened == null ||
+        _busy ||
+        _dialogOpen ||
+        _needsRefresh ||
+        opened.hasFlag(mail.MessageFlags.draft) ||
+        _observedRead(opened) != false) {
+      return;
+    }
+    final generation = _sessionGeneration;
+    final done = Completer<void>();
+    setState(() {
+      _markingRead = done.future;
+      _busy = true;
+    });
+    var marked = false;
+    try {
+      await loader.markRead(mailbox, opened);
+      marked = true;
+    } on Object {
+      // The next refresh shows what the server has.
+    } finally {
+      if (identical(_markingRead, done.future)) _markingRead = null;
+      if (_currentSession(client, generation)) {
+        setState(() {
+          _busy = false;
+          if (marked) {
+            _confirmedFlags[opened] = (
+              read: true,
+              flagged: _observedFlagged(opened),
+            );
+            opened.setFlag(mail.MessageFlags.seen, true);
+          }
+        });
+      }
+      done.complete();
+    }
+  }
+
+  Future<void> _compose() => _openComposer(takeStudioMailRequest());
 
   Future<void> _openDrafts() => runStudioMailOperation(() async {
     final client = _client;
@@ -2846,8 +3231,11 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     mail.MailClient client,
     mail.MailAccount account,
     StudioMailOutboxStore store,
-    int generation,
-  ) => (message, {required attemptId}) async {
+    int generation, {
+    StudioMailCryptoMode signMode = StudioMailCryptoMode.none,
+    StudioMailCryptoMode encryptMode = StudioMailCryptoMode.none,
+    String subject = '',
+  }) => (message, {required attemptId}) async {
     if (!_currentSession(client, generation) ||
         message.account != store.account ||
         !StudioMailDraft.isSupportedAddress(message.envelope.sender)) {
@@ -2856,12 +3244,34 @@ class _StudioMailDialogState extends State<StudioMailDialog>
         outcome: MailSubmissionOutcome.rejected,
       );
     }
+    var toSend = message;
+    if (signMode != StudioMailCryptoMode.none ||
+        encryptMode != StudioMailCryptoMode.none) {
+      final keyringStore = await _loadImapCryptoKeyring();
+      final protected = applyStudioOutboundCrypto(
+        plainMime: message.wire.bytes,
+        keyring: keyringStore.toCryptoKeyring(),
+        sender: message.envelope.sender,
+        recipients: message.envelope.recipients,
+        subject: subject,
+        signMode: signMode,
+        encryptMode: encryptMode,
+      );
+      toSend = MailPreparedMessage(
+        account: message.account,
+        draftId: message.draftId,
+        draftRevision: message.draftRevision,
+        envelope: message.envelope,
+        wire: MailBytes(protected),
+      );
+    }
     final result = await submitStudioMailNativeOutbox(
       client,
-      message,
+      toSend,
       attemptId: attemptId,
       sentMailbox: _sentMailbox(account),
       providerFilesSent: _providerFilesSent(account),
+      smtpFactory: widget.smtpFactory,
     );
     if (_currentSession(client, generation) &&
         result.attemptId == attemptId &&
@@ -2985,7 +3395,15 @@ class _StudioMailDialogState extends State<StudioMailDialog>
       final completed = await submitStudioMailOutbox(
         store: store,
         entry: entry,
-        submit: _outboxSubmit(client, account, store, generation),
+        submit: _outboxSubmit(
+          client,
+          account,
+          store,
+          generation,
+          signMode: draft.signMode,
+          encryptMode: draft.encryptMode,
+          subject: draft.subject,
+        ),
         isCurrent: () =>
             _currentSession(client, generation) &&
             identical(store, _draftStore) &&
@@ -3050,7 +3468,7 @@ class _StudioMailDialogState extends State<StudioMailDialog>
         final prepared = await prepareStudioMailComposeDraft(
           store,
           initial,
-          replyOrForward: true,
+          replyOrForward: originalMessage != null,
           isCurrent: () =>
               _currentSession(client, generation) &&
               identical(store, _draftStore),
@@ -3100,9 +3518,8 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     StudioMailDraft? draft;
     setState(() => _dialogOpen = true);
     try {
-      draft = await showDialog<StudioMailDraft>(
+      draft = await showStudioKeyboardDialog<StudioMailDraft>(
         context: context,
-        barrierDismissible: false,
         builder: (context) => StudioMailComposeDialog(
           strings: widget.strings,
           from: account.email,
@@ -3122,6 +3539,9 @@ class _StudioMailDialogState extends State<StudioMailDialog>
           loadRecentRecipients: studioMailRecentRecipientLoader(
             mailbox,
             isCurrent: currentDraft,
+            history: _correspondents?.$1 == _messageLoaderAccount
+                ? _correspondents?.$2
+                : null,
             sentPath: studioMailSentMailbox(_mailboxes)?.path,
             inboxPath: _mailboxes
                 .where((folder) => folder.isInbox)
@@ -3219,7 +3639,21 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     final providerFilesSent = _providerFilesSent(account);
     final pending = _beginSubmissionStorage(store);
     try {
-      final message = buildStudioMailMessage(draft, account.email);
+      var message = buildStudioMailMessage(draft, account.email);
+      if (draft.signMode != StudioMailCryptoMode.none ||
+          draft.encryptMode != StudioMailCryptoMode.none) {
+        final keyringStore = await _loadImapCryptoKeyring();
+        final protected = applyStudioOutboundCrypto(
+          plainMime: Uint8List.fromList(utf8.encode(message.renderMessage())),
+          keyring: keyringStore.toCryptoKeyring(),
+          sender: draft.sender?.address ?? account.email,
+          recipients: draft.recipients.envelope,
+          subject: draft.subject,
+          signMode: draft.signMode,
+          encryptMode: draft.encryptMode,
+        );
+        message = mail.MimeMessage.parseFromData(protected);
+      }
       await store.save(draft, submissionUncertain: true);
       if (!_currentSession(client, generation)) return;
       _submissionUncertain = true;
@@ -4495,7 +4929,6 @@ class _StudioMailDialogState extends State<StudioMailDialog>
           final reader = MailReaderController.fromBytes(
             raw,
             codec: const QudsMimeCodec(),
-            preferHtml: false,
             includeHeaders: false,
             labels: StudioMailReaderLabels(widget.strings.language),
           );
@@ -4810,9 +5243,8 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     _mailboxCapture?.cancelBodyPrefetch();
     setState(() => _dialogOpen = true);
     try {
-      await showDialog<void>(
+      await showStudioKeyboardDialog<void>(
         context: context,
-        barrierDismissible: false,
         builder: (_) => StudioMailSyncDialog(
           supportsFolderAutoDownload: loader is NativeStudioMailMessageLoader,
           strings: widget.strings,
@@ -5779,6 +6211,32 @@ class _StudioMailDialogState extends State<StudioMailDialog>
                     localAccountStore: _localAccounts,
                   );
                 }
+                if (chosenProvider == MailProviderKind.jmap) {
+                  return StudioMailEwsDialog.jmap(
+                    strings: widget.strings,
+                    initialAccount: chosenTarget,
+                    autoConnectSaved: chosenTarget != null,
+                    sharedCredentialStorage: _sharedStorage,
+                    openConnections: widget.openConnections,
+                    onAccountNavigation: navigate,
+                    draftStoreFactory: widget.draftStoreFactory,
+                    localAccountStore: _localAccounts,
+                    jmapProviderFactory: widget.jmapProviderFactory,
+                  );
+                }
+                if (chosenProvider == MailProviderKind.pop3) {
+                  return StudioMailEwsDialog.pop3(
+                    strings: widget.strings,
+                    initialAccount: chosenTarget,
+                    autoConnectSaved: chosenTarget != null,
+                    sharedCredentialStorage: _sharedStorage,
+                    openConnections: widget.openConnections,
+                    onAccountNavigation: navigate,
+                    draftStoreFactory: widget.draftStoreFactory,
+                    localAccountStore: _localAccounts,
+                    pop3ProviderFactory: widget.pop3ProviderFactory,
+                  );
+                }
                 return StudioMailCloudDialog(
                   strings: widget.strings,
                   service: chosenProvider == MailProviderKind.gmail
@@ -5868,6 +6326,7 @@ class _StudioMailDialogState extends State<StudioMailDialog>
       unawaited(_stopCachedView().catchError((Object _, StackTrace _) {}));
     }
     _mailboxCapture?.dispose();
+    _unregisterImapBackgroundSync();
     _mailboxCapture = null;
     final draftStore = _draftStore;
     _draftStore = null;
@@ -5915,6 +6374,8 @@ class _StudioMailDialogState extends State<StudioMailDialog>
       _notice = null;
       _cacheViewWarning = null;
       _cacheBodyWarning = null;
+      _draftRestoreNoticePending = false;
+      _mailboxViewReady = false;
     });
     _retireReader(previous);
     loader?.dispose();
@@ -6139,18 +6600,13 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     StudioMailInboxLayoutStore store,
     StudioMailLocalAccountStore directory,
   ) async {
+    var openedOnly = false;
     try {
-      final layout = await store.load();
-      final preferred = await studioOrganizerDefault(
-        StudioProductivityService.mail,
-      );
-      if (!mounted) return;
-      if (preferred == null &&
-          (layout == null ||
-              (layout.primary.isEmpty && layout.additional.isEmpty))) {
-        return;
-      }
-      final rows = await directory.load();
+      final (layout, preferred, rows) = await (
+        store.load(),
+        studioOrganizerDefault(StudioProductivityService.mail),
+        directory.load(),
+      ).wait;
       if (!mounted) return;
       final local = StudioMailAccountNavigationTarget.targetsFromRecords(rows);
       final targets = {for (final target in local) target.record.id: target};
@@ -6164,9 +6620,25 @@ class _StudioMailDialogState extends State<StudioMailDialog>
           if (target.record.id == preferred) targets[preferred] = target;
         }
       }
-      final primary = layout?.primary ?? const <String>[];
+      var primary = layout?.primary ?? const <String>[];
       final additional = layout?.additional ?? const <String>[];
       final desired = targets[preferred];
+      if (desired == null &&
+          ![...primary, ...additional].any(targets.containsKey)) {
+        // Do not ask which account to open when there is only one. A single
+        // IMAP account already connects through the first pane.
+        for (final target in await _sharedExchangeWithin(
+          const Duration(seconds: 3),
+        )) {
+          targets.putIfAbsent(target.record.id, () => target);
+        }
+        if (!mounted) return;
+        final only = targets.length == 1 ? targets.values.single : null;
+        if (only != null && only.provider != MailProviderKind.imap) {
+          primary = [only.record.id];
+          openedOnly = true;
+        }
+      }
       if (desired == null && primary.isEmpty && additional.isEmpty) return;
       _explicitInboxSignIn = true;
       final primaryProviders = <MailProviderKind>{};
@@ -6227,10 +6699,22 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     } finally {
       if (mounted) {
         setState(() => _inboxLayoutLoading = false);
+        // Keep this tab when a second account is added later.
+        if (openedOnly) _saveInboxLayout();
         _loadInitialCredentials();
       }
     }
   }
+
+  /// A locked or slow credential store must not keep Mail from opening.
+  Future<List<StudioMailAccountNavigationTarget>> _sharedExchangeWithin(
+    Duration limit,
+  ) async =>
+      await _sharedExchangeAccounts?.timeout(
+        limit,
+        onTimeout: () => const [],
+      ) ??
+      const [];
 
   void _saveInboxLayout() {
     final store = _inboxLayoutStore;
@@ -6394,6 +6878,8 @@ class _StudioMailDialogState extends State<StudioMailDialog>
         archiveWriter: widget.archiveWriter,
         archiveFolderWriter: widget.archiveFolderWriter,
         remoteImageLoaderFactory: widget.remoteImageLoaderFactory,
+        jmapProviderFactory: widget.jmapProviderFactory,
+        smtpFactory: widget.smtpFactory,
       );
     }
     if (provider == MailProviderKind.ews) {
@@ -6417,6 +6903,52 @@ class _StudioMailDialogState extends State<StudioMailDialog>
         draftStoreFactory: widget.draftStoreFactory,
         localAccountStore: _localAccounts,
         providerFactory: widget.ewsProviderFactory,
+      );
+    }
+    if (provider == MailProviderKind.jmap) {
+      return StudioMailEwsDialog.jmap(
+        key: ObjectKey(inbox),
+        strings: widget.strings,
+        registerNewItem: register,
+        initialAccount: inbox.target,
+        autoConnectSaved: inbox.target != null,
+        inboxTab: true,
+        closeInboxTab: extra,
+        inboxActive: active,
+        unifiedInboxSource: inbox.unifiedSource,
+        unifiedInboxScheduler: _unifiedScheduler,
+        claimWorkspaceAccount: claim,
+        onClose: close,
+        onAccountNavigation: _openSavedInbox,
+        workspaceAccountHeader: _workspaceAccountMenu,
+        sharedCredentialStorage: _sharedStorage,
+        openConnections: widget.openConnections,
+        draftStoreFactory: widget.draftStoreFactory,
+        localAccountStore: _localAccounts,
+        jmapProviderFactory: widget.jmapProviderFactory,
+      );
+    }
+    if (provider == MailProviderKind.pop3) {
+      return StudioMailEwsDialog.pop3(
+        key: ObjectKey(inbox),
+        strings: widget.strings,
+        registerNewItem: register,
+        initialAccount: inbox.target,
+        autoConnectSaved: inbox.target != null,
+        inboxTab: true,
+        closeInboxTab: extra,
+        inboxActive: active,
+        unifiedInboxSource: inbox.unifiedSource,
+        unifiedInboxScheduler: _unifiedScheduler,
+        claimWorkspaceAccount: claim,
+        onClose: close,
+        onAccountNavigation: _openSavedInbox,
+        workspaceAccountHeader: _workspaceAccountMenu,
+        sharedCredentialStorage: _sharedStorage,
+        openConnections: widget.openConnections,
+        draftStoreFactory: widget.draftStoreFactory,
+        localAccountStore: _localAccounts,
+        pop3ProviderFactory: widget.pop3ProviderFactory,
       );
     }
     return StudioMailEwsDialog.cloud(
@@ -6450,6 +6982,8 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     MailProviderKind.ews => widget.strings.mailExchangeInboxTab,
     MailProviderKind.gmail => 'Gmail',
     MailProviderKind.graph => 'Microsoft 365',
+    MailProviderKind.jmap => 'JMAP',
+    MailProviderKind.pop3 => 'POP3',
     _ => throw StateError('Unsupported Mail workspace inbox.'),
   };
 
@@ -6611,6 +7145,15 @@ class _StudioMailDialogState extends State<StudioMailDialog>
               _unifiedInboxOpened = _unifiedInboxVisible = true;
               _inboxActivation++;
             });
+            // Trigger concurrent multi-account sync across all open tabs and
+            // any background coordinator accounts without blocking the UI.
+            final coord =
+                widget.multiAccountCoordinator ??
+                StudioBackgroundSyncService.instance.coordinator;
+            unawaited(coord.syncAll().then((_) => coord.startPushWatchers()));
+            for (final inbox in _openInboxes) {
+              _unifiedScheduler.schedule(inbox.unifiedSource);
+            }
           },
           child: Text(studioMailUnifiedInboxTitle(strings)),
         ),
@@ -6805,10 +7348,15 @@ class _StudioMailDialogState extends State<StudioMailDialog>
           const SizedBox(height: 32),
         Expanded(
           child: _inboxLayoutLoading
-              ? Center(
-                  child: CircularProgressIndicator(
-                    semanticsLabel: widget.strings.mailRestoringInboxLayout,
-                  ),
+              ? Column(
+                  children: [
+                    ExcludeFocus(
+                      child: IgnorePointer(child: _mailChrome(context)),
+                    ),
+                    LinearProgressIndicator(
+                      semanticsLabel: widget.strings.mailRestoringInboxLayout,
+                    ),
+                  ],
                 )
               : IndexedStack(
                   index: _unifiedInboxVisible
@@ -7442,6 +7990,20 @@ class _StudioMailDialogState extends State<StudioMailDialog>
                 ? null
                 : _openOutbox,
           ),
+          command(
+            key: const ValueKey('studio-mail-imap-sieve-rules'),
+            icon: Icons.rule_outlined,
+            tooltip: 'Server Rules (ManageSieve)',
+            onPressed: _client == null || _account == null || _busy || _dialogOpen
+                ? null
+                : _openSieveRules,
+          ),
+          command(
+            key: const ValueKey('studio-mail-imap-crypto-keyring'),
+            icon: Icons.vpn_key_outlined,
+            tooltip: 'Encryption Keys (S/MIME & OpenPGP)',
+            onPressed: _busy || _dialogOpen ? null : _openCryptoKeyring,
+          ),
           if (widget.openConnections != null &&
               !_inboxTabs &&
               !widget.inboxPane)
@@ -7639,25 +8201,16 @@ class _StudioMailDialogState extends State<StudioMailDialog>
         ],
       ),
     ];
-    return StudioRibbonStyle(
-      compact: false,
-      showCommandLabels: false,
-      showGroupLabels: true,
-      child: Material(
-        color: theme.colorScheme.surface,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            SizedBox(
-              height: StudioRibbonStrip.preferredHeight(
-                context,
-                compact: false,
-                showCommandLabels: false,
-                showGroupLabels: true,
-              ),
-              child: StudioRibbonStrip(groups: groups),
-            ),
-          ],
+    return StudioRibbonSurface(
+      child: StudioRibbonStyle(
+        compact: true,
+        showCommandLabels: false,
+        child: SizedBox(
+          height: StudioRibbonStrip.preferredHeight(
+            context,
+            showCommandLabels: false,
+          ),
+          child: StudioRibbonStrip(groups: groups, showDividers: false),
         ),
       ),
     );
@@ -8723,6 +9276,70 @@ class _StudioMailDialogState extends State<StudioMailDialog>
     );
   }
 
+  Future<void> _respondToImapCalendarInvite(
+    MailCalendarInvite invite,
+    MailCalendarInviteResponse response,
+  ) async {
+    final client = _client;
+    final account = _account;
+    final organizer = invite.organizerEmail?.trim();
+    if (client == null ||
+        account == null ||
+        organizer == null ||
+        organizer.isEmpty ||
+        _busy ||
+        _imapMeetingResponseBusy) {
+      return;
+    }
+    setState(() {
+      _imapMeetingResponseBusy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final attendee = account.email.trim();
+      final replyWire = buildCalendarInviteReplyMime(
+        invite,
+        attendeeEmail: attendee,
+        response: response,
+      );
+      final identity = _imapLocalIdentity(account);
+      final prepared = MailPreparedMessage(
+        account: identity.account,
+        draftId: 'imap-itip-rsvp',
+        draftRevision: 1,
+        wire: MailBytes(replyWire),
+        envelope: MailTransportEnvelope(
+          sender: attendee,
+          recipients: [organizer],
+        ),
+      );
+      final result = await submitStudioMailNativeOutbox(
+        client,
+        prepared,
+        attemptId: 'imap-itip-${DateTime.now().millisecondsSinceEpoch}',
+        sentMailbox: _sentMailbox(account),
+        providerFilesSent: _providerFilesSent(account),
+        smtpFactory: widget.smtpFactory,
+      );
+      if (!mounted) return;
+      setState(() {
+        if (result.outcome == MailSubmissionOutcome.accepted) {
+          _notice = widget.strings.mailMeetingResponded;
+          _error = null;
+        } else {
+          _error = widget.strings.mailMeetingRespondFailed;
+        }
+      });
+    } on Object {
+      if (mounted) {
+        setState(() => _error = widget.strings.mailMeetingRespondFailed);
+      }
+    } finally {
+      if (mounted) setState(() => _imapMeetingResponseBusy = false);
+    }
+  }
+
   Widget _messageReader({bool compact = false}) => StudioArchiveMessageButton(
     strings: widget.strings,
     message: _busy ? null : _reader?.result.message,
@@ -8733,17 +9350,98 @@ class _StudioMailDialogState extends State<StudioMailDialog>
           'imap:${_messageMailbox?.uidValidity ?? 0}:${_selected?.uid ?? 0}',
     ),
     writer: widget.archiveWriter,
-    buttonBuilder: (archive) => StudioMailMessageView(
-      controller: _reader!,
-      compact: compact,
-      messageActions: _messageActions(archive, compact: compact),
-      messageSubject: _selected?.decodeSubject(),
-      onLoadRemoteImage: _loadRemoteImages,
-      onLoadRemoteImages: _loadRemoteImages,
-      loadingRemoteImage: _loadingRemoteImage,
-      showLoadAllImages: true,
-      remoteImagesLoading: _remoteImagesLoading,
-    ),
+    buttonBuilder: (archive) {
+      final viewer = StudioMailMessageView(
+        controller: _reader!,
+        compact: compact,
+        messageActions: _messageActions(archive, compact: compact),
+        messageSubject: _selected?.decodeSubject(),
+        onLoadRemoteImage: _loadRemoteImages,
+        onLoadRemoteImages: _loadRemoteImages,
+        loadingRemoteImage: _loadingRemoteImage,
+        showLoadAllImages: true,
+        remoteImagesLoading: _remoteImagesLoading,
+      );
+      final message = _reader?.result.message;
+      final invite = message == null ? null : extractCalendarInvite(message);
+      if (invite == null ||
+          !invite.isRequest ||
+          invite.organizerEmail == null ||
+          invite.organizerEmail!.trim().isEmpty ||
+          _client == null) {
+        return viewer;
+      }
+      final scheme = Theme.of(context).colorScheme;
+      final disabled = _busy || _imapMeetingResponseBusy;
+      return Column(
+        children: [
+          Container(
+            key: const ValueKey('studio-mail-meeting-banner'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: scheme.secondaryContainer.withValues(alpha: 0.45),
+              border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+            ),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.event_available_outlined,
+                      size: 18,
+                      color: scheme.onSecondaryContainer,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      widget.strings.mailMeetingInvitation,
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: scheme.onSecondaryContainer,
+                      ),
+                    ),
+                  ],
+                ),
+                FilledButton.tonal(
+                  key: const ValueKey('mail-meeting-accept'),
+                  onPressed: disabled
+                      ? null
+                      : () => _respondToImapCalendarInvite(
+                          invite,
+                          MailCalendarInviteResponse.accept,
+                        ),
+                  child: Text(widget.strings.mailMeetingAccept),
+                ),
+                OutlinedButton(
+                  key: const ValueKey('mail-meeting-tentative'),
+                  onPressed: disabled
+                      ? null
+                      : () => _respondToImapCalendarInvite(
+                          invite,
+                          MailCalendarInviteResponse.tentative,
+                        ),
+                  child: Text(widget.strings.mailMeetingTentative),
+                ),
+                OutlinedButton(
+                  key: const ValueKey('mail-meeting-decline'),
+                  onPressed: disabled
+                      ? null
+                      : () => _respondToImapCalendarInvite(
+                          invite,
+                          MailCalendarInviteResponse.decline,
+                        ),
+                  child: Text(widget.strings.mailMeetingDecline),
+                ),
+              ],
+            ),
+          ),
+          Expanded(child: viewer),
+        ],
+      );
+    },
   );
 
   List<MailReaderAction> _messageActions(
@@ -9058,7 +9756,7 @@ class _StudioMailDialogState extends State<StudioMailDialog>
       items: items,
       selectedId: _selected == null ? null : _messageKey(_selected!),
       busy: _busy || _dialogOpen || preview != null,
-      allowOpenWhileBusy: _canOpenCachedDuringRefresh,
+      allowOpenWhileBusy: _canOpenCachedDuringRefresh || _markingRead != null,
       supportedBulkActions: {
         if (_messageLoader is StudioMailMessageActions) ...[
           MailBulkFlagAction.markRead,
@@ -9193,4 +9891,36 @@ final class _ProviderInbox {
 
   MailAccountId? get account => (identity ?? target?.identity)?.account;
   String? get sender => (identity ?? target?.identity)?.sender;
+}
+
+final class _ImapSingleSecretStore implements MailCredentialStore {
+  _ImapSingleSecretStore(this._reference, this._secret);
+
+  final MailCredentialReference _reference;
+  final String _secret;
+
+  @override
+  Future<MailResult<MailCredentialRecord?>> load(
+    MailCredentialReference reference,
+  ) async => reference == _reference
+      ? MailSuccess(
+          MailCredentialRecord(
+            reference: _reference,
+            opaqueData: MailBytes(Uint8List.fromList(utf8.encode(_secret))),
+          ),
+        )
+      : const MailSuccess(null);
+
+  @override
+  Future<MailResult<MailUnit>> store(MailCredentialRecord record) async =>
+      const MailSuccess(MailUnit.value);
+
+  @override
+  Future<MailResult<MailUnit>> delete(
+    MailCredentialReference reference,
+  ) async => const MailSuccess(MailUnit.value);
+
+  @override
+  Future<MailResult<MailUnit>> deleteAccount(MailAccountId account) async =>
+      const MailSuccess(MailUnit.value);
 }

@@ -10,25 +10,17 @@ on:
       - 'tool/office-validation/**'
       - 'docs/office-fidelity*'
       - 'pubspec.yaml'
-  pull_request:
-    paths:
-      - 'packages/quds_office_engine/**'
-      - 'packages/quds_office_editor/**'
-      - 'packages/legacy_doc_parser/**'
-      - '.github/workflows/office-fidelity.yml'
-      - 'tool/office-validation/**'
-      - 'docs/office-fidelity*'
-      - 'pubspec.yaml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: office-fidelity-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: office-fidelity-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   office-fidelity:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - id: sdk
@@ -50,7 +42,7 @@ jobs:
         working-directory: packages/quds_office_engine
         run: |
           dart analyze
-          python3 tool/fidelity/collect_coverage.py --dart "$FLUTTER_ROOT/bin/cache/dart-sdk/bin/dart" coverage/vm
+          python3 tool/fidelity/collect_coverage.py --dart "$FLUTTER_ROOT/bin/cache/dart-sdk/bin/dart" coverage/vm -- --concurrency="$(nproc)"
           python3 tool/fidelity/feature_matrix.py run footnotes endnotes headings styles paragraphs images tables tocs textflow placement drawings references comments spreadsheets slides
           bash tool/fidelity/check.sh
           python3 tool/fidelity/coverage_report.py coverage/vm --require-receipt

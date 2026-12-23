@@ -1,6 +1,7 @@
 /// Validated recipient groups for a foreground Studio composition.
 ///
-/// Fields accept bare ASCII mailboxes separated by commas or semicolons. This
+/// Fields accept bare ASCII mailboxes separated by commas or semicolons. One
+/// separator may also follow the last mailbox, where Tab completes it. This
 /// deliberately does not parse display names, groups, comments or SMTPUTF8.
 /// The first occurrence wins across To, Cc and Bcc, in that order. Mailbox local
 /// parts remain case-sensitive; DNS domains compare case-insensitively.
@@ -36,7 +37,9 @@ final class StudioMailRecipients {
     var count = 0;
     List<String>? parseField(String value) {
       if (value.trim().isEmpty) return const [];
-      final entries = value.split(RegExp('[,;]'));
+      final entries = value
+          .replaceFirst(RegExp(r'[,;]\s*$'), '')
+          .split(RegExp('[,;]'));
       count += entries.length;
       if (count > maxRecipients) return null;
       final result = <String>[];
@@ -55,6 +58,22 @@ final class StudioMailRecipients {
     final bccAddresses = parseField(bcc);
     if (bccAddresses == null || seen.isEmpty) return null;
     return StudioMailRecipients._(toAddresses, ccAddresses, bccAddresses);
+  }
+
+  /// The addresses of an unfinished message that are already complete. Text
+  /// that is not an address yet stays in the local draft only.
+  factory StudioMailRecipients.complete({
+    required String to,
+    String cc = '',
+    String bcc = '',
+  }) {
+    final seen = <String>{};
+    List<String> addresses(String field) => [
+      for (final entry in field.split(RegExp('[,;]')))
+        if (seen.length < maxRecipients && isSupportedAddress(entry.trim()))
+          if (seen.add(identityKey(entry.trim()))) entry.trim(),
+    ];
+    return StudioMailRecipients._(addresses(to), addresses(cc), addresses(bcc));
   }
 
   /// One complete ASCII dot-atom mailbox with a DNS host, without whitespace.

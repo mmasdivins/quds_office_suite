@@ -220,15 +220,60 @@ final class NativeEwsHttpClient implements EwsHttpClient {
             HttpHeaders.authorizationHeader,
             'Bearer ${_secret!}',
           );
+        case MailEwsAuthentication.negotiate:
+          final token =
+              await configuration.negotiateTokenProvider?.call(
+                configuration.endpoint,
+                null,
+              ) ??
+              _secret!;
+          if (token.isEmpty || token.contains(RegExp(r'[\r\n]'))) {
+            throw const EwsException(MailProblemCode.authenticationRequired);
+          }
+          request.headers.set(
+            HttpHeaders.authorizationHeader,
+            'Negotiate $token',
+          );
       }
       _check();
       // Any failure after this point leaves a mutation's remote outcome unknown.
       if (mutation) _mutationStarted = true;
       request.add(bytes);
-      final response = await request.close();
+      var response = await request.close();
       _request = null;
       _check();
       _validateResponse(response);
+      if (configuration.authentication == MailEwsAuthentication.negotiate &&
+          !mutation &&
+          response.statusCode == HttpStatus.unauthorized &&
+          configuration.negotiateTokenProvider != null) {
+        final challenge = _negotiateChallenge(
+          response.headers[HttpHeaders.wwwAuthenticateHeader],
+        );
+        await response.drain<void>();
+        final nextToken = await configuration.negotiateTokenProvider!(
+          configuration.endpoint,
+          challenge,
+        );
+        if (nextToken != null &&
+            nextToken.isNotEmpty &&
+            !nextToken.contains(RegExp(r'[\r\n]'))) {
+          final retry = await _open('POST');
+          retry.headers
+            ..contentType = ContentType('text', 'xml', charset: 'utf-8')
+            ..set(
+              'SOAPAction',
+              '"http://schemas.microsoft.com/exchange/services/2006/messages/$action"',
+            )
+            ..set(HttpHeaders.authorizationHeader, 'Negotiate $nextToken');
+          retry.contentLength = bytes.length;
+          retry.add(bytes);
+          response = await retry.close();
+          _request = null;
+          _check();
+          _validateResponse(response);
+        }
+      }
       if (_ntlmConnection != null &&
           _connection(response.connectionInfo) != _ntlmConnection) {
         throw const EwsException(MailProblemCode.unavailable);
@@ -699,4 +744,16 @@ final class _TlsOutput implements StreamConsumer<List<int>> {
   Future<void> close() async {
     if (!owner._closed) owner._tls.shutdown(SocketDirection.send);
   }
+}
+
+String? _negotiateChallenge(List<String>? headers) {
+  if (headers == null) return null;
+  for (final header in headers) {
+    final match = RegExp(
+      r'^\s*Negotiate(?:\s+([A-Za-z0-9+/=]+))?\s*$',
+      caseSensitive: false,
+    ).firstMatch(header);
+    if (match != null) return match.group(1);
+  }
+  return null;
 }

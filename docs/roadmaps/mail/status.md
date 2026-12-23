@@ -1,6 +1,6 @@
 # Mail implementation status
 
-Updated **25 November 2026**. This page is the current summary. The detailed
+Updated **20 December 2026**. This page is the current summary. The detailed
 change log and per-feature qualification record is preserved in
 [Mail status details](status-details.md).
 
@@ -13,9 +13,11 @@ interrupted work.
 
 | Area | Status |
 | --- | --- |
-| Native IMAP/SMTP | Implemented; explicit foreground sync and resumable folder headers |
-| Exchange EWS | Native mail/submission provider; live-server acceptance still open |
-| Gmail / Microsoft 365 | Implemented through provider presets; live-account acceptance open |
+| Native IMAP/SMTP | Implemented; explicit foreground sync, resumable folder headers, RFC 2177 `IDLE` push (`MailFolderPushProvider`), folder CRUD (`CREATE`/`RENAME`/`DELETE` with `INBOX` protection), and SASL `XOAUTH2`/`OAUTHBEARER` (live read-only verified against `imap.mailbox.org`) |
+| Exchange EWS | Native mail/submission/calendar/contacts/tasks/notes provider; Folder CRUD, Out-of-Office (`GetUserOofSettings`/`SetUserOofSettings`), EWS streaming push (`Subscribe`/`GetStreamingEvents`/`Unsubscribe`), inline Inbox + Calendar `MeetingResponse`, Exchange Notes (`IPF.StickyNote`), and mixed-item folders (`Drafts`/`Deleted Items`) skipping non-Message items cleanly |
+| Exchange ActiveSync | Full native EAS 16.1 read/write Mail, Calendar (persistent on-disk `PolicyKey` + incremental `SyncKey` delta caching, recurrence + exceptions + categories + inline Inbox & Calendar `MeetingResponse`), Contacts (+ GAL search), Tasks, and Notes (with Studio Notes workspace); Hybrid Modern Auth Bearer support, `SmartReply`/`SmartForward`, Ping push, Out-of-Office dialog, Folder CRUD, server drafts, MoveItems receipts, offline body prefetch, and 5-platform inactivity-lock verification (Windows/macOS/Linux/Android/iOS) |
+| Gmail / Microsoft 365 | Implemented through provider presets + Microsoft 365 Graph Calendar/Contacts/OOF/Folders/RSVP (`createGraphCalendarReader`, `createGraphContactProvider`) and Google Calendar v3 / People v1 (`createGoogleCalendarReader`, `createGoogleContactProvider`) with opt-in OAuth scopes |
+| CardDAV / JMAP / Discovery | CardDAV (`RFC 6352`, `createCardDavContactProvider` with vCard 3.0/4.0 codec & batched `addressbook-multiget`, live read-only verified against `dav.mailbox.org`); JMAP (`RFC 8620`/`8621`, `createMailJmapProvider` Mail/Search/Folders/Submission); HTTPS-only `discoverMailServer` (Autoconfig XML, Autodiscover v2 JSON, DNS SRV); honest S/MIME & OpenPGP MIME envelope inspection (`MailCryptoStatus`) |
 | Offline store | Durable drafts, Outbox, cached headers/bodies, search journal |
 | Scheduled send | Foreground only; UTC deadlines and a short Undo window |
 | Search | Local cached headers, Boolean/people fields, saved queries and cached `body:` search; selected-folder server search for IMAP, EWS, Gmail and Microsoft 365 with supported-field controls, date ranges, a 50-row display cap and exact/estimated/unknown counts; new adapter live acceptance remains open |

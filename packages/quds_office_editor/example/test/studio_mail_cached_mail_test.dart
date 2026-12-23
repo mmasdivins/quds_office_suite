@@ -704,8 +704,20 @@ void main() {
         MailMessageId('message-1'),
       );
       expect(reader.controller.decodedText, contains('Local content'));
-      expect(reader.externalResources, isA<MailDenyExternalResources>());
-      expect(reader.onOpenApprovedLink, isNull);
+      expect(
+        await reader.externalResources.loadRemoteResource(
+          Uri.parse('https://example.test/remote.png'),
+        ),
+        MailResourceDecision.deny,
+      );
+      expect(
+        await reader.externalResources.openLink(
+          Uri.parse('file:///malicious-link'),
+        ),
+        MailResourceDecision.deny,
+      );
+      expect(reader.reviewLink, isNotNull);
+      expect(reader.onLoadRemoteImages, isNotNull);
       expect(reader.onOpenAttachmentReadOnly, isNull);
       expect(mailbox.bodyReads, 1);
       await _tap(tester, _close);

@@ -138,9 +138,12 @@ final class MailLocalAccountRecord {
         switch (provider) {
           MailProviderKind.imap =>
             (uri.scheme == 'imap' || uri.scheme == 'imaps') && uri.path.isEmpty,
+          MailProviderKind.pop3 =>
+            (uri.scheme == 'pop3' || uri.scheme == 'pop3s') && uri.path.isEmpty,
           MailProviderKind.ews ||
           MailProviderKind.gmail ||
-          MailProviderKind.graph => uri.scheme == 'https',
+          MailProviderKind.graph ||
+          MailProviderKind.jmap => uri.scheme == 'https',
           _ => false,
         };
   }

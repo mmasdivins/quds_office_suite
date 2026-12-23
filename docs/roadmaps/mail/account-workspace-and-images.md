@@ -24,17 +24,19 @@ and [HTML reader](html-rendering.md) describe their current implementations.
   older tail when the server reports more results.
 - During a refresh of an already verified Exchange, Gmail or Microsoft 365
   folder, selecting a message can open its cached body while the server is
-  still fetching headers. A cache miss waits for refresh and opens only a
-  message that still belongs to the displayed folder.
+  still fetching headers. A message that is not cached yet is fetched over a
+  second connection; if that fails, it opens after the refresh. Only a message
+  that still belongs to the displayed folder is opened.
 - IMAP keeps a header preview for up to four visited folders during the
   connection. The preview holds display data and disappears as soon as the
   server reports a different UIDVALIDITY. Message actions use the newly
   verified page.
 - Manual IMAP refresh allows cached bodies to open after SELECT confirms
   the current UIDVALIDITY, while the new headers are still being fetched.
-  Messages missing from the body cache open after refresh if their UID is
-  still verified in the same mailbox generation.
-- Native Studio groups Mail, Calendar and Tasks in one app-bar menu. Each
+  Messages missing from the body cache are fetched over a second connection,
+  or after the refresh if that fails, when their UID is still verified in the
+  same mailbox generation.
+- Native Studio groups Mail, Calendar, Tasks and [Contacts](contacts.md) in one app-bar menu. Each
   view keeps its own ribbon and account selector. Account Settings lists
   configured routes and supports a startup default per service.
 - Calendar defaults to Month and restores the last range chosen from the
@@ -58,6 +60,7 @@ and [HTML reader](html-rendering.md) describe their current implementations.
 - To, Cc and Bcc suggest recent contacts from the active account's retained
   mailbox views, Sent headers, and accepted Outbox records. The composer
   loads a bounded local sample once and filters it as the recipient changes.
+  Exchange accounts add the mailbox's contacts and the organization directory.
 - The rich reader admits CID images from supported message attachments.
   Remote images require an explicit load action. The host owns the bounded
   request and cancels it when its reader is retired.
@@ -229,7 +232,9 @@ session.
   command journal and updates the aggregate on confirmation. Messages outside
   the verified source window use **Open in account** for a foreground check.
   Continue with older-window handoff and source-scoped move, archive and delete.
-- Follow with provider Drafts/Sent reconciliation, provider tags and rules,
+- Exchange drafts can be
+  [continued in other programs](multiple-drafts.md#drafts-in-the-mailbox-exchange).
+  Follow with drafts for the other providers, Sent reconciliation, provider tags and rules,
   shared and delegated mailboxes, aliases, and scalable offline retention.
   Preserve local conflict and uncertain-send recovery and qualify capabilities
   separately per provider. The wider desktop roadmap tracks calendar,

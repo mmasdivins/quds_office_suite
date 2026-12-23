@@ -16,6 +16,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from export_reference import fixture_directory
+
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "tools/proofing/spacy/fixtures/development"
 TARGET = ROOT / "packages/quds_office_editor/example/integration_test/spacy_development_cases.g.dart"
@@ -31,7 +33,7 @@ def payload() -> dict:
     for item in manifest["cases"]:
         case_id = item["id"]
         entry = next(e for e in item["files"] if e["path"] == f"{case_id}/case.json")
-        data = (FIXTURES / case_id / "case.json").read_bytes()
+        data = (FIXTURES / fixture_directory(case_id) / "case.json").read_bytes()
         if hashlib.sha256(data).hexdigest() != entry["sha256"]:
             raise SystemExit(f"Development reference changed: {case_id}")
         reference = json.loads(data)

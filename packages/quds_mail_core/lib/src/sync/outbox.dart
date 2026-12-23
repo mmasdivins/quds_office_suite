@@ -36,6 +36,40 @@ final class MailTransportEnvelope {
   final List<String> recipients;
 }
 
+/// The version of a draft that this program last wrote to, or read from, the
+/// mailbox's own Drafts folder. A different change key means that the copy was
+/// edited elsewhere, so it must not be replaced or removed.
+final class MailDraftServerCopy {
+  MailDraftServerCopy({
+    required this.itemId,
+    required this.changeKey,
+    this.fingerprint = '',
+  }) {
+    for (final value in [itemId, changeKey]) {
+      if (value.isEmpty || value.length > 1024 || _controls.hasMatch(value)) {
+        throw ArgumentError('Invalid server draft identity.');
+      }
+    }
+    if (fingerprint.length > 128 || _controls.hasMatch(fingerprint)) {
+      throw ArgumentError('Invalid server draft fingerprint.');
+    }
+  }
+
+  static final _controls = RegExp(r'[\x00-\x1f\x7f]');
+
+  final String itemId;
+  final String changeKey;
+
+  /// Host-defined digest of the local content this version corresponds to.
+  final String fingerprint;
+
+  bool sameVersion(MailDraftServerCopy other) =>
+      itemId == other.itemId && changeKey == other.changeKey;
+
+  @override
+  String toString() => 'MailDraftServerCopy(redacted)';
+}
+
 /// Lossless editor input that is not yet a validated transport envelope.
 ///
 /// Incomplete recipient text must survive autosave without being promoted to an
@@ -50,13 +84,15 @@ final class MailDraftEditorState {
     this.submissionUncertain = false,
     this.isCleared = false,
     this.format,
+    this.serverCopy,
   }) {
     if (isCleared &&
         (to.isNotEmpty ||
             cc.isNotEmpty ||
             bcc.isNotEmpty ||
             submissionUncertain ||
-            format != null)) {
+            format != null ||
+            serverCopy != null)) {
       throw ArgumentError('A cleared draft cannot contain editor input.');
     }
   }
@@ -67,6 +103,7 @@ final class MailDraftEditorState {
   final bool submissionUncertain;
   final bool isCleared;
   final MailComposeFormat? format;
+  final MailDraftServerCopy? serverCopy;
 }
 
 /// A local draft revision. All attachment payloads are already frozen snapshots.

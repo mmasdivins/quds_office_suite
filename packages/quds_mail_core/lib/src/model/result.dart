@@ -17,9 +17,15 @@ enum MailProblemCode {
 
 /// No raw server text, mail content, endpoint credentials or tokens are retained.
 final class MailProblem {
-  const MailProblem(this.code, {this.retryAfter, this.mutationMayHaveOccurred});
+  const MailProblem(
+    this.code, {
+    this.retryAfter,
+    this.mutationMayHaveOccurred,
+    this.requiredDeviceInactivityLock,
+  });
   final MailProblemCode code;
   final Duration? retryAfter;
+  final Duration? requiredDeviceInactivityLock;
 
   /// Evidence from the provider's mutation boundary for this failed operation.
   ///

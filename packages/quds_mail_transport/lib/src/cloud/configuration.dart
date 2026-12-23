@@ -37,11 +37,21 @@ final class MailOAuthConfiguration {
     this.includeTasks = false,
     this.tasksOnly = false,
     this.googleTaskWrites = false,
+    this.includeCalendar = false,
+    this.includeContacts = false,
+    this.includeMailboxSettings = false,
+    this.googleCalendarReadOnly = false,
+    this.googleContactsReadOnly = false,
   }) {
     if (!RegExp(r'^[A-Za-z0-9._-]{1,1024}$').hasMatch(clientId) ||
         !RegExp(r'^[A-Za-z0-9][A-Za-z0-9.-]{0,253}$').hasMatch(tenant) ||
         tenant.contains('..') ||
         (includeTasks && service != MailCloudService.microsoft365) ||
+        (includeMailboxSettings && service != MailCloudService.microsoft365) ||
+        (googleCalendarReadOnly &&
+            (!includeCalendar || service != MailCloudService.gmail)) ||
+        (googleContactsReadOnly &&
+            (!includeContacts || service != MailCloudService.gmail)) ||
         (googleTaskWrites &&
             (!tasksOnly || service != MailCloudService.gmail)) ||
         (clientSecret != null &&
@@ -69,15 +79,40 @@ final class MailOAuthConfiguration {
   /// Opts a Google Tasks-only grant into create, update and delete operations.
   final bool googleTaskWrites;
 
+  /// Explicit opt-in for delegated Calendar read/write consent during a new
+  /// OAuth authorization. Disabled by default so minimal mail grants stay intact.
+  final bool includeCalendar;
+
+  /// Explicit opt-in for delegated Contacts (and People directory) consent
+  /// during a new OAuth authorization.
+  final bool includeContacts;
+
+  /// Explicit opt-in for Microsoft 365 MailboxSettings (Out-of-Office) consent.
+  final bool includeMailboxSettings;
+
+  /// Narrows Google Calendar opt-in to `calendar.readonly` when true.
+  final bool googleCalendarReadOnly;
+
+  /// Narrows Google Contacts opt-in to `contacts.readonly` when true.
+  final bool googleContactsReadOnly;
+
   List<String> get scopes => switch (service) {
-    MailCloudService.gmail =>
-      tasksOnly
-          ? [
-              googleTaskWrites
-                  ? 'https://www.googleapis.com/auth/tasks'
-                  : 'https://www.googleapis.com/auth/tasks.readonly',
-            ]
-          : const ['https://www.googleapis.com/auth/gmail.modify'],
+    MailCloudService.gmail => List<String>.unmodifiable([
+      if (tasksOnly)
+        googleTaskWrites
+            ? 'https://www.googleapis.com/auth/tasks'
+            : 'https://www.googleapis.com/auth/tasks.readonly'
+      else
+        'https://www.googleapis.com/auth/gmail.modify',
+      if (includeCalendar)
+        googleCalendarReadOnly
+            ? 'https://www.googleapis.com/auth/calendar.readonly'
+            : 'https://www.googleapis.com/auth/calendar',
+      if (includeContacts)
+        googleContactsReadOnly
+            ? 'https://www.googleapis.com/auth/contacts.readonly'
+            : 'https://www.googleapis.com/auth/contacts',
+    ]),
     MailCloudService.microsoft365 => List<String>.unmodifiable([
       if (!tasksOnly) ...[
         'https://graph.microsoft.com/Mail.ReadWrite',
@@ -86,6 +121,13 @@ final class MailOAuthConfiguration {
       ],
       if (includeTasks || tasksOnly)
         'https://graph.microsoft.com/Tasks.ReadWrite',
+      if (includeCalendar) 'https://graph.microsoft.com/Calendars.ReadWrite',
+      if (includeContacts) ...[
+        'https://graph.microsoft.com/Contacts.ReadWrite',
+        'https://graph.microsoft.com/People.Read',
+      ],
+      if (includeMailboxSettings)
+        'https://graph.microsoft.com/MailboxSettings.ReadWrite',
       'offline_access',
     ]),
   };
@@ -210,6 +252,10 @@ enum MailCloudOperation {
   pullChanges,
   apply,
   submit,
+  outOfOffice,
+  manageFolders,
+  meetingResponse,
+  inboxRules,
 }
 
 enum MailCloudLogStage {

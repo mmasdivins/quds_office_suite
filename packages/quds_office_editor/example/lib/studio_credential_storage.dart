@@ -9,8 +9,6 @@ import 'package:path/path.dart' as p;
 
 import 'credentials/biometric_secret_store.dart';
 import 'credentials/secure_storage_service.dart';
-import 'credentials/secure_storage_web.dart';
-import 'credentials/utils/async_lock.dart';
 import 'credentials/secure_storage_file_io.dart';
 import 'credentials/secure_storage_macos_keychain.dart';
 

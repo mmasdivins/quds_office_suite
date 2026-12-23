@@ -6,6 +6,7 @@ import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_store/quds_mail_store.dart';
 import 'package:quds_mail_ui/quds_mail_ui.dart';
 
+import 'studio_keyboard_dialog.dart';
 import 'studio_mail_cached_search_strings.dart';
 import 'studio_mail_cached_strings.dart';
 import 'studio_mail_indexed_search_dialog.dart';
@@ -873,9 +874,8 @@ class _StudioMailCachedMailDialogState
     }
     setState(() => _historyOpen = true);
     try {
-      await showDialog<void>(
+      await showStudioKeyboardDialog<void>(
         context: context,
-        barrierDismissible: false,
         builder: (_) => StudioMailSyncDialog(
           supportsFolderAutoDownload: const {
             'imap',

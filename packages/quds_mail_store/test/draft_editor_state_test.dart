@@ -50,6 +50,48 @@ void main() {
     }
   });
 
+  test('the link to a server copy survives with and without a format', () {
+    for (final format in [null, MailComposeFormat.html]) {
+      final stored = MailStoreCodec.encodeDraft(
+        _draft(
+          MailDraftEditorState(
+            to: 'unfinished@',
+            format: format,
+            serverCopy: MailDraftServerCopy(
+              itemId: 'item',
+              changeKey: 'key',
+              fingerprint: 'digest',
+            ),
+          ),
+        ),
+      );
+      expect(_object(stored.data)['version'], 4);
+      final editor = _decode(stored.data).editorState!;
+      expect(editor.format, format);
+      expect(editor.serverCopy!.itemId, 'item');
+      expect(editor.serverCopy!.changeKey, 'key');
+      expect(editor.serverCopy!.fingerprint, 'digest');
+      expect(
+        MailStoreCodec.encodeDraft(_decode(stored.data)).data,
+        stored.data,
+      );
+
+      final broken = _object(stored.data);
+      final copy =
+          (broken['editorState']! as Map<String, Object?>)['serverCopy']!
+              as Map<String, Object?>;
+      copy['itemId'] = '';
+      expect(() => _decode(jsonEncode(broken)), throwsFormatException);
+    }
+    expect(
+      () => MailDraftEditorState(
+        isCleared: true,
+        serverCopy: MailDraftServerCopy(itemId: 'item', changeKey: 'key'),
+      ),
+      throwsArgumentError,
+    );
+  });
+
   test('editor fields are validated even for a body-only projection', () {
     final payload = MailStoreCodec.encodeDraft(_draft(MailDraftEditorState()));
     for (final mutate in <void Function(Map<String, Object?>)>[

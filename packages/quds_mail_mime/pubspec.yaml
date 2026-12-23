@@ -8,8 +8,11 @@ environment:
   sdk: ^3.12.0
 
 dependencies:
+  asn1lib: ^1.6.0
+  crypto: ^3.0.7
   enough_mail:
     path: ../../third_party/enough_mail
+  pointycastle: ^4.0.0
   quds_mail_core:
     path: ../quds_mail_core
   quds_office_engine:

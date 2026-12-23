@@ -42,6 +42,8 @@ class MainFlutterWindow: NSWindow {
 
     (NSApplication.shared.delegate as? AppDelegate)?.registerFontCatalogChannel(
       binaryMessenger: flutterViewController.engine.binaryMessenger)
+    (NSApplication.shared.delegate as? AppDelegate)?.registerExchangePolicyChannel(
+      binaryMessenger: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
   }

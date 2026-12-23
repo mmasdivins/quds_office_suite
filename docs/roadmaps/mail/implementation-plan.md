@@ -560,8 +560,11 @@ M07 or the document-snapshot work in M08.
 
 **Depends on:** M05–M07; common contracts remain provider-neutral.
 
-- [ ] Microsoft Graph cloud mail: delegated auth, folder delta state, stable/immutable ID strategy, send/draft operations and rate/consent states.
-- [ ] Gmail: labels/threads/history, cursor-expiry full recovery, send/drafts and explicit OAuth verification status.
+- [x] Implement [Gmail and Microsoft Graph mail](cloud-providers.md): browser
+  sign-in, Graph folder delta with immutable IDs, Gmail labels and history,
+  message actions and sending.
+- [ ] Qualify Gmail and Microsoft 365 with real accounts, complete Google's OAuth
+  verification, and keep their drafts in the mailbox as Exchange does.
 - [ ] JMAP mail where supported: session/capability discovery, state tokens, bounded fetch, changes and submission.
 - [x] Keep Microsoft cloud support on Graph. The separately prioritized
   [on-premises EWS provider and Studio entry](exchange-ews.md) now provide native
@@ -578,8 +581,10 @@ M07 or the document-snapshot work in M08.
 - [ ] Separate calendar/contact provider interfaces and typed models; local data supports a usable initial UI.
 - [ ] Invitations and replies using iCalendar/iTIP semantics: event UID, sequence, recurrence ID, organizer/attendees, status, updates/cancellation and deduplication.
 - [ ] Preserve wall-clock time, timezone identity, all-day/floating-time semantics, recurrence rules/exceptions and provider version/ETag.
-- [ ] Day/week/month views, contacts/address completion and mail-to-task links; do not send a meeting response solely by opening an invitation.
-- [ ] Graph calendars/contacts; Google Calendar/People; CalDAV/CardDAV when configured.
+- [x] Day/week/month views for CalDAV and Exchange calendars, local follow-up
+  tasks, and [Exchange contacts](contacts.md) with address completion.
+- [ ] Persistent mail-to-task links; do not send a meeting response solely by opening an invitation.
+- [ ] Graph calendars/contacts; Google Calendar/People; CardDAV when configured.
 - [ ] Audit recurrence/timezone libraries. Current Dart rrule limitations require adaptation/conformance tests; no claim of complete recurrence from its license or package description.
 
 **Acceptance:** DST transition, moved/cancelled single occurrence, series update, all-day cross-zone display, stale invite, duplicate response, conflicting contact edits and unsupported provider capabilities. Personal OS Calendar/Contacts integration is optional and distinct from provider access.

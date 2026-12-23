@@ -5,6 +5,71 @@ This repository is a Dart workspace. Each published package keeps its own change
 - [`packages/quds_office_engine/CHANGELOG.md`](packages/quds_office_engine/CHANGELOG.md)
 - [`packages/quds_office_editor/CHANGELOG.md`](packages/quds_office_editor/CHANGELOG.md)
 
+## Unreleased — Studio assistant tools
+
+- Add reviewed BYOK tools for the current editor, native file workspaces,
+  Mail, Calendar, and Tasks. Spreadsheet, Word, and presentation plans use
+  the shared operation catalog and an undoable editor transaction.
+- Add page-addressed PDF reading to the CLI and MCP, and add local OCR,
+  forms, and bookmarks to the Studio assistant. Add slide insertion,
+  duplication, and deletion to the shared plan catalog.
+- Add saved-account Calendar CLI workflows in Studio, with reviewed batches
+  and revision-checked deletions. The Pages build retains public assistant
+  activation as a separate release decision.
+
+## Unreleased — Document assistant
+
+- Add an in-app writing assistant to Studio Documents with drafting, rewriting,
+  shortening, translation, summarization and document questions. Provider
+  settings support BYOK, model discovery, custom API roots, Nebius, Scaleway,
+  Hetzner, Ollama and other OpenAI-compatible services.
+- Keep keys in the selected native credential store or browser session memory;
+  persist provider preferences separately. Bind credentials to their exact API
+  endpoint and cancel provider work when its request is stopped or closed.
+- Review insertions and replacements before applying through the shared
+  document operations used by MCP and the CLI. Keep Undo/Redo, revision and
+  selection checks, bounded context, and read-only/protected document guards.
+  See the [assistant guide](docs/roadmaps/document-assistant.md).
+- Identify the actual configured endpoint origin before sending, including
+  overridden provider presets, and explain that generated facts and references
+  need checking. Correct the release/privacy draft for optional inference and
+  record the [EU AI Act follow-up](docs/roadmaps/document-assistant-ai-act.md).
+- Keep filenames, document identities, host revisions and selection coordinates
+  local; send only the chosen text, scope and truncation information to inference.
+- Attach typed, self-declared AI-origin records to accepted text through the
+  shared native operation plan. Preserve exact fragment/body bindings in DOCX
+  and ODT, including atomic rollback and Undo/Redo after saving. Add response
+  and document information views, explicit portable JSON copying, and local
+  CLI/MCP verification with honest matching/changed/absent/unsupported outcomes.
+  These records are unsigned; PDF/plain-text preservation and authenticated
+  marking remain open release work. See the [format](docs/ai-origin-format.md).
+
+## Unreleased — Documents from the command line and MCP
+
+- `crispoffice doc` reads, inspects, finds, checks, edits, compares and
+  converts DOCX, DOC, RTF, ODT, XLSX, XLS, ODS, PPTX, ODP and PDF without the
+  app, with one JSON result per call and stable exit codes. `crispoffice mcp
+  --root DIR` offers the same commands to AI agents over MCP, read-only unless
+  `--write` is given, and confined to one folder.
+- Edits run as plans of engine operations, on ODT too. Every Word step can be
+  a tracked change or a direct edit, and paragraphs can be addressed by
+  content anchors that survive earlier steps. New Word operations: equations,
+  editing protection, mail merge, picture watermarks, content-control
+  filling, paragraph moves, Zotero citations with CSL style and locale. New
+  spreadsheet operations: borders, underline and vertical alignment, list
+  validation from ranges, more chart kinds with several series, and pivot
+  summaries.
+- `compare` writes a redline (words, paragraphs, moves, styles, character
+  formatting) and merges several reviewers' copies with a conflict list.
+  `diff` lists structural changes beside the text diff. `check` finds unfilled
+  placeholders, broken references, formula errors, broken package parts and
+  slide layout problems, each with a suggested fix.
+- `merge`, `split`, `join`, `render` (a page or slide as PNG) and Word → HTML
+  conversion; `zotero` and `cite` work with the local Zotero app or
+  zotero.org.
+- Saving a Word document now removes header and footer parts that no section
+  uses any more.
+
 ## Unreleased — Mail organization
 
 - Studio's **Search saved mail** now saves, reopens, renames, updates and

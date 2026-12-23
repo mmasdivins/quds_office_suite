@@ -686,6 +686,7 @@ void main() {
           await _pump(tester);
           expect(client.disconnections, 1);
           expect(browser.disposals, 1);
+          // An account rejected during its first provider read never opens a store.
           expect(drafts.identities, isEmpty);
           expect(directory.selectedRemembers, 0);
           expect(

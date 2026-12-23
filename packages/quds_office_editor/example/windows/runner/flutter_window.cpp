@@ -3,8 +3,11 @@
 #include <dwrite.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Security.ExchangeActiveSyncProvisioning.h>
 #include <wrl/client.h>
 
+#include <chrono>
 #include <optional>
 #include <vector>
 
@@ -13,6 +16,39 @@
 #include "utils.h"
 
 namespace {
+
+using ExchangeSecurityPolicy = winrt::Windows::Security::
+    ExchangeActiveSyncProvisioning::EasClientSecurityPolicy;
+
+ExchangeSecurityPolicy ExchangeLockPolicy(int seconds) {
+  ExchangeSecurityPolicy policy;
+  policy.MaxInactivityTimeLock(std::chrono::seconds(seconds));
+  return policy;
+}
+
+winrt::fire_and_forget ApplyExchangeLock(
+    int seconds,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  const winrt::apartment_context platform_thread;
+  bool applied = false;
+  try {
+    auto policy = ExchangeLockPolicy(seconds);
+    if (!policy.CheckCompliance().Compliant()) {
+      // Windows controls consent and applies the policy through its OS engine.
+      co_await policy.ApplyAsync();
+    }
+    applied = true;
+  } catch (const winrt::hresult_error&) {
+    // The policy engine might be unavailable for this Windows installation.
+  }
+  co_await platform_thread;
+  try {
+    applied = applied && ExchangeLockPolicy(seconds).CheckCompliance().Compliant();
+  } catch (const winrt::hresult_error&) {
+    applied = false;
+  }
+  result->Success(flutter::EncodableValue(applied));
+}
 
 flutter::EncodableList AvailableFontFamilies() {
   using Microsoft::WRL::ComPtr;
@@ -84,6 +120,33 @@ bool FlutterWindow::OnCreate() {
     } else {
       result->NotImplemented();
     }
+  });
+  flutter::MethodChannel<flutter::EncodableValue> exchange_policy(
+      flutter_controller_->engine()->messenger(), "crispoffice/exchange-policy",
+      &flutter::StandardMethodCodec::GetInstance());
+  exchange_policy.SetMethodCallHandler([](const auto& call, auto result) {
+    const auto* seconds = call.arguments()
+                              ? std::get_if<int32_t>(call.arguments())
+                              : nullptr;
+    if (seconds == nullptr || *seconds <= 0 || *seconds >= 9999) {
+      result->Error("invalid_timeout");
+      return;
+    }
+    if (call.method_name() == "applyInactivityLock") {
+      ApplyExchangeLock(*seconds, std::move(result));
+      return;
+    }
+    if (call.method_name() != "checkInactivityLock") {
+      result->NotImplemented();
+      return;
+    }
+    bool compliant = false;
+    try {
+      compliant = ExchangeLockPolicy(*seconds).CheckCompliance().Compliant();
+    } catch (const winrt::hresult_error&) {
+      // Unavailable Windows policy support is never considered compliant.
+    }
+    result->Success(flutter::EncodableValue(compliant));
   });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 

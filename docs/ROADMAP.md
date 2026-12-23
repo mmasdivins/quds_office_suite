@@ -12,7 +12,7 @@ and detailed acceptance notes are preserved in
 | **Proofing** | Installed-desktop and browser acceptance for thesaurus, Arabic providers and optional native models; broader German/English quality review |
 | **Office fidelity** | Close documented ODF and legacy gaps; preserve unknown structures only where the model supports them; keep vendor comparisons reproducible |
 | **Documents Editor** | Follow the [Writer workflow parity roadmap](roadmaps/writer-parity.md), starting with table editing and DOCX/ODT interchange |
-| **Office workspace** | [Multiple documents and windows](roadmaps/office-document-workspace.md). Extract per-file sessions, then ship tabs and qualify native macOS windows. |
+| **Office workspace** | [Multiple documents and windows](roadmaps/office-document-workspace.md). Document tabs work in every editor; next are reopening them after a restart and native macOS windows. |
 | **PDF** | [Document surgery and conformance](PDF.md). Studio supports tagged reading order, reading-order copy, and PDF/A and PDF/UA inspection alongside visual page assembly, forms, layers, and protected PDF opening. On macOS, reviewed page, selection, and search marks produce an image-only redacted copy. Protected PDF printing supports approved page ranges and a 150 DPI raster spool for low-resolution permission. macOS Studio verifies eligible detached signatures for current and linked earlier revisions and reports offline certificate trust. Signature review reports bounded DocMDP and FieldMDP findings. Continue with broader modification review and trusted timestamps, tag authoring and repair, vector-preserving redaction, and physical print qualification. |
 | **Typing performance** | Keep layout, selection, proofing and paint work bounded during active typing; validate release/AOT builds on real documents |
 | **Zotero** | Installed Zotero/Word interop, ODT edge cases and bibliography layout regressions |
@@ -30,7 +30,8 @@ and detailed acceptance notes are preserved in
 
 ## Later
 
-- Calendar and People as shared modules beside Mail.
+- [Contacts](roadmaps/mail/contacts.md) beyond Exchange (CardDAV, Google,
+  Microsoft 365), and meeting invitations in Calendar.
 - Deeper ODF authoring profiles and explicitly bounded round-tripping.
 - More offline language packs, with separate data licences and verification.
 - Report/export parity across PDF, XLSX and DOCX for charts and shapes.

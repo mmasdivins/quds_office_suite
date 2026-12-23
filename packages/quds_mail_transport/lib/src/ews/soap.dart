@@ -8,9 +8,13 @@ import 'package:xml/xml_events.dart';
 
 import 'calendar.dart';
 import 'configuration.dart';
+import 'contacts.dart';
 import 'errors.dart';
+import 'notes.dart';
 
 part 'calendar_soap.dart';
+part 'contact_soap.dart';
+part 'notes_soap.dart';
 part 'task_soap.dart';
 
 const _soap = 'http://schemas.xmlsoap.org/soap/envelope/';
@@ -115,15 +119,23 @@ final class EwsSyncChanges {
 /// with GetItem: FindItem may truncate streamable properties. MIME retrieval
 /// preserves the bytes returned by Exchange, not an alleged original SMTP wire.
 final class EwsSoap {
-  const EwsSoap({required this.configuration, required this.limits});
+  const EwsSoap({
+    required this.configuration,
+    required this.limits,
+    this.timeZone,
+  });
 
   final MailEwsConfiguration configuration;
   final MailEwsLimits limits;
+
+  /// Windows time zone ID sent with calendar writes.
+  final String? timeZone;
 
   String _request(
     String action,
     void Function(XmlBuilder) body, {
     Map<String, String> attributes = const {},
+    String? timeZone,
   }) {
     final builder = XmlBuilder();
     builder.processing('xml', 'version="1.0" encoding="utf-8"');
@@ -142,6 +154,15 @@ final class EwsSoap {
               't:RequestServerVersion',
               attributes: {'Version': configuration.serverVersion.wireValue},
             );
+            if (timeZone != null) {
+              builder.element(
+                't:TimeZoneContext',
+                nest: () => builder.element(
+                  't:TimeZoneDefinition',
+                  attributes: {'Id': timeZone},
+                ),
+              );
+            }
           },
         );
         builder.element(
@@ -258,6 +279,37 @@ final class EwsSoap {
       },
     );
   }, attributes: const {'Traversal': 'Deep'});
+
+  /// Builds a `FindFolder` request over Exchange Public Folders
+  /// (`publicfoldersroot` or a child folder ID) using `Shallow` traversal.
+  String findPublicFolders({
+    String? parentFolderId,
+    required int offset,
+    required int limit,
+  }) => _request('FindFolder', (builder) {
+    _folderShape(builder);
+    builder.element(
+      'm:IndexedPageFolderView',
+      attributes: {
+        'MaxEntriesReturned': '$limit',
+        'Offset': '$offset',
+        'BasePoint': 'Beginning',
+      },
+    );
+    builder.element(
+      'm:ParentFolderIds',
+      nest: () {
+        if (parentFolderId == null || parentFolderId.isEmpty) {
+          builder.element(
+            't:DistinguishedFolderId',
+            attributes: const {'Id': 'publicfoldersroot'},
+          );
+        } else {
+          builder.element('t:FolderId', attributes: {'Id': parentFolderId});
+        }
+      },
+    );
+  }, attributes: const {'Traversal': 'Shallow'});
 
   static bool supportsIndexedSearchLiteral(String query) =>
       !query.contains(RegExp(r'["\*?]'));
@@ -554,6 +606,541 @@ final class EwsSoap {
     },
   );
 
+  String subscribeStreaming(String folderId) =>
+      _request('Subscribe', (builder) {
+        builder.element(
+          'm:StreamingSubscriptionRequest',
+          nest: () {
+            builder.element(
+              't:FolderIds',
+              nest: () {
+                _folderId(builder, folderId);
+              },
+            );
+            builder.element(
+              't:EventTypes',
+              nest: () {
+                for (final type in const [
+                  'NewMailEvent',
+                  'CreatedEvent',
+                  'ModifiedEvent',
+                  'DeletedEvent',
+                  'MovedEvent',
+                ]) {
+                  builder.element('t:EventType', nest: type);
+                }
+              },
+            );
+          },
+        );
+      });
+
+  String subscriptionId(String xml) => _guard(() {
+    final responses = _responses(xml, 'Subscribe');
+    if (responses.length != 1) _invalid();
+    final sub = _one(responses.single!, 'SubscriptionId', _messages);
+    return _identifier(sub.innerText.trim());
+  });
+
+  String getStreamingEvents(
+    String subscriptionId, {
+    required int connectionTimeoutMinutes,
+  }) => _request('GetStreamingEvents', (builder) {
+    builder.element(
+      'm:SubscriptionIds',
+      nest: () {
+        builder.element('t:SubscriptionId', nest: subscriptionId);
+      },
+    );
+    builder.element(
+      'm:ConnectionTimeout',
+      nest: connectionTimeoutMinutes.clamp(1, 30).toString(),
+    );
+  });
+
+  /// Parses one or more SOAP envelopes returned by `GetStreamingEvents`
+  /// (Exchange may concatenate multiple `<Envelope>` chunks in a single HTTP
+  /// response stream).
+  ({bool hasChanges, List<String> changedFolderIds, bool connectionClosed})
+  streamingEvents(String xml) => _guard(() {
+    final envelopes = <String>[];
+    final openPattern = RegExp(r'<[A-Za-z0-9_:-]*Envelope\b');
+    final closePattern = RegExp(r'</[A-Za-z0-9_:-]*Envelope>');
+    var cursor = 0;
+    while (cursor < xml.length) {
+      final startMatch = openPattern.firstMatch(xml.substring(cursor));
+      if (startMatch == null) break;
+      final start = cursor + startMatch.start;
+      final endMatch = closePattern.firstMatch(xml.substring(start));
+      if (endMatch == null) break;
+      final end = start + endMatch.end;
+      envelopes.add(xml.substring(start, end));
+      cursor = end;
+    }
+    if (envelopes.isEmpty) envelopes.add(xml);
+
+    var hasChanges = false;
+    var connectionClosed = false;
+    final folderIds = <String>{};
+    const eventTags = {
+      'NewMailEvent',
+      'CreatedEvent',
+      'ModifiedEvent',
+      'DeletedEvent',
+      'MovedEvent',
+      'CopiedEvent',
+    };
+
+    for (final chunk in envelopes) {
+      final messages = _responses(chunk, 'GetStreamingEvents');
+      for (final msg in messages.nonNulls) {
+        final status = _optional(msg, 'ConnectionStatus', _messages);
+        if (status?.innerText.trim() == 'Closed') {
+          connectionClosed = true;
+        }
+        final notifications = _optional(msg, 'Notifications', _messages);
+        if (notifications == null) continue;
+        for (final notif in notifications.findElements(
+          'Notification',
+          namespaceUri: _messages,
+        )) {
+          for (final child in notif.childElements) {
+            if (child.namespaceUri == _types &&
+                eventTags.contains(child.name.local)) {
+              hasChanges = true;
+              final parentFolder = _optional(child, 'ParentFolderId', _types);
+              final folder =
+                  parentFolder ?? _optional(child, 'FolderId', _types);
+              final id = folder?.getAttribute('Id');
+              if (id != null && id.isNotEmpty) {
+                folderIds.add(id);
+              }
+            }
+          }
+        }
+      }
+    }
+    return (
+      hasChanges: hasChanges,
+      changedFolderIds: List.unmodifiable(folderIds),
+      connectionClosed: connectionClosed,
+    );
+  });
+
+  String unsubscribe(String subscriptionId) =>
+      _request('Unsubscribe', (builder) {
+        builder.element('m:SubscriptionId', nest: subscriptionId);
+      });
+
+  void unsubscribeAck(String xml) => _guard(() {
+    final responses = _responses(xml, 'Unsubscribe');
+    if (responses.length != 1) _invalid();
+  });
+
+  String getInboxRules({String? mailboxAddress}) =>
+      _request('GetInboxRules', (builder) {
+        if (mailboxAddress != null && mailboxAddress.trim().isNotEmpty) {
+          builder.element('m:MailboxSmtpAddress', nest: mailboxAddress.trim());
+        }
+      });
+
+  XmlElement _directResponse(String xml, String action) {
+    final response = _responseBody(xml, action);
+    final code = _text(
+      _one(response, 'ResponseCode', _messages),
+      _HeaderBudget(256),
+    );
+    final responseClass = response.getAttribute('ResponseClass');
+    if (responseClass != 'Success' || code != 'NoError') {
+      throw EwsException(_errorCode(code), retryAfter: _retryAfter(response));
+    }
+    return response;
+  }
+
+  List<MailServerRule> inboxRules(String xml) => _guard(() {
+    final body = _directResponse(xml, 'GetInboxRules');
+    final rulesEl = _optional(body, 'InboxRules', _messages);
+    if (rulesEl == null) return const [];
+    final budget = _HeaderBudget(limits.maxHeaderBytes);
+    final out = <MailServerRule>[];
+    for (final rule in rulesEl.findElements('Rule', namespaceUri: _types)) {
+      final id = _optionalText(rule, 'RuleId', budget);
+      final name = _optionalText(rule, 'DisplayName', budget) ?? '';
+      final priority =
+          int.tryParse(_optionalText(rule, 'Priority', budget) ?? '1') ?? 1;
+      final enabledEl = _optional(rule, 'IsEnabled', _types);
+      final enabled = enabledEl == null ? true : _boolean(enabledEl);
+      final cond = _optional(rule, 'Conditions', _types);
+      final senders = <String>[];
+      final subjects = <String>[];
+      if (cond != null) {
+        final from = _optional(cond, 'ContainsSenderStrings', _types);
+        if (from != null) {
+          for (final s in from.findElements('String', namespaceUri: _types)) {
+            final v = _text(s, budget).trim();
+            if (v.isNotEmpty) senders.add(v);
+          }
+        }
+        final subj = _optional(cond, 'ContainsSubjectStrings', _types);
+        if (subj != null) {
+          for (final s in subj.findElements('String', namespaceUri: _types)) {
+            final v = _text(s, budget).trim();
+            if (v.isNotEmpty) subjects.add(v);
+          }
+        }
+      }
+      final actions = _optional(rule, 'Actions', _types);
+      String? moveToFolderId;
+      var markAsRead = false;
+      var stopProcessing = false;
+      if (actions != null) {
+        final moveTo = _optional(actions, 'MoveToFolder', _types);
+        final folderId = moveTo == null
+            ? null
+            : _optional(moveTo, 'FolderId', _types);
+        moveToFolderId = _optionalIdentifier(folderId?.getAttribute('Id'));
+        final markReadEl = _optional(actions, 'MarkAsRead', _types);
+        if (markReadEl != null) markAsRead = _boolean(markReadEl);
+        final stopEl = _optional(actions, 'StopProcessingRules', _types);
+        if (stopEl != null) stopProcessing = _boolean(stopEl);
+      }
+      out.add(
+        MailServerRule(
+          id: id,
+          displayName: name,
+          enabled: enabled,
+          sequence: priority,
+          senderContains: senders,
+          subjectContains: subjects,
+          moveToFolderId: moveToFolderId,
+          markAsRead: markAsRead,
+          stopProcessingRules: stopProcessing,
+        ),
+      );
+    }
+    return List.unmodifiable(out);
+  });
+
+  String createInboxRule(
+    MailServerRule rule, {
+    String? mailboxAddress,
+  }) => _request('UpdateInboxRules', (builder) {
+    if (mailboxAddress != null && mailboxAddress.trim().isNotEmpty) {
+      builder.element('m:MailboxSmtpAddress', nest: mailboxAddress.trim());
+    }
+    builder.element('m:RemoveOutlookRuleBlob', nest: 'false');
+    builder.element(
+      'm:Operations',
+      nest: () {
+        builder.element(
+          't:CreateRuleOperation',
+          nest: () {
+            builder.element(
+              't:Rule',
+              nest: () {
+                builder.element('t:DisplayName', nest: rule.displayName.trim());
+                builder.element(
+                  't:Priority',
+                  nest: '${rule.sequence.clamp(1, 999)}',
+                );
+                builder.element(
+                  't:IsEnabled',
+                  nest: rule.enabled ? 'true' : 'false',
+                );
+                if (rule.senderContains.isNotEmpty ||
+                    rule.subjectContains.isNotEmpty) {
+                  builder.element(
+                    't:Conditions',
+                    nest: () {
+                      if (rule.senderContains.isNotEmpty) {
+                        builder.element(
+                          't:ContainsSenderStrings',
+                          nest: () {
+                            for (final s in rule.senderContains) {
+                              builder.element('t:String', nest: s);
+                            }
+                          },
+                        );
+                      }
+                      if (rule.subjectContains.isNotEmpty) {
+                        builder.element(
+                          't:ContainsSubjectStrings',
+                          nest: () {
+                            for (final s in rule.subjectContains) {
+                              builder.element('t:String', nest: s);
+                            }
+                          },
+                        );
+                      }
+                    },
+                  );
+                }
+                builder.element(
+                  't:Actions',
+                  nest: () {
+                    if (rule.markAsRead) {
+                      builder.element('t:MarkAsRead', nest: 'true');
+                    }
+                    if (rule.moveToFolderId case final folderId?) {
+                      builder.element(
+                        't:MoveToFolder',
+                        nest: () {
+                          _folderId(builder, folderId);
+                        },
+                      );
+                    }
+                    if (rule.stopProcessingRules) {
+                      builder.element('t:StopProcessingRules', nest: 'true');
+                    }
+                  },
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+  });
+
+  String deleteInboxRule(String ruleId, {String? mailboxAddress}) =>
+      _request('UpdateInboxRules', (builder) {
+        if (mailboxAddress != null && mailboxAddress.trim().isNotEmpty) {
+          builder.element('m:MailboxSmtpAddress', nest: mailboxAddress.trim());
+        }
+        builder.element('m:RemoveOutlookRuleBlob', nest: 'false');
+        builder.element(
+          'm:Operations',
+          nest: () {
+            builder.element(
+              't:DeleteRuleOperation',
+              nest: () {
+                builder.element('t:RuleId', nest: ruleId);
+              },
+            );
+          },
+        );
+      });
+
+  void updateInboxRulesAck(String xml) => _guard(() {
+    _directResponse(xml, 'UpdateInboxRules');
+  });
+
+  String createFolder(String displayName, {String? parentFolderId}) =>
+      _request('CreateFolder', (builder) {
+        builder.element(
+          'm:ParentFolderId',
+          nest: () {
+            if (parentFolderId == null ||
+                parentFolderId.isEmpty ||
+                parentFolderId == '0') {
+              _folderId(builder, 'msgfolderroot', distinguished: true);
+            } else {
+              _folderId(builder, parentFolderId);
+            }
+          },
+        );
+        builder.element(
+          'm:Folders',
+          nest: () {
+            builder.element(
+              't:Folder',
+              nest: () {
+                builder.element('t:FolderClass', nest: 'IPF.Note');
+                builder.element('t:DisplayName', nest: displayName);
+              },
+            );
+          },
+        );
+      });
+
+  String renameFolder(String id, String changeKey, String displayName) =>
+      _request('UpdateFolder', (builder) {
+        builder.element(
+          'm:FolderChanges',
+          nest: () {
+            builder.element(
+              't:FolderChange',
+              nest: () {
+                builder.element(
+                  't:FolderId',
+                  attributes: {'Id': id, 'ChangeKey': changeKey},
+                );
+                builder.element(
+                  't:Updates',
+                  nest: () {
+                    builder.element(
+                      't:SetFolderField',
+                      nest: () {
+                        builder.element(
+                          't:FieldURI',
+                          attributes: const {'FieldURI': 'folder:DisplayName'},
+                        );
+                        builder.element(
+                          't:Folder',
+                          nest: () {
+                            builder.element('t:DisplayName', nest: displayName);
+                          },
+                        );
+                      },
+                    );
+                  },
+                );
+              },
+            );
+          },
+        );
+      });
+
+  String deleteFolder(String id) => _request('DeleteFolder', (builder) {
+    builder.element('m:FolderIds', nest: () => _folderId(builder, id));
+  }, attributes: const {'DeleteType': 'MoveToDeletedItems'});
+
+  EwsItemId createdFolder(String xml) => _guard(() {
+    final responses = _responses(xml, 'CreateFolder');
+    if (responses.length != 1) _invalid();
+    final folder = _one(
+      _one(responses.single!, 'Folders', _messages),
+      'Folder',
+      _types,
+    );
+    return _id(_one(folder, 'FolderId', _types));
+  });
+
+  void folderMutation(String xml, String action) => _guard(() {
+    final responses = _responses(xml, action);
+    if (responses.length != 1) _invalid();
+  });
+
+  String getUserOofSettings(String mailboxAddress) =>
+      _request('GetUserOofSettingsRequest', (builder) {
+        builder.element(
+          't:Mailbox',
+          nest: () => builder.element('t:Address', nest: mailboxAddress),
+        );
+      });
+
+  String setUserOofSettings(String mailboxAddress, MailOofSettings settings) =>
+      _request('SetUserOofSettingsRequest', (builder) {
+        builder.element(
+          't:Mailbox',
+          nest: () => builder.element('t:Address', nest: mailboxAddress),
+        );
+        builder.element(
+          't:UserOofSettings',
+          nest: () {
+            builder.element(
+              't:OofState',
+              nest: switch (settings.state) {
+                MailOofState.disabled => 'Disabled',
+                MailOofState.enabled => 'Enabled',
+                MailOofState.scheduled => 'Scheduled',
+              },
+            );
+            final audience = settings.externalUnknown?.enabled == true
+                ? 'All'
+                : (settings.externalKnown?.enabled == true ? 'Known' : 'None');
+            builder.element('t:ExternalAudience', nest: audience);
+            if (settings.startTime case final start?) {
+              if (settings.endTime case final end?) {
+                builder.element(
+                  't:Duration',
+                  nest: () {
+                    builder.element(
+                      't:StartTime',
+                      nest: start.toUtc().toIso8601String(),
+                    );
+                    builder.element(
+                      't:EndTime',
+                      nest: end.toUtc().toIso8601String(),
+                    );
+                  },
+                );
+              }
+            }
+            builder.element(
+              't:InternalReply',
+              nest: () => builder.element(
+                't:Message',
+                nest: settings.internal?.body ?? '',
+              ),
+            );
+            builder.element(
+              't:ExternalReply',
+              nest: () => builder.element(
+                't:Message',
+                nest:
+                    settings.externalUnknown?.body ??
+                    settings.externalKnown?.body ??
+                    '',
+              ),
+            );
+          },
+        );
+      });
+
+  MailOofSettings oofSettings(String xml) => _guard(() {
+    final response = _singleResponse(xml, 'GetUserOofSettings');
+    final oof = _one(response, 'OofSettings', _types);
+    final budget = _HeaderBudget(limits.maxResponseBytes);
+    final state = switch (_text(_one(oof, 'OofState', _types), budget)) {
+      'Disabled' => MailOofState.disabled,
+      'Enabled' => MailOofState.enabled,
+      'Scheduled' => MailOofState.scheduled,
+      _ => _invalid(),
+    };
+    final audience = _optionalText(oof, 'ExternalAudience', budget) ?? 'None';
+    DateTime? startTime;
+    DateTime? endTime;
+    if (_optional(oof, 'Duration', _types) case final duration?) {
+      final startText = _optionalText(duration, 'StartTime', budget);
+      final endText = _optionalText(duration, 'EndTime', budget);
+      startTime = startText == null
+          ? null
+          : DateTime.tryParse(startText)?.toUtc();
+      endTime = endText == null ? null : DateTime.tryParse(endText)?.toUtc();
+    }
+    String? replyBody(String name) {
+      final reply = _optional(oof, name, _types);
+      if (reply == null) return null;
+      return _optionalText(reply, 'Message', budget);
+    }
+
+    final internalText = replyBody('InternalReply');
+    final externalText = replyBody('ExternalReply');
+    bool looksHtml(String text) => text.contains('<') && text.contains('>');
+
+    return (
+      state: state,
+      startTime: startTime,
+      endTime: endTime,
+      internal: internalText == null
+          ? null
+          : (
+              enabled: state != MailOofState.disabled,
+              body: internalText,
+              html: looksHtml(internalText),
+            ),
+      externalKnown: externalText == null
+          ? null
+          : (
+              enabled: audience == 'Known' || audience == 'All',
+              body: externalText,
+              html: looksHtml(externalText),
+            ),
+      externalUnknown: externalText == null
+          ? null
+          : (
+              enabled: audience == 'All',
+              body: externalText,
+              html: looksHtml(externalText),
+            ),
+    );
+  });
+
+  void setOofAck(String xml) => _guard(() {
+    _singleResponse(xml, 'SetUserOofSettings');
+  });
+
   /// MIME is supplied by the host's canonical composer. Explicit recipients
   /// preserve envelope-only Bcc addresses without adding Bcc to the wire data.
   String createMessage({
@@ -562,11 +1149,12 @@ final class EwsSoap {
     required List<MailAddress> to,
     required List<MailAddress> cc,
     required List<String> bcc,
+    bool draft = false,
   }) => _request('CreateItem', (builder) {
     builder.element(
       'm:SavedItemFolderId',
       nest: () {
-        _folderId(builder, 'sentitems', distinguished: true);
+        _folderId(builder, draft ? 'drafts' : 'sentitems', distinguished: true);
       },
     );
     builder.element(
@@ -608,7 +1196,7 @@ final class EwsSoap {
         );
       },
     );
-  }, attributes: const {'MessageDisposition': 'SendAndSaveCopy'});
+  }, attributes: {'MessageDisposition': draft ? 'SaveOnly' : 'SendAndSaveCopy'});
 
   EwsFolderPage folders(String xml, String action) => _guard(() {
     if (action != 'FindFolder' && action != 'GetFolder') _invalid();
@@ -676,12 +1264,13 @@ final class EwsSoap {
     final container = _one(root, 'Items', _types);
     final result = <EwsItemId>[];
     final ids = <String>{};
+    var seenItems = 0;
     for (final item in container.childElements) {
-      _mailItem(item);
+      if (++seenItems > limits.maxPageSize) _quota();
+      if (!_isMailItemOrSkip(item)) continue;
       final id = _id(_one(item, 'ItemId', _types));
       if (!ids.add(id.id)) _invalid();
       result.add(id);
-      if (result.length > limits.maxPageSize) _quota();
     }
     final page = _page(root);
     final rawCount = root.getAttribute('TotalItemsInView');
@@ -689,7 +1278,7 @@ final class EwsSoap {
     if (rawCount != null &&
         (totalCount == null ||
             !RegExp(r'^\d+$').hasMatch(rawCount) ||
-            totalCount < result.length ||
+            totalCount < seenItems ||
             totalCount > 0x1fffffffffffff)) {
       _invalid();
     }
@@ -712,8 +1301,10 @@ final class EwsSoap {
     if (state.isEmpty) _invalid();
     final last = _boolean(_one(response, 'IncludesLastItemInRange', _messages));
     final changes = <EwsSyncChange>[];
+    var seenChanges = 0;
     for (final change in _one(response, 'Changes', _messages).childElements) {
       if (change.namespaceUri != _types) _invalid();
+      if (++seenChanges > limits.maxPageSize) _quota();
       final kind = switch (change.name.local) {
         'Create' => EwsChangeKind.create,
         'Update' => EwsChangeKind.update,
@@ -728,8 +1319,8 @@ final class EwsSoap {
         if (items.length != 1) _invalid();
         if (tasks) {
           _taskItem(items.single);
-        } else {
-          _mailItem(items.single);
+        } else if (!_isMailItemOrSkip(items.single)) {
+          continue;
         }
         id = _one(items.single, 'ItemId', _types);
       } else {
@@ -746,7 +1337,6 @@ final class EwsSoap {
           isRead: read,
         ),
       );
-      if (changes.length > limits.maxPageSize) _quota();
     }
     return EwsSyncChanges(
       syncState: state,
@@ -912,12 +1502,21 @@ final class EwsSoap {
     return List.unmodifiable(result);
   });
 
-  List<XmlElement?> _responses(
-    String xml,
-    String action, {
-    bool allowMissing = false,
-    bool taskMutation = false,
-  }) {
+  /// The identity of a message saved without sending it.
+  EwsItemId savedDraft(String xml) => _guard(() {
+    final responses = _responses(xml, 'CreateItem');
+    if (responses.length != 1) _invalid();
+    final items = _one(
+      responses.single!,
+      'Items',
+      _messages,
+    ).childElements.toList();
+    if (items.length != 1) _invalid();
+    _mailItem(items.single);
+    return _id(_one(items.single, 'ItemId', _types));
+  });
+
+  XmlElement _responseBody(String xml, String action) {
     if (xml.length > limits.maxResponseBytes ||
         utf8.encode(xml).length > limits.maxResponseBytes) {
       _quota();
@@ -976,7 +1575,36 @@ final class EwsSoap {
         bodies.single.namespaceUri != _messages) {
       _invalid();
     }
-    final responseMessages = _one(bodies.single, 'ResponseMessages', _messages);
+    return bodies.single;
+  }
+
+  /// Parses an EWS single-message response (such as Get/SetUserOofSettings)
+  /// whose direct child is `<m:ResponseMessage>` rather than `<m:ResponseMessages>`.
+  XmlElement _singleResponse(String xml, String action) {
+    final response = _responseBody(xml, action);
+    final message = _one(response, 'ResponseMessage', _messages);
+    final code = _text(
+      _one(message, 'ResponseCode', _messages),
+      _HeaderBudget(256),
+    );
+    final responseClass = message.getAttribute('ResponseClass');
+    if (responseClass != 'Success' || code != 'NoError') {
+      throw EwsException(_errorCode(code), retryAfter: _retryAfter(message));
+    }
+    return response;
+  }
+
+  List<XmlElement?> _responses(
+    String xml,
+    String action, {
+    bool allowMissing = false,
+    bool taskMutation = false,
+  }) {
+    final responseMessages = _one(
+      _responseBody(xml, action),
+      'ResponseMessages',
+      _messages,
+    );
     final result = <XmlElement?>[];
     for (final response in responseMessages.childElements) {
       if (response.name.local != '${action}ResponseMessage' ||
@@ -988,11 +1616,18 @@ final class EwsSoap {
         _HeaderBudget(256),
       );
       final responseClass = response.getAttribute('ResponseClass');
-      if (responseClass != 'Success' || code != 'NoError') {
+      if (action == 'ResolveNames' &&
+          code == 'ErrorNameResolutionMultipleResults') {
+        // Exchange reports several matches as a warning, with the matches.
+        result.add(response);
+      } else if (action == 'ResolveNames' &&
+          code == 'ErrorNameResolutionNoResults') {
+        result.add(null);
+      } else if (responseClass != 'Success' || code != 'NoError') {
         if (responseClass == 'Error' &&
             code == 'ErrorItemNotFound' &&
             allowMissing &&
-            action == 'GetItem') {
+            const {'GetItem', 'GetUserConfiguration'}.contains(action)) {
           result.add(null);
         } else {
           throw EwsException(
@@ -1097,6 +1732,12 @@ final class EwsSoap {
     return (last, next);
   }
 
+  static const _recipientFields = {
+    'ToRecipients',
+    'CcRecipients',
+    'BccRecipients',
+  };
+
   static List<MailAddress> _addresses(
     XmlElement item,
     String name,
@@ -1109,24 +1750,47 @@ final class EwsSoap {
       if (address.name.local != 'Mailbox' || address.namespaceUri != _types) {
         _invalid();
       }
-      final value = _optionalText(address, 'EmailAddress', budget);
+      final display = _optionalText(address, 'Name', budget);
+      var value = _optionalText(address, 'EmailAddress', budget);
+      if ((value == null || value.isEmpty) && _recipientFields.contains(name)) {
+        // Outlook keeps a name it has not resolved yet in an unfinished draft.
+        value = display;
+      }
       if (value == null || value.isEmpty) _invalid();
-      result.add(
-        MailAddress(value, displayName: _optionalText(address, 'Name', budget)),
-      );
+      result.add(MailAddress(value, displayName: display));
     }
     return result;
   }
 
+  static const _mailItemTags = {
+    'Message',
+    'MeetingMessage',
+    'MeetingRequest',
+    'MeetingResponse',
+    'MeetingCancellation',
+  };
+
+  /// Exchange folders such as Drafts and Deleted Items legitimately hold
+  /// non-mail items alongside messages (contacts, appointments, tasks, posts).
+  static const _nonMailItemTags = {
+    'Item',
+    'CalendarItem',
+    'Contact',
+    'DistributionList',
+    'Task',
+    'PostItem',
+  };
+
+  static bool _isMailItemOrSkip(XmlElement element) {
+    if (element.namespaceUri != _types) _invalid();
+    if (_mailItemTags.contains(element.name.local)) return true;
+    if (_nonMailItemTags.contains(element.name.local)) return false;
+    throw const EwsException(MailProblemCode.unsupported);
+  }
+
   static void _mailItem(XmlElement element) {
     if (element.namespaceUri != _types) _invalid();
-    if (!const {
-      'Message',
-      'MeetingMessage',
-      'MeetingRequest',
-      'MeetingResponse',
-      'MeetingCancellation',
-    }.contains(element.name.local)) {
+    if (!_mailItemTags.contains(element.name.local)) {
       throw const EwsException(MailProblemCode.unsupported);
     }
   }

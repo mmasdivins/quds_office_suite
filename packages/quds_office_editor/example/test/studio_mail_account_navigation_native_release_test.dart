@@ -301,6 +301,12 @@ final class _Client extends Fake implements mail.MailClient {
     List<mail.MailboxFlag>? order,
   }) async => [inbox];
   @override
+  Future<mail.Mailbox> selectMailbox(
+    mail.Mailbox mailbox, {
+    bool enableCondStore = false,
+    mail.QResyncParameters? qresync,
+  }) async => mailbox;
+  @override
   Future<List<mail.MimeMessage>> fetchMessages({
     mail.Mailbox? mailbox,
     int count = 20,

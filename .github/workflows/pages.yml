@@ -1,0 +1,65 @@
+name: CrispOffice web
+
+# Publishes the vendored CrispOffice workspace as a browser demo:
+# https://crispstrobe.github.io/CrispOffice/
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: 3.47.8
+
+jobs:
+  build:
+    name: Build web demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Resolve workspace
+        run: flutter pub get
+      - name: Build web
+        working-directory: packages/quds_office_editor/example
+        run: >-
+          flutter build web --wasm --release --no-web-resources-cdn
+          --base-href /CrispOffice/
+          --dart-define=CRISPOFFICE_ASSISTANT_ENABLED=false
+          --tree-shake-icons
+      - name: Install the offline service worker
+        working-directory: packages/quds_office_editor/example
+        run: |
+          set -euo pipefail
+          test -s build/web/main.dart.wasm
+          cp web/custom_service_worker.js build/web/flutter_service_worker.js
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: packages/quds_office_editor/example/build/web
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -59,6 +59,19 @@ def write_json(path: Path, value) -> None:
     path.write_bytes(json_bytes(value))
 
 
+WINDOWS_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])", re.IGNORECASE)
+
+
+def fixture_directory(ident: str) -> str:
+    """Directory that stores a case. The manifest keeps the plain case ID.
+
+    Windows reserves device names such as "nul", and Git for Windows refuses to
+    check out a tree that contains one. An ID never starts with an underscore,
+    so the stored name cannot collide with another case.
+    """
+    return f"_{ident}" if WINDOWS_DEVICE.fullmatch(ident) else ident
+
+
 def load_cases(path: Path, split: str) -> tuple[dict, list[dict]]:
     """Reject ambiguous, empty, overlapping, and path-escaping fixture sets."""
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -439,7 +452,7 @@ def run(wheel: Path, cases_path: Path, split: str, output: Path, environment_loc
             raise ValueError("Unexpected model identity")
         stage = Path(tempfile.mkdtemp(prefix=output.name + ".partial-", dir=output.parent))
         try:
-            rows = [export_case(nlp, case, stage / case["id"]) for case in cases]
+            rows = [export_case(nlp, case, stage / fixture_directory(case["id"])) for case in cases]
             if sum(row["tokens"] for row in rows) == 0:
                 raise ValueError("A zero-token run cannot qualify inference")
             labels = {

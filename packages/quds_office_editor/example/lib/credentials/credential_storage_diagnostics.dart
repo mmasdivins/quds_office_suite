@@ -1,12 +1,10 @@
 import 'dart:io';
 
+import 'package:crispoffice_credentials/crispoffice_credentials.dart';
 import 'package:flutter/services.dart';
 
-/// Non-secret identity of the backend actually used by this process.
-abstract interface class CredentialStorageIdentity {
-  String get credentialStoreName;
-  String get credentialStoreLocation;
-}
+export 'package:crispoffice_credentials/crispoffice_credentials.dart'
+    show CredentialStorageIdentity;
 
 /// Retains the original failure boundary without retaining credential values.
 class CredentialStorageDiagnostics {

@@ -14,11 +14,13 @@ class StudioMailDraftsDialog extends StatefulWidget {
     required this.strings,
     required this.catalog,
     required this.isCurrent,
+    this.onDeleted,
   });
 
   final StudioStrings strings;
   final StudioMailDraftCatalog catalog;
   final bool Function() isCurrent;
+  final ValueChanged<StudioMailDraftSummary>? onDeleted;
 
   @override
   State<StudioMailDraftsDialog> createState() => _StudioMailDraftsDialogState();
@@ -122,7 +124,11 @@ class _StudioMailDraftsDialogState extends State<StudioMailDraftsDialog> {
                 overflow: TextOverflow.ellipsis,
               ),
               const SizedBox(height: 12),
-              Text(strings.mailDraftDeleteExplanation),
+              Text(
+                summary.serverCopy != null && widget.onDeleted != null
+                    ? strings.mailDraftDeleteLinkedExplanation
+                    : strings.mailDraftDeleteExplanation,
+              ),
               if (summary.submissionUncertain) ...[
                 const SizedBox(height: 12),
                 Text(strings.mailDraftDeleteUncertainExplanation),
@@ -144,6 +150,7 @@ class _StudioMailDraftsDialogState extends State<StudioMailDraftsDialog> {
       );
       if (confirmed == true && _current) {
         await widget.catalog.discardDraft(summary);
+        widget.onDeleted?.call(summary);
       }
       if (_current) await _loadPage();
     } on Object {

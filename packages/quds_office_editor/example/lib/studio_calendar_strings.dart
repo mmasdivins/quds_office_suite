@@ -57,6 +57,14 @@ extension StudioCalendarStrings on StudioStrings {
   );
   String get calendarEdit => _text('Edit', 'Bearbeiten', 'تعديل');
   String get calendarDelete => _text('Delete', 'Löschen', 'حذف');
+  String get calendarAccept => _text('Accept', 'Zusagen', 'قبول');
+  String get calendarTentative => _text('Tentative', 'Mit Vorbehalt', 'مبدئي');
+  String get calendarDecline => _text('Decline', 'Ablehnen', 'رفض');
+  String get calendarMeetingResponded => _text(
+    'Meeting response sent.',
+    'Besprechungsantwort gesendet.',
+    'تم إرسال الرد على الاجتماع.',
+  );
   String get calendarNewEvent => _text('New event', 'Neuer Termin', 'حدث جديد');
   String get calendarEditEvent =>
       _text('Edit event', 'Termin bearbeiten', 'تعديل الحدث');
@@ -81,10 +89,12 @@ extension StudioCalendarStrings on StudioStrings {
   String get calendarAddEnd =>
       _text('Add end', 'Ende hinzufügen', 'إضافة نهاية');
   String get calendarCategoryHint => _text(
-    'One category per line',
-    'Eine Kategorie pro Zeile',
-    'فئة واحدة لكل سطر',
+    'Search or add a category',
+    'Kategorie suchen oder hinzufügen',
+    'ابحث عن فئة أو أضفها',
   );
+  String get calendarAddCategory =>
+      _text('Add category', 'Kategorie hinzufügen', 'إضافة فئة');
 
   String get _calendarLocale {
     // The local intl tables are installed synchronously.

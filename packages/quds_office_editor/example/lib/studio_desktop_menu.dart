@@ -26,7 +26,7 @@ class StudioMenuAction {
   );
 }
 
-/// A keyboard-accessible desktop File menu for Windows and Linux.
+/// A keyboard-accessible File menu for Windows, Linux, and the web workspace.
 class StudioFileMenu extends StatelessWidget {
   const StudioFileMenu({super.key, required this.label, required this.groups});
 

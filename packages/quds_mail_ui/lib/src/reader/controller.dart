@@ -16,20 +16,18 @@ enum MailReaderContentMode { plain, html, rtf }
 /// original ownership. This controller has no account, database or network port.
 final class MailReaderController extends ChangeNotifier {
   MailReaderController({
-    required MailParseResult result,
+    required this._result,
     this.mode = MailReaderMode.full,
     MailReadBudget? budget,
     bool preferHtml = true,
-    bool includeHeaders = true,
+    this._includeHeaders = true,
     this.labels = const MailReaderLabels(),
   }) : budget =
            budget ??
            (mode == MailReaderMode.preview
                ? const MailReadBudget.preview()
                : const MailReadBudget()),
-       _result = result,
-       _requestedContent = preferHtml ? MailReaderContentMode.html : null,
-       _includeHeaders = includeHeaders {
+       _requestedContent = preferHtml ? MailReaderContentMode.html : null {
     _presentation = _buildPresentation();
   }
 

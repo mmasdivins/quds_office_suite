@@ -452,6 +452,8 @@ const Map<String, String> studioGerman = <String, String>{
   'Yes': 'Ja',
   'Yes,No': 'Ja,Nein',
   'Zoom in': 'Vergrößern',
+  'Next document': 'Nächstes Dokument',
+  'Previous document': 'Vorheriges Dokument',
   'Zoom out': 'Verkleinern',
   'archive': 'Archiv',
   'cells': 'Zellen',

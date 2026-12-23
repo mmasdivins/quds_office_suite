@@ -888,7 +888,7 @@ void main() {
       expect(find.byType(MailMessageView), findsOneWidget);
       expect(_bulkList(tester).selectedId, 'imap-message-91:300');
       expect(browser.reads, cacheHit ? 0 : 1);
-      expect(browser.changes, isEmpty);
+      expect(browser.changes, [('read', 300, true)]);
     });
   }
 
@@ -1180,7 +1180,11 @@ void main() {
       _bulkList(tester).onBulkAction!(MailBulkFlagAction.flag, selection);
       selection.clear();
       await _pump(tester);
-      expect(browser.changes, [('flagged', 200, true), ('flagged', 100, true)]);
+      expect(browser.changes, [
+        ('read', 300, true),
+        ('flagged', 200, true),
+        ('flagged', 100, true),
+      ]);
       expect(_bulkList(tester).selectedId, 'imap-message-91:300');
       expect(_bulkList(tester).items.map((item) => item.isFlagged), [
         false,
@@ -1752,7 +1756,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(MailMessageView), findsOneWidget);
     expect(browser.reads, 1);
-    expect(browser.changes, isEmpty);
+    expect(browser.changes, [('read', 300, true)]);
   });
 
   testWidgets('IMAP compact Back preserves query filters and selected row', (
@@ -1822,16 +1826,21 @@ void main() {
     await _show(tester, browser);
     await _tapFilter(tester, _key('mail-list-unread'));
     await tester.pump();
+    bool? read() => tester
+        .widget<MailMessageList>(find.byType(MailMessageList))
+        .items
+        .first
+        .isRead;
+    browser.mutationGate = Completer<void>();
     await tester.tap(_key('imap-message-91:300'));
     await _pump(tester);
-    browser.mutationGate = Completer<void>();
-    await tester.tap(_button(_strings.markRead));
-    await tester.pump();
-    expect(_key('imap-message-91:300'), findsOneWidget);
     expect(browser.changes.single, ('read', 300, true));
+    expect(read(), isFalse);
     browser.mutationGate!.complete();
     await _pump(tester);
-    expect(_key('imap-message-91:300'), findsNothing);
+    expect(read(), isTrue);
+    // The open message keeps its row until another one is opened.
+    expect(_key('imap-message-91:300'), findsOneWidget);
     browser.mutationGate = null;
     await tester.tap(_button(_strings.ewsMarkUnread));
     await _pump(tester);
@@ -1922,10 +1931,13 @@ void main() {
   testWidgets(
     'IMAP unconfirmed mutation requires refresh without retry or optimistic flags',
     (tester) async {
-      final browser = _Browser()..failMutation = true;
+      final browser = _Browser();
       await _show(tester, browser);
       await tester.tap(_key('imap-message-91:300'));
       await _pump(tester);
+      browser
+        ..changes.clear()
+        ..failMutation = true;
       await tester.tap(_button(_strings.ewsFlag));
       await _pump(tester);
       expect(browser.changes, hasLength(1));
@@ -2255,11 +2267,11 @@ void _peerBulkWorkspaceTests() {
           );
           expect(browser.reads, 1);
           expect(browser.requests, hasLength(1));
-          expect(browser.changes, isEmpty);
+          expect(browser.changes, [('read', 300, true)]);
           expect(_bulkStatus(tester).report.confirmedCount, 2);
           expect(_bulkStatus(tester).report.unattemptedCount, 0);
           final rows = _mailList(tester).items;
-          expect(rows.first.isRead, isFalse);
+          expect(rows.first.isRead, isTrue);
           expect(rows.first.isFlagged, isFalse);
           if (action == MailBulkFlagAction.markRead ||
               action == MailBulkFlagAction.markUnread) {

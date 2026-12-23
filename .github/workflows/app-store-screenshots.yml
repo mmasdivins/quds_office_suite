@@ -83,7 +83,25 @@ jobs:
             --dart-define=QUDS_HARPER_LIBRARY="$QUDS_STUDIO_APP/Contents/Frameworks/libquds_proofing_harper.dylib" \
             test/app_store_screenshots_gate.dart 2>&1 \
             | tee "$LOGS/render.log"
-      - name: Check sizes
+      - name: Remove screenshot alpha channels for App Store Connect
+        run: |
+          set -euo pipefail
+          python -m pip install Pillow==12.2.0
+          python - <<'PYTHON'
+          import os
+          from pathlib import Path
+
+          from PIL import Image
+
+          for path in sorted(Path(os.environ["SHOTS"]).glob("*.png")):
+              with Image.open(path) as source:
+                  profile = source.info.get("icc_profile")
+                  rgba = source.convert("RGBA")
+                  background = Image.new("RGBA", source.size, "white")
+                  rgb = Image.alpha_composite(background, rgba).convert("RGB")
+              rgb.save(path, icc_profile=profile)
+          PYTHON
+      - name: Check screenshots
         if: always()
         run: |
           set -euo pipefail
@@ -94,6 +112,8 @@ jobs:
             h="$(sips -g pixelHeight "$png" | awk '/pixelHeight/ {print $2}')"
             echo "$(basename "$png"): ${w}x${h}" | tee -a "$LOGS/sizes.log"
             [ "$w" = 2880 ] && [ "$h" = 1800 ] || { echo "::error::$png is ${w}x${h}"; exit 1; }
+            alpha="$(sips -g hasAlpha "$png" | awk '/hasAlpha/ {print $2}')"
+            [ "$alpha" = no ] || { echo "::error::$png contains an alpha channel"; exit 1; }
             count=$((count + 1))
           done
           [ "$count" = 6 ] || { echo "::error::expected 6 screenshots, found $count"; exit 1; }

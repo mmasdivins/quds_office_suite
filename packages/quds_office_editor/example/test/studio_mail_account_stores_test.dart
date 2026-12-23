@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_office_studio/credentials/secure_storage_file_io.dart';
-import 'package:quds_office_studio/credentials/secure_storage_service.dart';
 import 'package:quds_office_studio/studio_mail_credentials.dart';
 
 StudioMailCredentials account(String email) => StudioMailCredentials(

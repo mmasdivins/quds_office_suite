@@ -116,6 +116,7 @@ final class StudioMailDraftSummary {
     required this.bcc,
     required this.attachmentCount,
     required this.submissionUncertain,
+    this.serverCopy,
   });
 
   final MailAccountId account;
@@ -127,6 +128,9 @@ final class StudioMailDraftSummary {
   final String bcc;
   final int attachmentCount;
   final bool submissionUncertain;
+
+  /// The version of this draft in the mailbox's own Drafts folder, if any.
+  final MailDraftServerCopy? serverCopy;
 }
 
 final class StudioMailDraftCatalogPage {
@@ -155,6 +159,17 @@ abstract interface class StudioMailDraftCatalog {
   /// Clears only the listed account/ID/revision. An unselected draft may be
   /// discarded without changing the current editor or its uncertainty state.
   Future<void> discardDraft(StudioMailDraftSummary summary);
+}
+
+/// Remembers which message in the mailbox's Drafts folder belongs to a draft.
+/// Saving a draft never changes or drops that link.
+abstract interface class StudioMailServerDraftStore {
+  Future<MailDraftServerCopy?> loadServerCopy(String draftId);
+
+  /// Returns false when the draft was sent or discarded in the meantime.
+  Future<bool> linkServerCopy(String draftId, MailDraftServerCopy? copy);
+
+  Future<StudioMailDraftSummary?> findServerCopy(String itemId);
 }
 
 /// Content-redacted storage failure. Hosts supply localized user feedback.
@@ -205,6 +220,7 @@ final class SqliteStudioMailDraftStore
     implements
         StudioMailDraftStore,
         StudioMailDraftCatalog,
+        StudioMailServerDraftStore,
         StudioMailComposeToolsStore,
         StudioMailArchiveSettingsStore,
         StudioMailMailboxStoreOwner,
@@ -253,6 +269,7 @@ final class SqliteStudioMailDraftStore
   bool _closing = false;
   bool _loaded = false;
   bool _submissionUncertain = false;
+  MailDraftServerCopy? _serverCopy;
   String _selectedDraftId = draftId;
   int _selectionEpoch = 0;
   int? _revision;
@@ -358,6 +375,7 @@ final class SqliteStudioMailDraftStore
     _revision = stored?.revision;
     _loaded = true;
     _submissionUncertain = snapshot?.submissionUncertain ?? false;
+    _serverCopy = stored?.editorState?.serverCopy;
     return snapshot;
   });
 
@@ -395,6 +413,7 @@ final class SqliteStudioMailDraftStore
       id: _selectedDraftId,
       revision: revision,
       uncertain: uncertain,
+      serverCopy: _serverCopy,
     );
     _value(
       await _repository.saveDraft(
@@ -412,6 +431,7 @@ final class SqliteStudioMailDraftStore
     required String id,
     required int revision,
     required bool uncertain,
+    MailDraftServerCopy? serverCopy,
   }) {
     if (!draft.hasConsistentBody ||
         draft.sender != null && !draft.sender!.isValid) {
@@ -450,6 +470,7 @@ final class SqliteStudioMailDraftStore
         bcc: draft.bcc,
         submissionUncertain: uncertain,
         format: draft.format,
+        serverCopy: serverCopy,
       ),
     );
   }
@@ -468,24 +489,91 @@ final class SqliteStudioMailDraftStore
               MailProblemCode.storageFailure,
             );
           }
-          summaries.add(
-            StudioMailDraftSummary(
-              account: draft.account,
-              id: draft.id,
-              revision: draft.revision,
-              subject: draft.envelope.subject,
-              to: editor.to,
-              cc: editor.cc,
-              bcc: editor.bcc,
-              attachmentCount: draft.attachmentCount,
-              submissionUncertain: editor.submissionUncertain,
-            ),
-          );
+          summaries.add(_summary(draft, editor));
         }
         return StudioMailDraftCatalogPage(
           drafts: summaries,
           nextAfterId: page.nextAfterId,
         );
+      });
+
+  static StudioMailDraftSummary _summary(
+    MailDraftSummary draft,
+    MailDraftEditorState editor,
+  ) => StudioMailDraftSummary(
+    account: draft.account,
+    id: draft.id,
+    revision: draft.revision,
+    subject: draft.envelope.subject,
+    to: editor.to,
+    cc: editor.cc,
+    bcc: editor.bcc,
+    attachmentCount: draft.attachmentCount,
+    submissionUncertain: editor.submissionUncertain,
+    serverCopy: editor.serverCopy,
+  );
+
+  @override
+  Future<MailDraftServerCopy?> loadServerCopy(String draftId) => _serialize(
+    () async => _value(
+      await _repository.loadDraft(account, draftId),
+    )?.editorState?.serverCopy,
+  );
+
+  @override
+  Future<bool> linkServerCopy(String draftId, MailDraftServerCopy? copy) =>
+      _serialize(() async {
+        final stored = _value(await _repository.loadDraft(account, draftId));
+        final editor = stored?.editorState;
+        if (stored == null || editor == null || editor.isCleared) return false;
+        final revision = stored.revision + 1;
+        _value(
+          await _repository.saveDraft(
+            MailDraft(
+              id: stored.id,
+              account: stored.account,
+              revision: revision,
+              envelope: stored.envelope,
+              body: stored.body,
+              attachments: stored.attachments,
+              editorState: MailDraftEditorState(
+                to: editor.to,
+                cc: editor.cc,
+                bcc: editor.bcc,
+                submissionUncertain: editor.submissionUncertain,
+                format: editor.format,
+                serverCopy: copy,
+              ),
+            ),
+            expectedRevision: stored.revision,
+          ),
+        );
+        if (_loaded &&
+            _selectedDraftId == draftId &&
+            _revision == stored.revision) {
+          _revision = revision;
+          _serverCopy = copy;
+        }
+        return true;
+      });
+
+  @override
+  Future<StudioMailDraftSummary?> findServerCopy(String itemId) =>
+      _serialize(() async {
+        String? after;
+        do {
+          final page = _value(
+            await _repository.listDrafts(account, afterId: after),
+          );
+          for (final draft in page.drafts) {
+            final editor = draft.editorState;
+            if (editor != null && editor.serverCopy?.itemId == itemId) {
+              return _summary(draft, editor);
+            }
+          }
+          after = page.nextAfterId;
+        } while (after != null);
+        return null;
       });
 
   void _requireSummaryAccount(StudioMailDraftSummary summary) {
@@ -515,6 +603,7 @@ final class SqliteStudioMailDraftStore
         _revision = stored.revision;
         _loaded = true;
         _submissionUncertain = restored.submissionUncertain;
+        _serverCopy = stored.editorState?.serverCopy;
         _selectionEpoch++;
         return restored;
       });
@@ -540,6 +629,7 @@ final class SqliteStudioMailDraftStore
         _revision = 0;
         _loaded = true;
         _submissionUncertain = false;
+        _serverCopy = null;
         _selectionEpoch++;
         return StudioMailStoredDraft(
           draft: initial,
@@ -556,6 +646,7 @@ final class SqliteStudioMailDraftStore
           _revision = summary.revision + 1;
           _loaded = true;
           _submissionUncertain = false;
+          _serverCopy = null;
           _selectionEpoch++;
         }
       });
@@ -663,6 +754,7 @@ final class SqliteStudioMailDraftStore
     );
     _revision = sourceRevision + 1;
     _submissionUncertain = false;
+    _serverCopy = null;
     _selectionEpoch++;
     return queued;
   });
@@ -788,6 +880,7 @@ final class SqliteStudioMailDraftStore
     _revision = 0;
     _loaded = true;
     _submissionUncertain = false;
+    _serverCopy = null;
     _selectionEpoch++;
     return restored;
   });
@@ -851,6 +944,7 @@ final class SqliteStudioMailDraftStore
     await _clearDraft(_selectedDraftId, _revision);
     _revision = (_revision ?? -1) + 1;
     _submissionUncertain = false;
+    _serverCopy = null;
     _selectionEpoch++;
   });
 

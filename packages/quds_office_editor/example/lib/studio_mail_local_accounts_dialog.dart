@@ -86,6 +86,8 @@ class _StudioMailLocalAccountsDialogState
     MailProviderKind.ews => widget.strings.ewsTitle,
     MailProviderKind.gmail => 'Gmail',
     MailProviderKind.graph => 'Microsoft 365 / Outlook',
+    MailProviderKind.jmap => 'JMAP',
+    MailProviderKind.pop3 => 'POP3',
     _ => provider.name,
   };
 

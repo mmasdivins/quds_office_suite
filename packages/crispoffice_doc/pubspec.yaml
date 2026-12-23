@@ -1,0 +1,20 @@
+name: crispoffice_doc
+description: >-
+  Read, inspect, edit, convert and create office documents without Flutter.
+  The shared core behind `crispoffice doc` and `crispoffice mcp`.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.12.0
+
+dependencies:
+  crypto: ^3.0.7
+  ffi: ^2.2.0
+  path: ^1.9.1
+  quds_office_engine: ^1.5.0
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.26.0

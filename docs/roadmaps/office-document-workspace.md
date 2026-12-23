@@ -3,9 +3,21 @@
 CrispOffice should keep multiple Writer documents, spreadsheets, presentations,
 and PDFs open together. A file opens in a tab and can move to its own window.
 The same file can have two views with independent positions and a shared edit
-history. The Office Studio workspace currently holds one controller and one
-file path per format. The pure Dart document engines and Flutter editor
-surfaces provide the starting point for a host-level refactor.
+history.
+
+**Status, 14 December 2026:** every editor keeps several documents open, each
+in its own session with its controller, file path, unsaved state and undo
+history. A tab strip appears above the ribbon as soon as the current editor has
+more than one document. New and Open add a tab, an unedited sample or blank
+document gives way instead, and a file that is already open is shown again.
+Ctrl+Tab and Ctrl+Shift+Tab switch, closing a changed tab asks about that
+document, and quitting asks about every changed document in turn. Caret,
+selection, scroll position, zoom and an unfinished cell entry stay with their
+document.
+
+Still open in step 2: reopening the tabs of the last session after a restart,
+reordering tabs by dragging, opening several files in one go, and the memory
+measurements listed below. Steps 3 and 4 have not started.
 
 ## Implementation order
 
@@ -15,8 +27,7 @@ surfaces provide the starting point for a host-level refactor.
    own identity until the first save. Opening an existing file activates
    its session, including when the file is reached through another path.
    Route asynchronous import, save, and recovery completions back to the
-   session that started them. Keep the current single-document UI while
-   exercising the session lifecycle.
+   session that started them.
 2. **Tabs in the existing Flutter window.** Mount the selected editor and
    retain each tab's caret, selection, scroll position, zoom, and active
    worksheet or slide. Target File and Edit commands to the active tab.

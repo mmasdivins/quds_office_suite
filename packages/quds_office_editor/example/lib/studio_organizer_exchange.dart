@@ -8,6 +8,7 @@ import 'package:quds_tasks_core/quds_tasks_core.dart';
 
 import 'credentials/secure_storage_macos_keychain.dart';
 import 'studio_credential_storage.dart';
+import 'studio_ews_credentials.dart';
 import 'studio_mail_account_navigation.dart';
 import 'studio_mail_draft_store.dart';
 import 'studio_mail_ews_credentials.dart';
@@ -55,6 +56,8 @@ final class StudioOrganizerExchangeRoute {
         domain: domain,
         credential: reference,
         authentication: authentication,
+        verifyActiveSyncInactivityLock: verifyStudioExchangeInactivityLock,
+        activeSyncStateStore: studioActiveSyncStateStore,
         mailboxAddress: identity.sender,
       );
 }

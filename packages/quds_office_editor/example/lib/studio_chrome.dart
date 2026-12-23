@@ -590,15 +590,47 @@ class StudioRibbonGroup extends StatelessWidget {
   }
 }
 
+class StudioRibbonSurface extends StatelessWidget {
+  const StudioRibbonSurface({super.key, required this.child, this.accent});
+
+  final Widget child;
+  final Color? accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.brightness == Brightness.dark
+          ? const Color(0xFF2A2A2A)
+          : Colors.white,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: (accent ?? theme.colorScheme.primary).withValues(
+                alpha: 0.35,
+              ),
+              width: 2,
+            ),
+          ),
+        ),
+        child: child,
+      ),
+    );
+  }
+}
+
 class StudioRibbonStrip extends StatefulWidget {
   const StudioRibbonStrip({
     super.key,
     required this.groups,
+    this.showDividers = true,
     this.previousTooltip = 'Previous commands',
     this.nextTooltip = 'More commands',
   });
 
   final List<StudioRibbonGroup> groups;
+  final bool showDividers;
   final String previousTooltip;
   final String nextTooltip;
 
@@ -706,6 +738,7 @@ class _StudioRibbonStripState extends State<StudioRibbonStrip> {
             ),
           ),
         Expanded(
+          key: const ValueKey('studio-ribbon-scroll'),
           child: NotificationListener<ScrollMetricsNotification>(
             onNotification: (_) {
               _scheduleUpdate();
@@ -722,7 +755,7 @@ class _StudioRibbonStripState extends State<StudioRibbonStrip> {
                 children: <Widget>[
                   for (int i = 0; i < widget.groups.length; i++) ...<Widget>[
                     widget.groups[i],
-                    if (i < widget.groups.length - 1)
+                    if (widget.showDividers && i < widget.groups.length - 1)
                       const VerticalDivider(width: 10, indent: 4, endIndent: 4),
                   ],
                 ],

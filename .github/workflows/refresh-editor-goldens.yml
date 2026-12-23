@@ -1,0 +1,45 @@
+name: Refresh editor goldens
+
+# Records the native Linux raster references for the page/structure goldens.
+# This workflow never commits: download the artifact, review the images, and
+# commit the changed files under packages/quds_office_editor/test/goldens.
+# macOS references are recorded on a Mac with the same command.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.47.8
+
+jobs:
+  linux-goldens:
+    name: Record Linux page goldens
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: packages/quds_office_editor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Resolve workspace
+        working-directory: .
+        run: flutter pub get
+      - name: Record Linux goldens
+        run: >-
+          flutter test --update-goldens
+          test/office_layout_goldens_test.dart
+          test/office_structure_goldens_test.dart
+      - name: Upload recorded references
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-goldens-linux
+          path: packages/quds_office_editor/test/goldens
+          if-no-files-found: error
+          retention-days: 7

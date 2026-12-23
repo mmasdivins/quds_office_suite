@@ -75,9 +75,7 @@ Future<void> _startMembership(
       await tester.tap(find.byTooltip(_strings.ewsMove));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(
-        find.widgetWithText(PopupMenuItem<MailMailbox>, 'Archive'),
-      );
+      await tester.tap(find.widgetWithText(SimpleDialogOption, 'Archive'));
     }
   } else if (harness.kind == MailProviderKind.imap) {
     await tester.tap(_key('studio-mail-delete-message'));
@@ -492,11 +490,14 @@ void membershipHostTests() {
     await _openFirst(tester);
     expect(
       tester
-          .widget<PopupMenuButton<MailMailbox>>(
-            find.byType(PopupMenuButton<MailMailbox>),
+          .widget<IconButton>(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is IconButton && widget.tooltip == _strings.ewsMove,
+            ),
           )
-          .enabled,
-      isFalse,
+          .onPressed,
+      isNull,
     );
     expect(harness.commands, isEmpty);
   });

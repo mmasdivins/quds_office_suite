@@ -251,7 +251,9 @@ the `signed` job, which needs these repository secrets:
 | `MACOS_DEVELOPER_ID_PROFILE_BASE64` | base64 Developer ID provisioning profile (developer-id) |
 | `ASC_API_KEY_P8_BASE64`, `ASC_KEY_ID`, `ASC_ISSUER_ID` | App Store Connect API key for notarization (developer-id) |
 
-The job imports them into a temporary keychain, builds with `--build-number`
-set to the run number, verifies, uploads the `.pkg` or notarized zip as a
+The job imports them into a temporary keychain, builds with the
+`build_number` input (required for `appstore`; it must be above the last build
+in App Store Connect, which was 53 on 14 December 2026; otherwise the run
+number), verifies, uploads the `.pkg` or notarized zip as a
 seven-day workflow artifact and deletes the keychain. It never uploads to App
 Store Connect.

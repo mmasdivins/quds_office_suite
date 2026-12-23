@@ -113,7 +113,9 @@ abstract final class MailStoreCodec {
     }
     return MailStorePayload(
       data: jsonEncode(<String, Object?>{
-        'version': draft.editorState?.format != null
+        'version': draft.editorState?.serverCopy != null
+            ? 4
+            : draft.editorState?.format != null
             ? 3
             : draft.editorState == null
             ? 1
@@ -133,7 +135,14 @@ abstract final class MailStoreCodec {
             'bcc': editor.bcc,
             'submissionUncertain': editor.submissionUncertain,
             'isCleared': editor.isCleared,
-            if (editor.format case final format?) 'format': format.name,
+            if (editor.serverCopy != null || editor.format != null)
+              'format': editor.format?.name,
+            if (editor.serverCopy case final copy?)
+              'serverCopy': <String, Object?>{
+                'itemId': copy.itemId,
+                'changeKey': copy.changeKey,
+                'fingerprint': copy.fingerprint,
+              },
           },
       }),
       blobs: blobs,
@@ -175,7 +184,7 @@ abstract final class MailStoreCodec {
       editorState: object['version'] != 1
           ? _editorStateFromJson(
               object['editorState'],
-              hasFormat: object['version'] == 3,
+              version: _integer(object['version']),
             )
           : null,
     );
@@ -243,7 +252,7 @@ abstract final class MailStoreCodec {
     final editor = object['version'] != 1
         ? _editorStateFromJson(
             object['editorState'],
-            hasFormat: object['version'] == 3,
+            version: _integer(object['version']),
           )
         : null;
     if (editor?.isCleared == true &&
@@ -491,7 +500,7 @@ _JsonObject _blobToJson(MailBytes content) => {
 _JsonObject _draftObject(Object? value) {
   if (value is! _JsonObject) _invalid();
   final version = _integer(value['version']);
-  if (version != 1 && version != 2 && version != 3) _invalid();
+  if (version < 1 || version > 4) _invalid();
   final object = _object(value, [
     'version',
     'envelope',
@@ -500,14 +509,14 @@ _JsonObject _draftObject(Object? value) {
     if (version >= 2) 'editorState',
   ]);
   if (version >= 2) {
-    _editorStateFromJson(object['editorState'], hasFormat: version == 3);
+    _editorStateFromJson(object['editorState'], version: version);
   }
   return object;
 }
 
 MailDraftEditorState _editorStateFromJson(
   Object? value, {
-  required bool hasFormat,
+  required int version,
 }) {
   final state = _object(value, [
     'to',
@@ -515,17 +524,31 @@ MailDraftEditorState _editorStateFromJson(
     'bcc',
     'submissionUncertain',
     'isCleared',
-    if (hasFormat) 'format',
+    if (version >= 3) 'format',
+    if (version == 4) 'serverCopy',
   ]);
+  final format = version >= 3 ? state['format'] : null;
+  // Version 3 is written only for a chosen format.
+  if (version == 3 && format == null) _invalid();
   return MailDraftEditorState(
     to: _string(state['to']),
     cc: _string(state['cc']),
     bcc: _string(state['bcc']),
     submissionUncertain: _boolean(state['submissionUncertain']),
     isCleared: _boolean(state['isCleared']),
-    format: hasFormat
-        ? MailComposeFormat.values.byName(_string(state['format']))
-        : null,
+    format: format == null
+        ? null
+        : MailComposeFormat.values.byName(_string(format)),
+    serverCopy: version == 4 ? _serverCopyFromJson(state['serverCopy']) : null,
+  );
+}
+
+MailDraftServerCopy _serverCopyFromJson(Object? value) {
+  final copy = _object(value, const ['itemId', 'changeKey', 'fingerprint']);
+  return MailDraftServerCopy(
+    itemId: _string(copy['itemId']),
+    changeKey: _string(copy['changeKey']),
+    fingerprint: _string(copy['fingerprint']),
   );
 }
 
@@ -583,7 +606,7 @@ void _draftMetadataBudget(
   if (object['version'] != 1) {
     final editor = _editorStateFromJson(
       object['editorState'],
-      hasFormat: object['version'] == 3,
+      version: _integer(object['version']),
     );
     units += editor.to.length + editor.cc.length + editor.bcc.length;
   }

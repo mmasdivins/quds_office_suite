@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'package:crispoffice_doc/crispoffice_device_policy.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_office_engine/quds_productivity_automation.dart';
 import 'package:quds_office_engine/quds_productivity_live.dart';
+
+import 'studio_assistant_tools.dart';
 
 const studioLiveProductivityLabel = 'Live MCP access';
 
@@ -83,8 +86,9 @@ final class _StudioLiveProductivityButtonState
     super.dispose();
   }
 
-  Future<void> _manage() async {
-    if (_grant case final grant? when grant.isActive) {
+  Future<void> _manage({bool assistant = false}) async {
+    if (crispOfficeAiAndMcpRestricted) return;
+    if (_grant case final grant? when grant.isActive && !assistant) {
       await _showTicket(grant);
       return;
     }
@@ -92,7 +96,11 @@ final class _StudioLiveProductivityButtonState
     final scope = widget.scope;
     final key = widget.scopeKey;
     final scopeIsCurrent = widget.scopeIsCurrent;
-    bool isCurrent() => mounted && key == widget.scopeKey && scopeIsCurrent();
+    bool isCurrent() =>
+        mounted &&
+        !crispOfficeAiAndMcpRestricted &&
+        key == widget.scopeKey &&
+        scopeIsCurrent();
     final message = widget.openedMail?.call();
     var includeText = false;
     var allowProposals = false;
@@ -106,7 +114,9 @@ final class _StudioLiveProductivityButtonState
         context: context,
         builder: (context) => StatefulBuilder(
           builder: (context, update) => AlertDialog(
-            title: const Text('Grant live read access'),
+            title: Text(
+              assistant ? 'Share with AI Assistant' : 'Grant live read access',
+            ),
             scrollable: true,
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -114,7 +124,7 @@ final class _StudioLiveProductivityButtonState
               children: [
                 Text(
                   'Share display fields from $scope for up to 10 minutes. '
-                  'The MCP client can copy the returned data.',
+                  '${assistant ? 'You choose which tool results are sent to the configured model.' : 'The MCP client can copy the returned data.'}',
                 ),
                 if ((widget.reviewProposal != null ||
                     widget.captureActions != null))
@@ -234,7 +244,11 @@ final class _StudioLiveProductivityButtonState
         _grant = grant;
         _proposals = proposals;
       });
-      await _showTicket(grant);
+      if (assistant) {
+        await _showAssistant(grant);
+      } else {
+        await _showTicket(grant);
+      }
     } on Object {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -245,6 +259,70 @@ final class _StudioLiveProductivityButtonState
       }
     } finally {
       if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  Future<void> _showAssistant(ProductivityGrant grant) async {
+    final relay = ProductivityGrantRelay(grant.ticket);
+    bool current() => mounted && identical(_grant, grant) && grant.isActive;
+    var nextId = 0;
+    Future<Map<String, Object?>> invoke(
+      String method, [
+      Map<String, Object?>? params,
+    ]) async {
+      final reply = await relay.forward({
+        'jsonrpc': '2.0',
+        'id': ++nextId,
+        'method': method,
+        'params': ?params,
+      });
+      if (reply?['result'] case final Map<String, Object?> result) {
+        return result;
+      }
+      return {
+        'isError': true,
+        'error':
+            'The current productivity grant could not complete the request.',
+      };
+    }
+
+    try {
+      await invoke('initialize', {
+        'protocolVersion': '2025-11-25',
+        'capabilities': <String, Object?>{},
+        'clientInfo': {'name': 'CrispOffice Studio', 'version': '1'},
+      });
+      await relay.forward({
+        'jsonrpc': '2.0',
+        'method': 'notifications/initialized',
+      });
+      final listing = await invoke('tools/list');
+      if (!current() || !mounted) return;
+      final descriptors = (listing['tools']! as List)
+          .cast<Map<String, Object?>>();
+      await showStudioAssistantTools(
+        context,
+        title: 'AI Assistant · ${widget.scope}',
+        tools: StudioAssistantTools(
+          descriptors: descriptors,
+          isCurrent: current,
+          call: (name, args) async {
+            if (!current()) return {'isError': true, 'error': 'Grant expired.'};
+            final result = await invoke('tools/call', {
+              'name': name,
+              'arguments': args,
+            });
+            return {
+              'isError': result['isError'],
+              'result': result['structuredContent'] ?? result['error'],
+            };
+          },
+        ),
+        reviewSuggestion: _proposals == null ? null : () => _review(grant),
+      );
+    } finally {
+      relay.close();
+      if (mounted && identical(_grant, grant)) setState(_revoke);
     }
   }
 
@@ -307,7 +385,7 @@ final class _StudioLiveProductivityButtonState
     final review = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Review MCP suggestion'),
+        title: const Text('Review suggestion'),
         scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -376,13 +454,28 @@ final class _StudioLiveProductivityButtonState
   @override
   Widget build(BuildContext context) {
     final active = _grant?.isActive == true;
-    return IconButton(
-      tooltip: studioLiveProductivityLabel,
-      icon: Icon(active ? Icons.lock_open_outlined : Icons.lock_outline),
-      onPressed:
-          _opening || (!active && (!widget.enabled || widget.scopeKey == null))
-          ? null
-          : _manage,
+    final restricted = crispOfficeAiAndMcpRestricted;
+    final enabled = !restricted && widget.enabled && widget.scopeKey != null;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          tooltip: 'AI Assistant',
+          icon: const Icon(Icons.auto_awesome_outlined),
+          onPressed: _opening || !enabled
+              ? null
+              : () => _manage(assistant: true),
+        ),
+        IconButton(
+          tooltip: restricted
+              ? 'Live MCP access is disabled by your device administrator'
+              : studioLiveProductivityLabel,
+          icon: Icon(active ? Icons.lock_open_outlined : Icons.lock_outline),
+          onPressed: restricted || _opening || (!active && !enabled)
+              ? null
+              : _manage,
+        ),
+      ],
     );
   }
 }

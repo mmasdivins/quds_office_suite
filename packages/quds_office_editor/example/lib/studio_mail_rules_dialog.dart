@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
+import 'package:quds_mail_transport/quds_mail_transport.dart';
 
 import 'studio_mail_rule_strings.dart';
 import 'studio_strings.dart';
@@ -9,6 +10,25 @@ import 'studio_strings.dart';
 typedef StudioMailRulePreview = Future<int> Function(MailRule rule);
 typedef StudioMailRuleApply = Future<int> Function(List<MailRule> rules);
 typedef StudioMailRuleSave = Future<void> Function(List<MailRule> rules);
+typedef StudioServerRuleLeaseFactory = MailOperationLease Function();
+
+/// Opens a dedicated server-side Inbox Rules dialog (Exchange EWS / Microsoft
+/// Graph / ManageSieve) backed by [MailServerRulesProvider].
+Future<void> showStudioServerRulesDialog(
+  BuildContext context, {
+  required StudioStrings strings,
+  required MailServerRulesProvider provider,
+  required StudioServerRuleLeaseFactory beginLease,
+  List<MailMailbox> mailboxes = const [],
+}) => showDialog<void>(
+  context: context,
+  builder: (_) => _StudioServerRulesDialog(
+    strings: strings,
+    provider: provider,
+    beginLease: beginLease,
+    mailboxes: mailboxes,
+  ),
+);
 
 Future<void> showStudioMailRulesDialog(
   BuildContext context, {
@@ -17,6 +37,9 @@ Future<void> showStudioMailRulesDialog(
   required StudioMailRulePreview preview,
   required StudioMailRuleApply apply,
   required StudioMailRuleSave save,
+  MailServerRulesProvider? serverRulesProvider,
+  StudioServerRuleLeaseFactory? beginServerLease,
+  List<MailMailbox> mailboxes = const [],
 }) => showDialog<void>(
   context: context,
   builder: (_) => _StudioMailRulesDialog(
@@ -25,6 +48,9 @@ Future<void> showStudioMailRulesDialog(
     preview: preview,
     apply: apply,
     save: save,
+    serverRulesProvider: serverRulesProvider,
+    beginServerLease: beginServerLease,
+    mailboxes: mailboxes,
   ),
 );
 
@@ -35,6 +61,9 @@ class _StudioMailRulesDialog extends StatefulWidget {
     required this.preview,
     required this.apply,
     required this.save,
+    this.serverRulesProvider,
+    this.beginServerLease,
+    this.mailboxes = const [],
   });
 
   final StudioStrings strings;
@@ -42,6 +71,9 @@ class _StudioMailRulesDialog extends StatefulWidget {
   final StudioMailRulePreview preview;
   final StudioMailRuleApply apply;
   final StudioMailRuleSave save;
+  final MailServerRulesProvider? serverRulesProvider;
+  final StudioServerRuleLeaseFactory? beginServerLease;
+  final List<MailMailbox> mailboxes;
 
   @override
   State<_StudioMailRulesDialog> createState() => _StudioMailRulesDialogState();
@@ -232,6 +264,22 @@ class _StudioMailRulesDialogState extends State<_StudioMailRulesDialog> {
             onPressed: _busy ? null : _add,
             icon: const Icon(Icons.add),
           ),
+          if (widget.serverRulesProvider != null &&
+              widget.beginServerLease != null)
+            TextButton.icon(
+              key: const ValueKey('studio-mail-open-server-rules-tab'),
+              onPressed: _busy
+                  ? null
+                  : () => showStudioServerRulesDialog(
+                      context,
+                      strings: strings,
+                      provider: widget.serverRulesProvider!,
+                      beginLease: widget.beginServerLease!,
+                      mailboxes: widget.mailboxes,
+                    ),
+              icon: const Icon(Icons.cloud_sync_outlined, size: 18),
+              label: const Text('Server rules'),
+            ),
         ],
       ),
       content: SizedBox(
@@ -508,4 +556,401 @@ class _StudioMailRuleEditorState extends State<_StudioMailRuleEditor> {
       ],
     );
   }
+}
+
+class _StudioServerRulesDialog extends StatefulWidget {
+  const _StudioServerRulesDialog({
+    required this.strings,
+    required this.provider,
+    required this.beginLease,
+    required this.mailboxes,
+  });
+
+  final StudioStrings strings;
+  final MailServerRulesProvider provider;
+  final StudioServerRuleLeaseFactory beginLease;
+  final List<MailMailbox> mailboxes;
+
+  @override
+  State<_StudioServerRulesDialog> createState() =>
+      _StudioServerRulesDialogState();
+}
+
+class _StudioServerRulesDialogState extends State<_StudioServerRulesDialog> {
+  List<MailServerRule> _rules = const [];
+  bool _loading = true;
+  bool _busy = false;
+  String? _status;
+  bool _statusIsError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _status = null;
+      _statusIsError = false;
+    });
+    final result = await widget.provider.listInboxRules(
+      lease: widget.beginLease(),
+    );
+    if (!mounted) return;
+    switch (result) {
+      case MailSuccess(:final value):
+        setState(() {
+          _rules = value;
+          _loading = false;
+        });
+      case MailFailure(:final problem):
+        setState(() {
+          _loading = false;
+          _status = 'Failed to load server rules (${problem.code.name}).';
+          _statusIsError = true;
+        });
+    }
+  }
+
+  Future<void> _create() async {
+    final created = await showDialog<MailServerRule>(
+      context: context,
+      builder: (_) => _StudioServerRuleEditor(mailboxes: widget.mailboxes),
+    );
+    if (created == null || !mounted) return;
+    setState(() {
+      _busy = true;
+      _status = null;
+      _statusIsError = false;
+    });
+    final result = await widget.provider.createInboxRule(
+      created,
+      lease: widget.beginLease(),
+    );
+    if (!mounted) return;
+    switch (result) {
+      case MailSuccess(:final value):
+        setState(() {
+          _rules = [..._rules, value];
+          _busy = false;
+          _status = 'Created server rule "${value.displayName}".';
+        });
+      case MailFailure(:final problem):
+        setState(() {
+          _busy = false;
+          _status = 'Failed to create server rule (${problem.code.name}).';
+          _statusIsError = true;
+        });
+    }
+  }
+
+  Future<void> _delete(MailServerRule rule) async {
+    final id = rule.id;
+    if (id == null || id.isEmpty) return;
+    setState(() {
+      _busy = true;
+      _status = null;
+      _statusIsError = false;
+    });
+    final result = await widget.provider.deleteInboxRule(
+      id,
+      lease: widget.beginLease(),
+    );
+    if (!mounted) return;
+    switch (result) {
+      case MailSuccess():
+        setState(() {
+          _rules = [
+            for (final item in _rules)
+              if (item.id != id) item,
+          ];
+          _busy = false;
+          _status = 'Deleted server rule "${rule.displayName}".';
+        });
+      case MailFailure(:final problem):
+        setState(() {
+          _busy = false;
+          _status = 'Failed to delete server rule (${problem.code.name}).';
+          _statusIsError = true;
+        });
+    }
+  }
+
+  String _summary(MailServerRule rule) {
+    final parts = <String>[];
+    if (rule.senderContains.isNotEmpty) {
+      parts.add('From contains: ${rule.senderContains.join(', ')}');
+    }
+    if (rule.subjectContains.isNotEmpty) {
+      parts.add('Subject contains: ${rule.subjectContains.join(', ')}');
+    }
+    if (rule.moveToFolderId != null && rule.moveToFolderId!.isNotEmpty) {
+      final folderName =
+          widget.mailboxes
+              .where((m) => m.id.value == rule.moveToFolderId)
+              .firstOrNull
+              ?.displayName ??
+          rule.moveToFolderId!;
+      parts.add('Move to: $folderName');
+    }
+    if (rule.markAsRead) parts.add('Mark as read');
+    if (rule.stopProcessingRules) parts.add('Stop processing');
+    if (parts.isEmpty) return rule.enabled ? 'Enabled' : 'Disabled';
+    return parts.join(' · ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      title: Row(
+        children: [
+          const Icon(Icons.cloud_sync_outlined),
+          const SizedBox(width: 8),
+          const Text('Server Inbox Rules'),
+          const Spacer(),
+          IconButton(
+            key: const ValueKey('studio-server-rule-refresh'),
+            tooltip: 'Refresh',
+            onPressed: _busy || _loading ? null : _load,
+            icon: const Icon(Icons.refresh),
+          ),
+          IconButton(
+            key: const ValueKey('studio-server-rule-add'),
+            tooltip: 'Add server rule',
+            onPressed: _busy || _loading ? null : _create,
+            icon: const Icon(Icons.add),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 660,
+        height: 440,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_status case final status?) ...[
+              Text(
+                status,
+                key: const ValueKey('studio-server-rule-status'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: _statusIsError
+                      ? theme.colorScheme.error
+                      : theme.colorScheme.primary,
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _rules.isEmpty
+                  ? const Center(
+                      child: Text(
+                        'No server-side inbox rules configured on this mailbox.',
+                        textAlign: TextAlign.center,
+                      ),
+                    )
+                  : ListView.separated(
+                      itemCount: _rules.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 6),
+                      itemBuilder: (context, index) {
+                        final rule = _rules[index];
+                        return Card(
+                          margin: EdgeInsets.zero,
+                          child: ListTile(
+                            key: ValueKey(
+                              'studio-server-rule-${rule.id ?? index}',
+                            ),
+                            leading: Icon(
+                              rule.enabled
+                                  ? Icons.check_circle_outline
+                                  : Icons.pause_circle_outline,
+                              color: rule.enabled
+                                  ? theme.colorScheme.primary
+                                  : theme.disabledColor,
+                            ),
+                            title: Text(rule.displayName),
+                            subtitle: Text(_summary(rule)),
+                            trailing: IconButton(
+                              key: ValueKey(
+                                'studio-server-rule-delete-${rule.id ?? index}',
+                              ),
+                              tooltip: 'Delete rule',
+                              onPressed:
+                                  _busy || rule.id == null || rule.id!.isEmpty
+                                  ? null
+                                  : () => _delete(rule),
+                              icon: const Icon(Icons.delete_outline, size: 18),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context),
+          child: Text(MaterialLocalizations.of(context).closeButtonLabel),
+        ),
+      ],
+    );
+  }
+}
+
+class _StudioServerRuleEditor extends StatefulWidget {
+  const _StudioServerRuleEditor({required this.mailboxes});
+
+  final List<MailMailbox> mailboxes;
+
+  @override
+  State<_StudioServerRuleEditor> createState() =>
+      _StudioServerRuleEditorState();
+}
+
+class _StudioServerRuleEditorState extends State<_StudioServerRuleEditor> {
+  final _name = TextEditingController();
+  final _sender = TextEditingController();
+  final _subject = TextEditingController();
+  String? _moveToFolderId;
+  bool _markAsRead = false;
+  bool _stopProcessing = false;
+  bool _enabled = true;
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _sender.dispose();
+    _subject.dispose();
+    super.dispose();
+  }
+
+  List<String> _split(String raw) => raw
+      .split(',')
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toList();
+
+  void _save() {
+    final name = _name.text.trim();
+    final senders = _split(_sender.text);
+    final subjects = _split(_subject.text);
+    if (name.isEmpty || (senders.isEmpty && subjects.isEmpty)) {
+      setState(
+        () => _error =
+            'Enter a rule name and at least one sender or subject match.',
+      );
+      return;
+    }
+    Navigator.pop(
+      context,
+      MailServerRule(
+        displayName: name,
+        enabled: _enabled,
+        senderContains: senders,
+        subjectContains: subjects,
+        moveToFolderId: _moveToFolderId,
+        markAsRead: _markAsRead,
+        stopProcessingRules: _stopProcessing,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('New Server Inbox Rule'),
+    content: SizedBox(
+      width: 460,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              key: const ValueKey('studio-server-rule-name'),
+              controller: _name,
+              decoration: const InputDecoration(labelText: 'Rule name'),
+            ),
+            TextField(
+              key: const ValueKey('studio-server-rule-sender'),
+              controller: _sender,
+              decoration: const InputDecoration(
+                labelText: 'Sender contains (comma-separated)',
+              ),
+            ),
+            TextField(
+              key: const ValueKey('studio-server-rule-subject'),
+              controller: _subject,
+              decoration: const InputDecoration(
+                labelText: 'Subject contains (comma-separated)',
+              ),
+            ),
+            if (widget.mailboxes.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String?>(
+                initialValue: _moveToFolderId,
+                decoration: const InputDecoration(
+                  labelText: 'Move to folder (optional)',
+                ),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('(Do not move)'),
+                  ),
+                  for (final box in widget.mailboxes)
+                    DropdownMenuItem<String?>(
+                      value: box.id.value,
+                      child: Text(box.displayName),
+                    ),
+                ],
+                onChanged: (value) => setState(() => _moveToFolderId = value),
+              ),
+            ],
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Mark as read'),
+              value: _markAsRead,
+              onChanged: (v) => setState(() => _markAsRead = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Stop processing more rules'),
+              value: _stopProcessing,
+              onChanged: (v) => setState(() => _stopProcessing = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Enabled'),
+              value: _enabled,
+              onChanged: (v) => setState(() => _enabled = v),
+            ),
+            if (_error case final error?)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(
+                  error,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
+      ),
+      FilledButton(
+        key: const ValueKey('studio-server-rule-save'),
+        onPressed: _save,
+        child: const Text('Save'),
+      ),
+    ],
+  );
 }

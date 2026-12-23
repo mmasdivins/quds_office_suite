@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -265,6 +266,7 @@ void main() {
     addTearDown(storage.dispose);
     final paths = <String>[];
     final reports = <String>[];
+    final firstReport = Completer<void>();
     const event =
         'BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\n'
         'UID:fixture\nDTSTART;VALUE=DATE:20261125\nSUMMARY:Fixture appointment\nDESCRIPTION:Bring the signed form\n'
@@ -307,13 +309,27 @@ void main() {
             if (request.method == 'REPORT') {
               expect(request.body, contains('<C:expand'));
               reports.add(request.body);
+              await firstReport.future;
             }
             return http.Response(response, 207, request: request);
           }),
         ),
       ),
     );
+    for (var attempt = 0; reports.isEmpty && attempt < 20; attempt++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await tester.pump();
+    expect(find.text('Updating calendars · 0/1'), findsOneWidget);
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .value,
+      0,
+    );
+    firstReport.complete();
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('calendar-sync-progress')), findsNothing);
     expect(find.text('Shared window chrome'), findsOneWidget);
     expect(find.text('Personal calendar'), findsOneWidget);
     expect(find.text('Fixture appointment'), findsOneWidget);
@@ -534,7 +550,7 @@ void _testWriteWorkflow(StudioLanguage language) {
     );
     await tester.enterText(
       find.widgetWithText(TextField, label('Categories', 'Kategorien')),
-      'Personal\nMedical',
+      'Personal, Medical',
     );
     await tester.tap(find.text(label('Save event', 'Termin speichern')));
     await tester.pumpAndSettle();

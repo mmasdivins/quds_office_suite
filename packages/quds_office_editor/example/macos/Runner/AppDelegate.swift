@@ -18,6 +18,120 @@ class AppDelegate: FlutterAppDelegate {
   private var documentPrintChannel: FlutterMethodChannel?
   private var activeDocumentPrint: NSPrintOperation?
   private var documentPrintResult: FlutterResult?
+  private var exchangePolicyChannel: FlutterMethodChannel?
+
+  func registerExchangePolicyChannel(binaryMessenger: FlutterBinaryMessenger) {
+    guard exchangePolicyChannel == nil else { return }
+    let channel = FlutterMethodChannel(
+      name: "crispoffice/exchange-policy", binaryMessenger: binaryMessenger)
+    channel.setMethodCallHandler { call, result in
+      guard let seconds = call.arguments as? Int, seconds > 0, seconds < 9999 else {
+        result(FlutterError(code: "invalid_timeout", message: nil, details: nil))
+        return
+      }
+      switch call.method {
+      case "checkInactivityLock":
+        DispatchQueue.global(qos: .userInitiated).async {
+          let compliant = Self.macInactivityLockCompliant(maxSeconds: seconds)
+          DispatchQueue.main.async { result(compliant) }
+        }
+      case "applyInactivityLock":
+        DispatchQueue.global(qos: .userInitiated).async {
+          let compliant = Self.macInactivityLockCompliant(maxSeconds: seconds)
+          DispatchQueue.main.async {
+            if compliant {
+              result(true)
+              return
+            }
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension") {
+              NSWorkspace.shared.open(url)
+            }
+            result(false)
+          }
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    exchangePolicyChannel = channel
+  }
+
+  /// Verifies macOS display/screensaver lock compliance conservatively.
+  /// Returns false whenever authentication or sleep/lock timers cannot be verified.
+  private static func macInactivityLockCompliant(maxSeconds: Int) -> Bool {
+    let context = LAContext()
+    var authError: NSError?
+    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+      return false
+    }
+    let screensaverDomain = "com.apple.screensaver" as CFString
+    if let ask = CFPreferencesCopyAppValue("askForPassword" as CFString, screensaverDomain) as? NSNumber,
+       ask.intValue == 0 {
+      return false
+    }
+    var lockDelaySeconds = 300
+    if let delay = CFPreferencesCopyAppValue("askForPasswordDelay" as CFString, screensaverDomain) as? NSNumber {
+      lockDelaySeconds = max(0, delay.intValue)
+    } else if let delay = readScreenLockDelaySeconds() {
+      lockDelaySeconds = delay
+    }
+    var idleSeconds: Int?
+    if let data = FileManager.default.contents(atPath: "/Library/Preferences/com.apple.PowerManagement.plist"),
+       let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
+      var worstMinutes = 0
+      var sawProfile = false
+      for key in ["AC Power", "Battery Power"] {
+        if let profile = plist[key] as? [String: Any],
+           let minutes = profile["Display Sleep Timer"] as? NSNumber {
+          sawProfile = true
+          // 0 means "Never" turn off display.
+          if minutes.intValue <= 0 {
+            worstMinutes = 0
+            break
+          }
+          worstMinutes = max(worstMinutes, minutes.intValue)
+        }
+      }
+      if sawProfile && worstMinutes > 0 {
+        idleSeconds = worstMinutes * 60
+      }
+    }
+    if let ssIdle = CFPreferencesCopyValue(
+      "idleTime" as CFString, screensaverDomain, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost
+    ) as? NSNumber, ssIdle.intValue > 0 {
+      idleSeconds = idleSeconds.map { min($0, ssIdle.intValue) } ?? ssIdle.intValue
+    }
+    guard let effectiveIdle = idleSeconds, effectiveIdle > 0 else {
+      return false
+    }
+    return effectiveIdle + lockDelaySeconds <= maxSeconds
+  }
+
+  private static func readScreenLockDelaySeconds() -> Int? {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/sbin/sysadminctl")
+    process.arguments = ["-screenLock", "status"]
+    let pipe = Pipe()
+    process.standardError = pipe
+    process.standardOutput = pipe
+    do {
+      try process.run()
+      process.waitUntilExit()
+      let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+      if output.contains("screenLock is off") { return Int.max / 4 }
+      if output.contains("screenLock is immediate") { return 0 }
+      let range = NSRange(output.startIndex..<output.endIndex, in: output)
+      if let regex = try? NSRegularExpression(pattern: #"delay is (\d+) seconds"#),
+         let match = regex.firstMatch(in: output, range: range),
+         let numRange = Range(match.range(at: 1), in: output),
+         let seconds = Int(output[numRange]) {
+        return seconds
+      }
+    } catch {
+      return nil
+    }
+    return nil
+  }
 
   func registerDocumentPrintChannel(binaryMessenger: FlutterBinaryMessenger, window: NSWindow) {
     guard documentPrintChannel == nil else { return }
@@ -984,8 +1098,17 @@ final class CustomKeychainStore {
     let requested = try Self.fileURL(for: path)
     let bookmarks = defaults.dictionary(forKey: Self.bookmarksPreference) ?? [:]
     guard let stored = bookmarks[requested.path] else {
-      // Manual paths work when access is already granted, including files in
-      // the app container. A string path alone grants no sandbox permission.
+      // A manually entered path may already be readable, including files in
+      // the app container. Test the actual file grant without reading data.
+      do {
+        let handle = try FileHandle(forReadingFrom: requested)
+        try handle.close()
+      } catch {
+        throw CustomKeychainStoreError(
+          code: "custom_keychain_access_required",
+          message: "Restore access to the selected keychain file.",
+          status: nil)
+      }
       return requested
     }
     guard let bookmark = stored as? Data else {

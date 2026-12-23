@@ -6,10 +6,13 @@ import 'dart:typed_data';
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_mime/quds_mail_mime.dart';
 
+import '../ews/calendar.dart';
+import '../ews/configuration.dart';
 import 'configuration.dart';
 import 'cursor.dart';
 import 'http.dart';
 
+part 'provider_graph_extras.dart';
 part 'provider_search.dart';
 
 typedef _Json = Map<String, Object?>;
@@ -77,7 +80,11 @@ final class ApiMailCloudProvider
         MailMembershipObserver,
         MailArchiveDestinationResolver,
         MailCloudInboxResolver,
-        MailProviderSearch {
+        MailProviderSearch,
+        MailOofProvider,
+        MailFolderManagementProvider,
+        MailMeetingResponder,
+        MailServerRulesProvider {
   ApiMailCloudProvider({
     required this.configuration,
     required this.tokenSource,
@@ -220,8 +227,10 @@ final class ApiMailCloudProvider
         operation.check();
         return action(operation);
       }();
-      final result = await Future.any([work, cancelled.future])
-          .timeout(limits.operationTimeout);
+      final result = await Future.any([
+        work,
+        cancelled.future,
+      ]).timeout(limits.operationTimeout);
       operation.check();
       _event(
         operation,
@@ -1082,9 +1091,9 @@ final class ApiMailCloudProvider
       if (_gmail) {
         // An explicit empty label list is valid. An omitted or malformed list
         // cannot certify that an uncertain read/flag command currently matches.
-        final labels = _array(data['labelIds'])
-            .map((value) => _text(value))
-            .toSet();
+        final labels = _array(
+          data['labelIds'],
+        ).map((value) => _text(value)).toSet();
         flags = MailMessageFlags(
           isRead: !labels.contains('UNREAD'),
           isFlagged: labels.contains('STARRED'),
@@ -1152,9 +1161,9 @@ final class ApiMailCloudProvider
         _fail(MailProblemCode.providerFailure);
       }
       if (_gmail) {
-        final labels = _array(data['labelIds'])
-            .map((value) => _text(value))
-            .toList();
+        final labels = _array(
+          data['labelIds'],
+        ).map((value) => _text(value)).toList();
         if (labels.length >
             math.min(
               limits.maxMailboxes,
@@ -1864,4 +1873,69 @@ final class ApiMailCloudProvider
       }
     }
   }
+
+  @override
+  Future<MailResult<MailOofSettings>> getOutOfOffice({
+    bool html = false,
+    required MailOperationLease lease,
+  }) => _getOutOfOffice(html: html, lease: lease);
+
+  @override
+  Future<MailResult<MailUnit>> setOutOfOffice(
+    MailOofSettings settings, {
+    required MailOperationLease lease,
+  }) => _setOutOfOffice(settings, lease: lease);
+
+  @override
+  Future<MailResult<MailMailbox>> createMailFolder({
+    required String displayName,
+    String parentId = '0',
+    required MailOperationLease lease,
+  }) => _createMailFolder(
+    displayName: displayName,
+    parentId: parentId,
+    lease: lease,
+  );
+
+  @override
+  Future<MailResult<MailUnit>> renameMailFolder({
+    required MailMailboxId mailbox,
+    required String displayName,
+    String parentId = '0',
+    required MailOperationLease lease,
+  }) => _renameMailFolder(
+    mailbox: mailbox,
+    displayName: displayName,
+    lease: lease,
+  );
+
+  @override
+  Future<MailResult<MailUnit>> deleteMailFolder({
+    required MailMailboxId mailbox,
+    required MailOperationLease lease,
+  }) => _deleteMailFolder(mailbox: mailbox, lease: lease);
+
+  @override
+  Future<MailResult<String?>> respondToMeetingMessage(
+    MailRemoteIdentity message,
+    EwsMeetingResponse response, {
+    required MailOperationLease lease,
+  }) => _respondToMeetingMessage(message, response, lease: lease);
+
+  @override
+  Future<MailResult<List<MailServerRule>>> listInboxRules({
+    required MailOperationLease lease,
+  }) => _listInboxRules(lease: lease);
+
+  @override
+  Future<MailResult<MailServerRule>> createInboxRule(
+    MailServerRule rule, {
+    required MailOperationLease lease,
+  }) => _createInboxRule(rule, lease: lease);
+
+  @override
+  Future<MailResult<MailUnit>> deleteInboxRule(
+    String ruleId, {
+    required MailOperationLease lease,
+  }) => _deleteInboxRule(ruleId, lease: lease);
 }

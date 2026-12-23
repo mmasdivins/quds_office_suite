@@ -2,7 +2,7 @@
 
 The 19 November 2026 scope adds EWS to the existing Quds mail boundary. Exchange
 Server is the primary target. CrispOffice now uses the transport for native
-Mail, Tasks, and read-only Calendar access. Microsoft cloud work uses Graph.
+Mail, Tasks, Calendar, and [Contacts](contacts.md). Microsoft cloud work uses Graph.
 
 ## Connect
 
@@ -117,7 +117,8 @@ resubmit an `uncertain` result. Do not treat success as recipient delivery.
 | Endpoint and TLS | Explicit HTTPS only; normal certificate and hostname validation, including internal DNS/IP endpoints. Credentials never follow redirects. Install the organization's CA into the platform trust store. No public certificate bypass. |
 | NTLM | NTLMv2 only, with MIC, service principal and RFC 5929 TLS channel binding. Authentication uses body-free HEAD requests before SOAP. One operation owns one connection; no automatic reconnect or SOAP replay. |
 | Authentication alternatives | Explicit Basic over TLS; bearer token supplied by the host. No silent downgrade between mechanisms. |
-| Folders | Paged deep `FindFolder` under the selected mailbox root. Ordinary mail folders are exposed; search/calendar/contact/task folders are not advertised as synchronizable mailboxes. |
+| Folders | Paged deep `FindFolder` under the selected mailbox root plus `CreateFolder`, `UpdateFolder` (rename), and `DeleteFolder` (`MoveToDeletedItems`). Ordinary mail folders are exposed; search/calendar/contact/task folders are not advertised as synchronizable mailboxes. |
+| Out-of-Office & Meetings | `GetUserOofSettings` / `SetUserOofSettings` automatic replies and `AcceptItem` / `TentativelyAcceptItem` / `DeclineItem` calendar meeting responses via the shared Studio provider ports. |
 | Browsing | `FindItem` IDs followed by full `GetItem` header properties. Offset cursors are browsing aids; use `pullChanges` for synchronization. |
 | Synchronization | `SyncFolderItems` with create/update/delete/read-state handling; final change per ItemId wins within a page. Complete headers are fetched only for surviving changed items. |
 | Cursors | Account/profile/host/endpoint/login/mailbox-scoped opaque SyncState plus a monotonically increasing local revision. Empty pages advance the revision too. Page and cursor commit atomically through the existing repository. |
@@ -133,6 +134,34 @@ The default schema is `Exchange2013_SP1`, with `Exchange2016` explicitly
 selectable. These are EWS schema identifiers, not Microsoft product-support
 claims. The intended current on-premises product is Exchange Server Subscription
 Edition; older compatible installations require their own acceptance checks.
+
+## Exchange ActiveSync alternative
+
+When an organization's firewall or reverse proxy (such as WatchGuard) blocks
+external `/EWS/Exchange.asmx` requests while allowing
+`/Microsoft-Server-ActiveSync`, CrispOffice supports switching directly to
+ActiveSync from Exchange account setup (**Use ActiveSync on this server**).
+
+ActiveSync uses WBXML over verified HTTPS (EAS 14.1–16.1, Basic auth) and
+provides full parity across Mail (delta sync, offline body prefetch,
+read/flag/move with authoritative `MoveItems` receipts, delete, `SendMail`,
+`SmartReply`/`SmartForward`, server search, server drafts, `Ping` push
+notifications, folder create/rename/delete, and Out-of-Office settings),
+Calendar (recurrence expansion with exceptions, categories, appointment CRUD,
+and `MeetingResponse` Accept/Tentative/Decline), Contacts (CRUD + GAL
+directory search), Tasks (CRUD), and Notes (CRUD).
+
+When Exchange enforces `MaxInactivityTimeDeviceLock` during `Provision`,
+CrispOffice verifies compliance over `crispoffice/exchange-policy` on
+**Windows, macOS, Linux, Android, and iOS**, and persists the provisioned
+`PolicyKey` and incremental organizer `SyncKey` snapshots across restarts via
+`ActiveSyncStateStore` (still re-verifying OS lock compliance on every session).
+Additional MDM controls (`DevicePasswordEnabled=1`, encryption, remote wipe)
+continue to fail closed. Studio Mail also wires inline Inbox meeting-invite
+responses (`MailMeetingResponder` on both EWS and ActiveSync), server-backed
+`SmartReply` / `SmartForward` (`MailSmartComposeProvider`), and a dedicated
+Studio Notes workspace (`EwsNotesProvider` across both ActiveSync and EWS).
+Remaining follow-ups include live-device acceptance and optional proxy support.
 
 ## Bounds and deployment requirements
 

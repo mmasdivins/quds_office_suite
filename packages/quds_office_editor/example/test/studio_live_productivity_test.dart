@@ -6,6 +6,31 @@ import 'package:quds_office_engine/quds_productivity_live.dart';
 import 'package:quds_office_studio/studio_live_productivity.dart';
 
 void main() {
+  testWidgets('assistant asks for scope consent before opening tools', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StudioLiveProductivityButton(
+            kind: ProductivityKind.mail,
+            scope: 'Selected mail folder',
+            scopeKey: 'folder',
+            scopeIsCurrent: () => true,
+            readRows: () => throw StateError('The user has not granted access'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('AI Assistant'));
+    await tester.pumpAndSettle();
+    expect(find.text('Share with AI Assistant'), findsOneWidget);
+    expect(find.textContaining('Selected mail folder'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Share with AI Assistant'), findsNothing);
+  });
+
   testWidgets('consent issues a grant and the view can revoke it', (
     tester,
   ) async {

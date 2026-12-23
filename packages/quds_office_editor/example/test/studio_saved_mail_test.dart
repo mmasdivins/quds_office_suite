@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_mail_ui/quds_mail_ui.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
@@ -516,79 +516,88 @@ void main() {
       );
     }
 
+    // Mail, Calendar, Tasks and Contacts share one organizer menu beside the document
+    // modules. Open it, read every item, then dismiss it again.
+    Future<void> expectOrganizer(List<String> labels) async {
+      await tester.tap(find.byKey(const ValueKey('studio-organizer-menu')));
+      await _pump(tester);
+      final items = tester.widgetList<CheckedPopupMenuItem<int>>(
+        find.byType(CheckedPopupMenuItem<int>),
+      );
+      expect(items.map((item) => (item.child! as Text).data), labels);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _pump(tester);
+    }
+
     expectModules(<String>[
       'Documents',
       'Spreadsheets',
       'Presentations',
       'PDF',
-      'Mail',
-      'Tasks',
-      'Calendar',
     ]);
-    await tester.tap(find.byTooltip('Language'));
+    await expectOrganizer(<String>['Mail', 'Calendar', 'Tasks', 'Contacts']);
+    await tester.tap(find.byKey(const ValueKey('studio-language-dropdown')));
     await _pump(tester);
-    expectModules(<String>[
-      'Dokumente',
-      'Tabellen',
-      'Präsentationen',
-      'PDF',
+    await tester.tap(find.text('Deutsch'));
+    await _pump(tester);
+    expectModules(<String>['Dokumente', 'Tabellen', 'Präsentationen', 'PDF']);
+    await expectOrganizer(<String>[
       'E-Mail',
-      'Aufgaben',
       'Kalender',
+      'Aufgaben',
+      'Kontakte',
     ]);
     await tester.tap(find.byTooltip('Tabellen'));
     await _pump(tester);
     final sheet = tester.widget<QudsSheetEditor>(find.byType(QudsSheetEditor));
-    await tester.tap(find.byTooltip('E-Mail'));
+    await tester.tap(find.byKey(const ValueKey('studio-organizer-menu')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+    await tester.tap(
+      find.ancestor(
+        of: find.text('E-Mail'),
+        matching: find.byType(CheckedPopupMenuItem<int>),
+      ),
+    );
     await _pump(tester);
     expect(find.byType(StudioMailDialog), findsOneWidget);
-    await tester.tap(find.byTooltip('Gespeicherte Nachrichten'));
+    // Choosing the active spreadsheet module closes the mail pane and returns
+    // to the sheet that was open before Mail started.
+    await tester.tap(find.byTooltip('Tabellen'));
     await _pump(tester);
-    expect(find.text('Nachricht öffnen'), findsOneWidget);
-    expect(find.text('Vollständig'), findsOneWidget);
-    expect(find.text('Kompakt'), findsOneWidget);
-    // Page-route dismissal can start asynchronously. Bound the wait by its
-    // configured transition while retaining the removal/controller assertions.
-    final mailCloseDuration = ModalRoute.of(
-      tester.element(find.byType(StudioMailDialog)),
-    )!.reverseTransitionDuration;
-    await tester.tap(find.byTooltip('Schließen').last);
-    await tester.pump();
-    for (
-      var frame = 0;
-      frame < 3 && find.byType(StudioMailDialog).evaluate().isNotEmpty;
-      frame++
-    ) {
-      await tester.pump(mailCloseDuration);
-    }
-    await tester.pump();
     expect(find.byType(StudioMailDialog), findsNothing);
     expect(
       tester.widget<QudsSheetEditor>(find.byType(QudsSheetEditor)).controller,
       same(sheet.controller),
     );
-    await tester.tap(find.byTooltip('Sprache'));
+    await tester.tap(find.byKey(const ValueKey('studio-language-dropdown')));
+    await _pump(tester);
+    await tester.tap(find.text('العربية'));
     await _pump(tester);
     expectModules(<String>[
       'المستندات',
       'جداول البيانات',
       'العروض التقديمية',
       'PDF',
-      'البريد',
-      'المهام',
-      'التقويم',
     ]);
-    await tester.tap(find.byTooltip('اللغة'));
+    await expectOrganizer(<String>[
+      'البريد',
+      'التقويم',
+      'المهام',
+      'جهات الاتصال',
+    ]);
+    await tester.tap(find.byKey(const ValueKey('studio-language-dropdown')));
+    await _pump(tester);
+    await tester.tap(find.text('English'));
     await _pump(tester);
     expectModules(<String>[
       'Documents',
       'Spreadsheets',
       'Presentations',
       'PDF',
-      'Mail',
-      'Tasks',
-      'Calendar',
     ]);
+    await expectOrganizer(<String>['Mail', 'Calendar', 'Tasks', 'Contacts']);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

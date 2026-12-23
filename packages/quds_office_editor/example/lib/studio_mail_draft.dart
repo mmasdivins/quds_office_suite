@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:quds_mail_core/quds_mail_core.dart';
 
 import 'studio_mail_attachment.dart';
+import 'studio_mail_crypto_keyring.dart';
 import 'studio_mail_recipients.dart';
 import 'studio_mail_threading.dart';
 
@@ -65,6 +66,8 @@ final class StudioMailDraft {
     this.sender,
     this.thread = const StudioMailThread.empty(),
     this.attachments = const StudioMailAttachments.empty(),
+    this.signMode = StudioMailCryptoMode.none,
+    this.encryptMode = StudioMailCryptoMode.none,
   });
 
   final String to;
@@ -80,6 +83,8 @@ final class StudioMailDraft {
   final StudioMailSender? sender;
   final StudioMailThread thread;
   final StudioMailAttachments attachments;
+  final StudioMailCryptoMode signMode;
+  final StudioMailCryptoMode encryptMode;
 
   static const maxBodyBytes = 1024 * 1024;
 

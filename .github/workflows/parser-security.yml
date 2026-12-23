@@ -1,12 +1,35 @@
 name: Bounded parser qualification
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/quds_office_engine/lib/**'
+      - 'packages/quds_office_engine/tool/fuzz/**'
+      - 'packages/legacy_doc_parser/lib/**'
+      - 'pubspec.lock'
+      - '.github/workflows/parser-security.yml'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'packages/quds_office_engine/lib/**'
+      - 'packages/quds_office_engine/tool/fuzz/**'
+      - 'packages/legacy_doc_parser/lib/**'
+      - 'pubspec.lock'
+      - '.github/workflows/parser-security.yml'
+  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
+concurrency:
+  group: parser-security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   parser-security:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

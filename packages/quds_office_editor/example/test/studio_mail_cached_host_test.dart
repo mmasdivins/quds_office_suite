@@ -658,9 +658,15 @@ Finder _field(String label) => find.byWidgetPredicate(
 );
 
 Future<void> _until(WidgetTester tester, bool Function() ready) async {
-  for (var turn = 0; turn < 1000 && !ready(); turn++) {
+  // The cache opens and closes real SQLite files while the widget clock
+  // advances independently. Give those operations a real-time deadline.
+  const timeout = Duration(seconds: 15);
+  final elapsed = Stopwatch()..start();
+  while (!ready() && elapsed.elapsed < timeout) {
     await tester.pump(const Duration(milliseconds: 5));
-    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 1)),
+    );
   }
   expect(
     ready(),
@@ -1068,8 +1074,13 @@ void main() {
         expect(tester.state(sidebar), same(sidebarState));
         expect(tester.element(list), same(listElement));
         expect(tester.widget<MailMessageList>(list).busy, isTrue);
-        expect(_readMessage(tester), same(original));
-        expect(find.text('Message two'), findsWidgets);
+        if (kind == MailProviderKind.imap) {
+          expect(find.byType(MailMessageView), findsNothing);
+          expect(find.text('Message two'), findsNothing);
+        } else {
+          expect(_readMessage(tester), same(original));
+          expect(find.text('Message two'), findsWidgets);
+        }
 
         gate.complete();
         await _until(tester, () => _listReady(tester));

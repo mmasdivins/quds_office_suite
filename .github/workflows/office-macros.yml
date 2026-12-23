@@ -2,27 +2,40 @@ name: Office macros and MCP
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'packages/quds_office_engine/**'
       - 'packages/legacy_doc_parser/**'
+      - 'packages/crispoffice_doc/**'
+      - 'packages/crispoffice_cli/**'
+      - 'tool/hosted-mcp/**'
       - '.github/workflows/office-macros.yml'
       - '.fvmrc'
-      - 'pubspec.yaml'
+      - 'pubspec.lock'
   push:
     branches: [main, 'codex/mcp-aligned-macros', 'codex/vba-excel-macros']
     paths:
       - 'packages/quds_office_engine/**'
       - 'packages/legacy_doc_parser/**'
+      - 'packages/crispoffice_doc/**'
+      - 'packages/crispoffice_cli/**'
+      - 'tool/hosted-mcp/**'
       - '.github/workflows/office-macros.yml'
       - '.fvmrc'
-      - 'pubspec.yaml'
+      - 'pubspec.lock'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
+concurrency:
+  group: office-macros-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   macros:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -36,6 +49,13 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - name: Test hosted document MCP
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y podman
+          dart compile exe packages/crispoffice_cli/bin/crispoffice.dart -o tool/hosted-mcp/crispoffice
+          podman build --tag localhost/crispoffice-mcp:local tool/hosted-mcp
+          python3 tool/hosted-mcp/smoke.py
       - name: Analyze engine
         working-directory: packages/quds_office_engine
         run: dart analyze --fatal-infos

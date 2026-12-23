@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -460,8 +461,22 @@ void main() {
       expect(find.text('Push from Studio'), findsNothing);
 
       provider.pulls.clear();
+      final secondList = provider.secondaryPull = Completer<void>();
       await tester.pump(const Duration(minutes: 2));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Syncing task lists · 1/2'), findsOneWidget);
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        .5,
+      );
+      secondList.complete();
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('tasks-sync-progress')), findsNothing);
       expect(provider.pulls, [provider.primary.id, provider.secondary.id]);
       await tester.tap(
         find.widgetWithText(DropdownButton<TaskListId>, 'Exchange Tasks'),
@@ -661,6 +676,7 @@ final class _EwsFixture implements EwsTaskProvider {
   final TaskList primary;
   final TaskList secondary;
   final pulls = <TaskListId>[];
+  Completer<void>? secondaryPull;
   RemoteTask? task;
   int createCount = 0;
   int updateCount = 0;
@@ -678,6 +694,9 @@ final class _EwsFixture implements EwsTaskProvider {
     required MailOperationLease lease,
   }) async {
     pulls.add(list);
+    if (secondaryPull case final pending? when list == secondary.id) {
+      await pending.future;
+    }
     return TaskSuccess(
       TaskSyncPage(
         list: list,

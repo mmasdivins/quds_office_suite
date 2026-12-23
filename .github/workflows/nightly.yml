@@ -1,0 +1,107 @@
+name: CrispOffice Nightly
+
+on:
+  schedule:
+    # Stagger the build after CrispCloud's 02:00 UTC nightly.
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crispoffice-nightly-main
+  cancel-in-progress: false
+
+jobs:
+  check-changes:
+    name: Check for an unpublished source revision
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      has_changes: ${{ steps.check.outputs.has_changes }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - name: Check for an existing published nightly
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="nightly-$GITHUB_SHA"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # A release's target_commitish can be 'main', not its actual SHA.
+          # Use a commit-specific tag and require a published release. A failed
+          # build or an unfinished draft must not suppress the next attempt.
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$tag\" and .draft == false) | .tag_name")
+          if [[ -n "$published" ]]; then
+            actual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha')
+            if [[ "$actual" != "$GITHUB_SHA" ]]; then
+              echo "::error::Nightly tag $tag points to an unexpected commit"
+              exit 1
+            fi
+            echo 'has_changes=false' >> "$GITHUB_OUTPUT"
+            echo 'A nightly for this source revision is already published; skipping builds.'
+          else
+            echo 'has_changes=true' >> "$GITHUB_OUTPUT"
+            echo 'Source revision has no published nightly; building.'
+          fi
+
+  build:
+    needs: check-changes
+    if: needs.check-changes.outputs.has_changes == 'true'
+    uses: ./.github/workflows/crispoffice-binaries.yml
+    with:
+      artifact_retention_days: 3
+
+  publish:
+    needs: [check-changes, build]
+    if: needs.check-changes.outputs.has_changes == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/crispoffice-publish.yml
+    with:
+      tag: ${{ needs.check-changes.outputs.tag }}
+      nightly: true
+
+  prune:
+    name: Keep the five newest published nightlies
+    needs: [check-changes, publish]
+    # Retry cleanup even if today's revision already has a published nightly.
+    # Never prune when the changed revision failed to build or publish.
+    if: >-
+      always() && !cancelled() && needs.check-changes.result == 'success' &&
+      (needs.publish.result == 'success' || needs.check-changes.outputs.has_changes == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Delete obsolete nightly prereleases and their tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Only manage prereleases produced by this workflow. Aggregate all
+          # pages before sorting by publication date (not tag/creation date).
+          obsolete=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -sr '[.[][] | select(.draft == false and .prerelease == true and
+              .published_at != null and (.tag_name | test("^nightly-[0-9a-f]{40}$")) and
+              ((.name // "") | startswith("CrispOffice Nightly (")))] |
+              sort_by([.published_at, .id]) | reverse | .[5:][] | .tag_name')
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            # Do not delete an unexpectedly repointed tag or its release.
+            actual=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
+              --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
+            if [[ "$actual" == "${tag#nightly-}" ]]; then
+              gh release delete "$tag" --cleanup-tag --yes
+            elif [[ -z "$actual" ]]; then
+              gh release delete "$tag" --yes
+            else
+              echo "::warning::Skipping unexpectedly repointed nightly tag $tag"
+            fi
+          done <<< "$obsolete"

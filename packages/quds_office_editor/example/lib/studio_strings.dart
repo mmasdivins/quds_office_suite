@@ -17,6 +17,28 @@ final class StudioStrings {
   };
 
   String productivity(String text) => switch (text) {
+    'Working on tasks' => _t(
+      text,
+      'Aufgaben werden verarbeitet',
+      'جارٍ معالجة المهام',
+    ),
+    'Syncing task lists' => _t(
+      text,
+      'Aufgabenlisten synchronisieren',
+      'مزامنة قوائم المهام',
+    ),
+    'Finding calendars' => _t(text, 'Kalender suchen', 'البحث عن التقاويم'),
+    'Updating calendars' => _t(
+      text,
+      'Kalender aktualisieren',
+      'تحديث التقاويم',
+    ),
+    'Loading event' => _t(text, 'Termin laden', 'تحميل الموعد'),
+    'Saving calendar changes' => _t(
+      text,
+      'Kalenderänderungen speichern',
+      'حفظ تغييرات التقويم',
+    ),
     'Tasks' => _t(text, 'Aufgaben', 'المهام'),
     'Accounts' => _t(text, 'Konten', 'الحسابات'),
     'Connections' => _t(text, 'Verbindungen', 'الاتصالات'),

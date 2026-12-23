@@ -7,6 +7,7 @@ import 'package:quds_mail_core/quds_mail_core.dart';
 
 import '../configuration.dart';
 import '../cursor.dart';
+import '../ews/configuration.dart';
 import 'copy_uid.dart';
 
 /// Internal test seam. The supported package API never exposes library clients.
@@ -57,7 +58,9 @@ final class NativeMailImapProvider
         MailFlagObserver,
         MailMembershipObserver,
         MailMutationReceiptProvider,
-        MailArchiveDestinationResolver {
+        MailArchiveDestinationResolver,
+        MailFolderPushProvider,
+        MailFolderManagementProvider {
   NativeMailImapProvider({
     required this.configuration,
     required this.credentialStore,
@@ -101,6 +104,7 @@ final class NativeMailImapProvider
     Future<T> Function(imap.ImapClient client, _Operation operation) action, {
     int? literalBytes,
     int? responseBytes,
+    Duration? timeoutOverride,
   }) async {
     if (lease.account != account) return _failure(MailProblemCode.invalidInput);
     if (_busy) return _failure(MailProblemCode.unavailable);
@@ -110,10 +114,27 @@ final class NativeMailImapProvider
     Timer? cancellationPoll;
     try {
       operation.check();
+      final effectiveTimeout = timeoutOverride ?? limits.operationTimeout;
+      final effectiveLimits = timeoutOverride == null
+          ? limits
+          : MailTransportLimits(
+              maxPageSize: limits.maxPageSize,
+              maxMailboxes: limits.maxMailboxes,
+              maxDiscoveredUids: limits.maxDiscoveredUids,
+              boundedSyncDiscovery: limits.boundedSyncDiscovery,
+              maxUidScan: limits.maxUidScan,
+              maxHeaderBytes: limits.maxHeaderBytes,
+              maxProtocolLineBytes: limits.maxProtocolLineBytes,
+              maxResponseBytes: limits.maxResponseBytes,
+              maxCredentialBytes: limits.maxCredentialBytes,
+              operationTimeout: effectiveTimeout,
+              cancellationPollInterval: limits.cancellationPollInterval,
+              retryAfter: limits.retryAfter,
+            );
       client = _clientFactory(
         maxLiteralBytes: literalBytes ?? limits.maxHeaderBytes,
         maxResponseBytes: responseBytes ?? limits.maxResponseBytes,
-        limits: limits,
+        limits: effectiveLimits,
       );
       final current = client;
       final cancellation = Completer<T>();
@@ -148,7 +169,7 @@ final class NativeMailImapProvider
       final result = await Future.any(<Future<T>>[
         work,
         cancellation.future,
-      ]).timeout(limits.operationTimeout);
+      ]).timeout(effectiveTimeout);
       operation.check();
       return MailSuccess(result);
     } on MailCancelled catch (error) {
@@ -968,6 +989,199 @@ final class NativeMailImapProvider
       }
       operation.check();
       return MailMutationReceipt(identityTransition: transition);
+    });
+  }
+
+  static bool _validFolderSegment(String value) =>
+      value.isNotEmpty &&
+      value.length <= 255 &&
+      !value.contains(RegExp(r'[\x00-\x1f\x7f*%]'));
+
+  static bool _isInboxPath(String value) =>
+      value.trim().toUpperCase() == 'INBOX';
+
+  Future<String> _pathSeparator(imap.ImapClient client) async {
+    final existing = client.serverInfo.pathSeparator;
+    if (existing != null && existing.isNotEmpty) return existing;
+    try {
+      final boxes = await client.listMailboxes(path: '');
+      final sep = boxes.firstOrNull?.pathSeparator;
+      if (sep != null && sep.isNotEmpty) return sep;
+    } on Object {
+      // Fall back to default '/' separator when server omits hierarchy delimiter.
+    }
+    return '/';
+  }
+
+  @override
+  Future<MailResult<MailPushNotification>> waitForFolderChanges(
+    MailMailboxId mailbox, {
+    int heartbeatSeconds = 480,
+    required MailOperationLease lease,
+  }) async {
+    if (!_mailboxValid(mailbox)) {
+      return _failure(MailProblemCode.invalidInput);
+    }
+    final clampedSeconds = heartbeatSeconds.clamp(1, 240);
+    final effectiveTimeout = Duration(seconds: clampedSeconds + 20);
+    return _run(lease, (client, operation) async {
+      if (!client.serverInfo.supportsIdle) {
+        throw const _Failure(MailProblemCode.unsupported);
+      }
+      await client.selectMailboxByPath(mailbox.value);
+      operation.check();
+
+      final changed = Completer<bool>();
+      final subscription = client.eventStream.listen((event) {
+        if (changed.isCompleted) return;
+        if (event is imap.ImapMessagesExistEvent ||
+            event is imap.ImapExpungeEvent ||
+            event is imap.ImapVanishedEvent ||
+            event is imap.ImapFetchEvent ||
+            event is imap.ImapMessagesRecentEvent) {
+          changed.complete(true);
+        } else if (event is imap.ImapConnectionLostEvent) {
+          changed.completeError(const _Failure(MailProblemCode.unavailable));
+        }
+      });
+
+      try {
+        await client.idleStart(waitForContinuation: true);
+        operation.check();
+        final hasChanges = await changed.future.timeout(
+          Duration(seconds: clampedSeconds),
+          onTimeout: () => false,
+        );
+        return (
+          hasChanges: hasChanges,
+          changedFolderIds: hasChanges ? [mailbox.value] : const <String>[],
+          recommendedHeartbeatSeconds: clampedSeconds,
+        );
+      } finally {
+        await subscription.cancel();
+        if (client.isConnected && client.isLoggedIn) {
+          try {
+            await client.idleDone().timeout(const Duration(seconds: 3));
+          } on Object {
+            // Best-effort DONE before disconnect.
+          }
+        }
+      }
+    }, timeoutOverride: effectiveTimeout);
+  }
+
+  @override
+  Future<MailResult<MailMailbox>> createMailFolder({
+    required String displayName,
+    String parentId = '0',
+    required MailOperationLease lease,
+  }) async {
+    final trimmed = displayName.trim();
+    if (!_validFolderSegment(trimmed)) {
+      return _failure(MailProblemCode.invalidInput);
+    }
+    final hasParent = parentId.isNotEmpty && parentId != '0';
+    if (hasParent &&
+        (parentId.length > 512 ||
+            parentId.contains(RegExp(r'[\x00-\x1f\x7f*%]')))) {
+      return _failure(MailProblemCode.invalidInput);
+    }
+    return _run(lease, (client, operation) async {
+      final sep = await _pathSeparator(client);
+      operation.check();
+      if (trimmed.contains(sep)) {
+        throw const _Failure(MailProblemCode.invalidInput);
+      }
+      final path = hasParent ? '$parentId$sep$trimmed' : trimmed;
+      operation.mutationStarted = true;
+      final created = await client.createMailbox(path);
+      operation.check();
+      try {
+        await client.subscribeMailbox(created);
+      } on Object {
+        // Subscription is optional; mailbox creation already succeeded.
+      }
+      return MailMailbox(
+        id: MailMailboxId(created.encodedPath, account: account),
+        displayName: created.name.isEmpty ? trimmed : created.name,
+      );
+    });
+  }
+
+  @override
+  Future<MailResult<MailUnit>> renameMailFolder({
+    required MailMailboxId mailbox,
+    required String displayName,
+    String parentId = '0',
+    required MailOperationLease lease,
+  }) async {
+    final trimmed = displayName.trim();
+    if (!_mailboxValid(mailbox) || !_validFolderSegment(trimmed)) {
+      return _failure(MailProblemCode.invalidInput);
+    }
+    if (_isInboxPath(mailbox.value)) {
+      return _failure(MailProblemCode.permissionDenied);
+    }
+    return _run(lease, (client, operation) async {
+      final sep = await _pathSeparator(client);
+      operation.check();
+      if (trimmed.contains(sep)) {
+        throw const _Failure(MailProblemCode.invalidInput);
+      }
+      final matches = await client.listMailboxesByReferenceAndName(
+        '',
+        mailbox.value,
+      );
+      operation.check();
+      final source = matches
+          .where((box) => box.encodedPath == mailbox.value)
+          .firstOrNull;
+      if (source == null) {
+        throw const _Failure(MailProblemCode.conflict);
+      }
+      final String targetPath;
+      if (parentId.isNotEmpty && parentId != '0') {
+        targetPath = '$parentId$sep$trimmed';
+      } else {
+        final idx = mailbox.value.lastIndexOf(sep);
+        targetPath = idx > 0
+            ? '${mailbox.value.substring(0, idx)}$sep$trimmed'
+            : trimmed;
+      }
+      operation.mutationStarted = true;
+      await client.renameMailbox(source, targetPath);
+      operation.check();
+      return MailUnit.value;
+    });
+  }
+
+  @override
+  Future<MailResult<MailUnit>> deleteMailFolder({
+    required MailMailboxId mailbox,
+    required MailOperationLease lease,
+  }) async {
+    if (!_mailboxValid(mailbox)) {
+      return _failure(MailProblemCode.invalidInput);
+    }
+    if (_isInboxPath(mailbox.value)) {
+      return _failure(MailProblemCode.permissionDenied);
+    }
+    return _run(lease, (client, operation) async {
+      final matches = await client.listMailboxesByReferenceAndName(
+        '',
+        mailbox.value,
+      );
+      operation.check();
+      final source = matches
+          .where((box) => box.encodedPath == mailbox.value)
+          .firstOrNull;
+      if (source == null) {
+        throw const _Failure(MailProblemCode.conflict);
+      }
+      operation.mutationStarted = true;
+      await client.deleteMailbox(source);
+      operation.check();
+      return MailUnit.value;
     });
   }
 }

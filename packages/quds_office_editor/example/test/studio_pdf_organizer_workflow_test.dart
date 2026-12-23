@@ -408,14 +408,24 @@ void main() {
     await _withFileShortcut(
       tester,
       LogicalKeyboardKey.keyO,
-      () => !identical(controller.file, passwordProtected),
+      () => !identical(
+        tester
+            .widget<StudioPdfSurface>(find.byType(StudioPdfSurface))
+            .controller,
+        controller,
+      ),
     );
     expect(input, findsNothing);
-    expect(controller.file!.permissions!.canPrint, isTrue);
-    expect(controller.file!.permissions!.canPrintHighQuality, isFalse);
-    expect(controller.canCopyText, isFalse);
-    controller.selectAll();
-    expect(controller.copySelection(), isEmpty);
+    // The second file has its own tab; the unlocked one stays open.
+    expect(controller.file, same(passwordProtected));
+    final second = tester
+        .widget<StudioPdfSurface>(find.byType(StudioPdfSurface))
+        .controller;
+    expect(second.file!.permissions!.canPrint, isTrue);
+    expect(second.file!.permissions!.canPrintHighQuality, isFalse);
+    expect(second.canCopyText, isFalse);
+    second.selectAll();
+    expect(second.copySelection(), isEmpty);
 
     final copy = File('${directory.path}/copy.pdf');
     final original = picker.input!.readAsBytesSync();

@@ -51,6 +51,14 @@ class MailHtmlMessageBody extends StatelessWidget {
     final html = presentation.safeHtml;
     if (html == null) return const SizedBox.shrink();
     final images = _MailHtmlImages(presentation.images);
+    // Mail sets its colors for a light page, so a dark theme keeps one here.
+    final paper = Theme.of(context).brightness == Brightness.dark;
+    final light = ThemeData(brightness: Brightness.light);
+    final textStyle = paper
+        ? (this.textStyle ?? const TextStyle()).copyWith(
+            color: light.colorScheme.onSurface,
+          )
+        : this.textStyle;
     final body = HtmlWidget(
       html,
       // HtmlWidget caches its rendered node tree for the same source string.
@@ -147,7 +155,17 @@ class MailHtmlMessageBody extends StatelessWidget {
         return null;
       },
     );
-    return selectionProvidedByAncestor ? body : SelectionArea(child: body);
+    final selectable = selectionProvidedByAncestor
+        ? body
+        : SelectionArea(child: body);
+    if (!paper) return selectable;
+    return Theme(
+      data: light,
+      child: ColoredBox(
+        color: light.colorScheme.surface,
+        child: Padding(padding: const EdgeInsets.all(8), child: selectable),
+      ),
+    );
   }
 }
 
@@ -258,8 +276,10 @@ class _MailHtmlImage extends StatelessWidget {
           ),
           borderRadius: BorderRadius.circular(4),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+        // Narrow table cells have no room for the icon and text side by side.
+        child: Wrap(
+          spacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Icon(
               isRemote
@@ -268,16 +288,13 @@ class _MailHtmlImage extends StatelessWidget {
               size: 18,
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (reason != null && !loading) Text(reason, style: style),
-                  Text(label, style: style),
-                ],
-              ),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (reason != null && !loading) Text(reason, style: style),
+                Text(label, style: style),
+              ],
             ),
           ],
         ),
@@ -294,47 +311,71 @@ class _MailHtmlImage extends StatelessWidget {
       }
       return placeholder;
     }
-    final content = image.attachment.content;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final naturalWidth = image.width.toDouble();
-        final naturalHeight = image.height.toDouble();
-        final width = _dimension(
-          style['width'] ?? element.attributes['width'],
-          reference: constraints.maxWidth,
-        );
-        final height = _dimension(
-          style['height'] ?? element.attributes['height'],
-        );
-        final maxWidth = _dimension(
-          style['max-width'],
-          reference: constraints.maxWidth,
-        );
-        var scale = width == null && height == null
-            ? 1.0
-            : math.min(
-                width == null ? double.infinity : width / naturalWidth,
-                height == null ? double.infinity : height / naturalHeight,
-              );
-        scale = math.min(
-          scale,
-          math.min(constraints.maxWidth, maxWidth ?? 4096) / naturalWidth,
-        );
-        scale = math.min(scale, 4096 / naturalHeight);
-        return Image.memory(
-          content.bytes,
-          width: naturalWidth * scale,
-          height: naturalHeight * scale,
-          fit: BoxFit.contain,
-          semanticLabel: alt,
-          gaplessPlayback: true,
-          errorBuilder: (_, _, _) => alt == null
-              ? const SizedBox.shrink()
-              : Text(alt, style: textStyle),
-        );
-      },
+    final natural = Size(image.width.toDouble(), image.height.toDouble());
+    // Unlike a LayoutBuilder, this can be measured inside a table cell.
+    return CustomSingleChildLayout(
+      delegate: _MailImageLayout(
+        natural: natural,
+        width: style['width'] ?? element.attributes['width'],
+        height: style['height'] ?? element.attributes['height'],
+        maxWidth: style['max-width'],
+      ),
+      child: Image.memory(
+        image.attachment.content.bytes,
+        fit: BoxFit.contain,
+        semanticLabel: alt,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) =>
+            alt == null ? const SizedBox.shrink() : Text(alt, style: textStyle),
+      ),
     );
   }
+}
+
+/// Scales an image to its authored size and the available width.
+final class _MailImageLayout extends SingleChildLayoutDelegate {
+  const _MailImageLayout({
+    required this.natural,
+    required this.width,
+    required this.height,
+    required this.maxWidth,
+  });
+
+  final Size natural;
+  final String? width;
+  final String? height;
+  final String? maxWidth;
+
+  @override
+  Size getSize(BoxConstraints constraints) {
+    final available = constraints.maxWidth;
+    final width = _dimension(this.width, reference: available);
+    final height = _dimension(this.height);
+    final maxWidth = _dimension(this.maxWidth, reference: available);
+    var scale = width == null && height == null
+        ? 1.0
+        : math.min(
+            width == null ? double.infinity : width / natural.width,
+            height == null ? double.infinity : height / natural.height,
+          );
+    scale = math.min(
+      scale,
+      math.min(available, maxWidth ?? 4096) / natural.width,
+    );
+    scale = math.min(scale, 4096 / natural.height);
+    return natural * scale;
+  }
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      BoxConstraints.tight(constraints.constrain(getSize(constraints)));
+
+  @override
+  bool shouldRelayout(_MailImageLayout old) =>
+      old.natural != natural ||
+      old.width != width ||
+      old.height != height ||
+      old.maxWidth != maxWidth;
 
   double? _dimension(String? value, {double reference = double.infinity}) {
     if (value == null || value == 'auto') return null;

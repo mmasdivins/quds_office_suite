@@ -1,10 +1,17 @@
 import 'package:quds_mail_core/quds_mail_core.dart';
 
 import '../configuration.dart';
+import 'calendar.dart';
 
 /// NTLM means NTLMv2 over verified HTTPS. There is no NTLMv1 fallback.
 /// Bearer tokens are acquired/refreshed by the host, including on-prem AD FS.
-enum MailEwsAuthentication { ntlm, basic, bearer }
+/// Negotiate supplies SPNEGO/Kerberos tokens via a host GSSAPI/SSPI callback
+/// or stored Negotiate token over verified HTTPS.
+enum MailEwsAuthentication { ntlm, basic, bearer, negotiate }
+
+/// Host-provided SPNEGO/Kerberos token generator for HTTP `Negotiate` SSO.
+typedef EwsNegotiateTokenProvider =
+    Future<String?> Function(Uri endpoint, String? serverChallenge);
 
 /// EWS schema versions, not claims about a server's product support lifecycle.
 enum MailEwsServerVersion {
@@ -30,9 +37,18 @@ final class MailEwsConfiguration {
     this.domain = '',
     this.workstation = '',
     this.mailboxAddress,
-    this.authentication = MailEwsAuthentication.ntlm,
+    List<String> sharedMailboxes = const [],
+    this.negotiateTokenProvider,
+    this.verifyActiveSyncInactivityLock,
+    this.activeSyncStateStore,
+    MailEwsAuthentication? authentication,
     this.serverVersion = MailEwsServerVersion.exchange2013Sp1,
-  }) {
+  }) : sharedMailboxes = List.unmodifiable(sharedMailboxes),
+       authentication =
+           authentication ??
+           (isActiveSyncEndpoint(endpoint)
+               ? MailEwsAuthentication.basic
+               : MailEwsAuthentication.ntlm) {
     if (endpoint.scheme != 'https' ||
         !endpoint.hasAuthority ||
         endpoint.userInfo.isNotEmpty ||
@@ -47,7 +63,8 @@ final class MailEwsConfiguration {
         credential.account != account ||
         !_validText(credential.key, 1024) ||
         (mailboxAddress != null && !validEwsAddress(mailboxAddress!)) ||
-        (authentication == MailEwsAuthentication.basic &&
+        sharedMailboxes.any((m) => !validEwsAddress(m)) ||
+        (this.authentication == MailEwsAuthentication.basic &&
             username.contains(':'))) {
       throw ArgumentError('Invalid account-scoped HTTPS EWS configuration.');
     }
@@ -69,8 +86,51 @@ final class MailEwsConfiguration {
   /// Optional mailbox SMTP address for explicitly delegated distinguished
   /// folders. Access still depends on Exchange permissions; no impersonation.
   final String? mailboxAddress;
+
+  /// Additional delegated/shared mailbox SMTP addresses configured on this
+  /// Exchange account for multi-mailbox and shared-calendar mounting.
+  final List<String> sharedMailboxes;
+
+  /// Optional host callback producing base64 SPNEGO/Kerberos tokens when
+  /// [authentication] is [MailEwsAuthentication.negotiate].
+  final EwsNegotiateTokenProvider? negotiateTokenProvider;
   final MailEwsAuthentication authentication;
   final MailEwsServerVersion serverVersion;
+
+  /// Returns a configuration targeting an explicitly delegated [sharedAddress]
+  /// while preserving endpoint, credentials, and authentication settings.
+  MailEwsConfiguration forSharedMailbox(String sharedAddress) =>
+      MailEwsConfiguration(
+        account: account,
+        endpoint: endpoint,
+        username: username,
+        credential: credential,
+        domain: domain,
+        workstation: workstation,
+        mailboxAddress: sharedAddress.trim(),
+        sharedMailboxes: sharedMailboxes,
+        negotiateTokenProvider: negotiateTokenProvider,
+        verifyActiveSyncInactivityLock: verifyActiveSyncInactivityLock,
+        activeSyncStateStore: activeSyncStateStore,
+        authentication: authentication,
+        serverVersion: serverVersion,
+      );
+
+  /// Asks the host to verify the effective operating-system lock policy.
+  final Future<bool> Function(Duration)? verifyActiveSyncInactivityLock;
+
+  /// Optional host-owned persistent cache for non-secret ActiveSync state
+  /// (provisioned PolicyKey and organizer SyncKey/item snapshots).
+  final ActiveSyncStateStore? activeSyncStateStore;
+
+  bool get usesActiveSync => isActiveSyncEndpoint(endpoint);
+
+  static bool isActiveSyncEndpoint(Uri endpoint) =>
+      endpoint.pathSegments
+          .where((part) => part.isNotEmpty)
+          .lastOrNull
+          ?.toLowerCase() ==
+      'microsoft-server-activesync';
 }
 
 bool _validText(String value, int maxLength, {bool empty = false}) =>
@@ -149,3 +209,163 @@ final class MailEwsLimits {
 /// EWS mail and submission share account/vault ownership and lifecycle rules.
 abstract interface class MailEwsProvider
     implements MailProvider, MailSubmissionProvider {}
+
+/// Result of one long-lived push notification wait (e.g. ActiveSync Ping).
+typedef MailPushNotification = ({
+  bool hasChanges,
+  List<String> changedFolderIds,
+  int? recommendedHeartbeatSeconds,
+});
+
+/// Optional push notification port for providers that support instant change
+/// notifications without polling (such as Exchange ActiveSync Ping).
+abstract interface class MailFolderPushProvider {
+  Future<MailResult<MailPushNotification>> waitForFolderChanges(
+    MailMailboxId mailbox, {
+    int heartbeatSeconds = 480,
+    required MailOperationLease lease,
+  });
+}
+
+/// Out-of-Office (Automatic Replies) activation state.
+enum MailOofState { disabled, enabled, scheduled }
+
+/// One Out-of-Office reply template.
+typedef MailOofReply = ({bool enabled, String body, bool html});
+
+/// Mailbox Out-of-Office settings (Web-safe model for Settings / OOF).
+typedef MailOofSettings = ({
+  MailOofState state,
+  DateTime? startTime,
+  DateTime? endTime,
+  MailOofReply? internal,
+  MailOofReply? externalKnown,
+  MailOofReply? externalUnknown,
+});
+
+/// Optional Out-of-Office (Automatic Replies) provider port.
+abstract interface class MailOofProvider {
+  Future<MailResult<MailOofSettings>> getOutOfOffice({
+    bool html = false,
+    required MailOperationLease lease,
+  });
+
+  Future<MailResult<MailUnit>> setOutOfOffice(
+    MailOofSettings settings, {
+    required MailOperationLease lease,
+  });
+}
+
+/// Optional host-owned key/value cache for non-secret ActiveSync sync state
+/// (provisioned PolicyKey + inactivity lock requirement, and incremental
+/// organizer SyncKey/item snapshots). Passwords and secrets never pass through
+/// this interface.
+abstract interface class ActiveSyncStateStore {
+  Future<String?> read(String key);
+  Future<void> write(String key, String value);
+  Future<void> delete(String key);
+}
+
+/// Optional folder hierarchy management port (Create / Rename / Delete).
+abstract interface class MailFolderManagementProvider {
+  Future<MailResult<MailMailbox>> createMailFolder({
+    required String displayName,
+    String parentId = '0',
+    required MailOperationLease lease,
+  });
+
+  Future<MailResult<MailUnit>> renameMailFolder({
+    required MailMailboxId mailbox,
+    required String displayName,
+    String parentId = '0',
+    required MailOperationLease lease,
+  });
+
+  Future<MailResult<MailUnit>> deleteMailFolder({
+    required MailMailboxId mailbox,
+    required MailOperationLease lease,
+  });
+}
+
+/// Optional port for responding directly to meeting invitation emails
+/// (ActiveSync MeetingResponse or EWS AcceptItem/TentativelyAcceptItem/DeclineItem).
+abstract interface class MailMeetingResponder {
+  Future<MailResult<String?>> respondToMeetingMessage(
+    MailRemoteIdentity message,
+    EwsMeetingResponse response, {
+    required MailOperationLease lease,
+  });
+}
+
+/// Optional port for server-assisted SmartReply / SmartForward so Exchange can
+/// reuse original server-side bodies and attachments without re-uploading.
+abstract interface class MailSmartComposeProvider {
+  Future<MailSubmissionResult> sendSmartReplyOrForward({
+    required bool forward,
+    required MailRemoteIdentity source,
+    required MailPreparedMessage message,
+    required String attemptId,
+    required MailOperationLease lease,
+    bool replaceMime = false,
+  });
+}
+
+/// Server-side inbox rule model (Exchange EWS `GetInboxRules` / Microsoft
+/// Graph `messageRules`).
+final class MailServerRule {
+  MailServerRule({
+    this.id,
+    required this.displayName,
+    this.enabled = true,
+    this.sequence = 1,
+    List<String> senderContains = const [],
+    List<String> subjectContains = const [],
+    this.moveToFolderId,
+    this.markAsRead = false,
+    this.stopProcessingRules = false,
+  }) : senderContains = List.unmodifiable(senderContains),
+       subjectContains = List.unmodifiable(subjectContains);
+
+  final String? id;
+  final String displayName;
+  final bool enabled;
+  final int sequence;
+  final List<String> senderContains;
+  final List<String> subjectContains;
+  final String? moveToFolderId;
+  final bool markAsRead;
+  final bool stopProcessingRules;
+}
+
+/// Optional server-side Inbox Rules management port (Exchange EWS & Graph).
+abstract interface class MailServerRulesProvider {
+  Future<MailResult<List<MailServerRule>>> listInboxRules({
+    required MailOperationLease lease,
+  });
+
+  Future<MailResult<MailServerRule>> createInboxRule(
+    MailServerRule rule, {
+    required MailOperationLease lease,
+  });
+
+  Future<MailResult<MailUnit>> deleteInboxRule(
+    String ruleId, {
+    required MailOperationLease lease,
+  });
+}
+
+/// Optional Exchange Public Folders browsing port (`FindFolder` over
+/// `publicfoldersroot` and `FindItem` header listing).
+abstract interface class EwsPublicFolderProvider {
+  Future<MailResult<List<MailMailbox>>> listPublicFolders({
+    String? parentFolderId,
+    required MailOperationLease lease,
+  });
+
+  Future<MailResult<MailHeaderPage>> fetchPublicFolderHeaders(
+    MailMailboxId folder, {
+    MailCursor? cursor,
+    required int limit,
+    required MailOperationLease lease,
+  });
+}

@@ -284,7 +284,6 @@ final class StudioMailOfflineHistory extends ChangeNotifier {
           session: session,
           budget: studioMailBackgroundBodyBudget,
           maxMessages: 1,
-          maxRetainedBytes: 1024 * 1024,
         );
         var examined = 0;
         var requests = 0;

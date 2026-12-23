@@ -245,14 +245,19 @@ final class _RtfBodyWriter {
     ];
     final span = style.isEmpty ? '' : '<span style="${style.join(';')}">';
     _addPlain(run.text);
-    final text = _escape.convert(run.text);
+    // RTF writes an in-paragraph line break as a newline in the run text. A
+    // browser collapses that whitespace, so the formatted projection uses an
+    // explicit break, and each break is charged to the node budget.
+    final segments = run.text.split('\n');
+    final text = segments.map(_escape.convert).join('<br>');
+    final breaks = segments.length - 1;
     _addHtml(
       '$span'
       '${tags.map((tag) => '<$tag>').join()}'
       '$text'
       '${tags.reversed.map((tag) => '</$tag>').join()}'
       '${span.isEmpty ? '' : '</span>'}',
-      nodes: 1 + tags.length + (span.isEmpty ? 0 : 1),
+      nodes: 1 + tags.length + (span.isEmpty ? 0 : 1) + breaks,
     );
   }
 

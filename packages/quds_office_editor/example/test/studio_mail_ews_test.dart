@@ -4,7 +4,8 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show LogicalKeyboardKey, MethodCall, MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_mime/quds_mail_mime.dart';
@@ -12,7 +13,9 @@ import 'package:quds_mail_transport/quds_mail_transport.dart';
 import 'package:quds_mail_ui/quds_mail_ui.dart';
 import 'package:quds_mail_store/quds_mail_store.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
+import 'package:quds_office_studio/studio_contact_suggestions.dart';
 import 'package:quds_office_studio/studio_mail_compose.dart';
+import 'package:quds_office_studio/studio_mail_compose_request.dart';
 import 'package:quds_office_studio/studio_mail_bulk_status.dart';
 import 'package:quds_office_studio/studio_mail_draft_store.dart';
 import 'package:quds_office_studio/studio_mail_ews.dart';
@@ -36,6 +39,28 @@ import 'support/mail_draft_store.dart';
 import 'support/mail_local_accounts.dart';
 
 const _strings = StudioStrings(StudioLanguage.en);
+
+final class _Contacts extends Fake implements EwsContactProvider {
+  _Contacts(this.account);
+
+  @override
+  final MailAccountId account;
+
+  static EwsContact _person(String name, String email) => EwsContact(
+    fields: {EwsContactField.displayName: name, EwsContactField.email1: email},
+  );
+
+  @override
+  Future<MailResult<List<EwsContact>>> contacts(
+    MailOperationLease lease,
+  ) async => MailSuccess([_person('Bea Sample', 'bea@example.test')]);
+
+  @override
+  Future<MailResult<List<EwsContact>>> searchDirectory(
+    String query,
+    MailOperationLease lease,
+  ) async => MailSuccess([_person('Beatrice', 'beatrice@example.test')]);
+}
 
 final class _RefreshCache extends Fake
     implements StudioMailDraftStore, StudioMailMailboxStoreOwner {
@@ -142,8 +167,7 @@ final class _GatedDraftCleanup implements StudioMailDraftStore {
   }
 }
 
-final class _Provider extends Fake
-    implements MailEwsProvider, MailProviderSearch {
+class _Provider extends Fake implements MailEwsProvider, MailProviderSearch {
   _Provider(this.configuration, this.credentials);
   final MailEwsConfiguration configuration;
   final MailCredentialStore credentials;
@@ -164,6 +188,7 @@ final class _Provider extends Fake
   Future<MailResult<MailUnit>> Function(MailOperation, MailOperationLease)?
   mutationHandler;
   bool failConnection = false;
+  MailProblem? mailboxProblem;
   int connects = 0;
   int lists = 0;
   int reads = 0;
@@ -264,11 +289,17 @@ final class _Provider extends Fake
   ) async {
     lists++;
     lastLease = lease;
-    return MailSuccess([
-      MailMailbox(id: box('inbox'), displayName: 'Inbox'),
-      MailMailbox(id: box('archive'), displayName: 'Archive'),
-    ]);
+    if (mailboxProblem case final problem?) return MailFailure(problem);
+    return MailSuccess(
+      customMailboxes ??
+          [
+            MailMailbox(id: box('inbox'), displayName: 'Inbox'),
+            MailMailbox(id: box('archive'), displayName: 'Archive'),
+          ],
+    );
   }
+
+  List<MailMailbox>? customMailboxes;
 
   @override
   Future<MailResult<MailHeaderPage>> fetchHeaders(
@@ -393,6 +424,8 @@ Future<void> _show(
   StudioCredentialStorage? credentialStorage,
   StudioMailLocalAccountStore? directory,
   StudioMailAccountNavigationTarget? initialAccount,
+  StudioContactProviderFactory? contacts,
+  ValueChanged<VoidCallback?>? registerNewItem,
 }) async {
   final draftStorage = drafts ?? MemoryStudioMailDrafts();
   tester.view
@@ -411,6 +444,8 @@ Future<void> _show(
                 draftStoreFactory: draftStoreFactory ?? draftStorage.open,
                 strings: _strings,
                 providerFactory: factory,
+                contactProviderFactory: contacts,
+                registerNewItem: registerNewItem,
                 sharedCredentialStorage: credentialStorage,
                 localAccountStore: directory,
                 initialAccount: initialAccount,
@@ -577,7 +612,377 @@ void _expectCounts(WidgetTester tester, int shown, int loaded) {
   );
 }
 
+/// Opening an unread message marks it read and changes nothing else.
+final _openedRead = [
+  isA<MailSetRead>().having((command) => command.read, 'read', true),
+];
+
+final class _ActiveSyncRichProvider extends _Provider
+    implements
+        MailFolderPushProvider,
+        MailOofProvider,
+        MailFolderManagementProvider,
+        MailMeetingResponder,
+        MailSmartComposeProvider {
+  _ActiveSyncRichProvider(super.configuration, super.credentials) {
+    customMailboxes = [
+      MailMailbox(id: box('inbox'), displayName: 'Inbox', isInbox: true),
+      MailMailbox(id: box('archive'), displayName: 'Archive'),
+    ];
+  }
+
+  Completer<MailResult<MailPushNotification>>? pushGate;
+  int pushWaits = 0;
+  MailOofSettings oof = (
+    state: MailOofState.disabled,
+    startTime: null,
+    endTime: null,
+    internal: (enabled: false, body: '', html: false),
+    externalKnown: (enabled: false, body: '', html: false),
+    externalUnknown: (enabled: false, body: '', html: false),
+  );
+  MailOofSettings? savedOof;
+  final folderActions = <String>[];
+  final meetingResponses = <(String, EwsMeetingResponse)>[];
+  final smartCalls = <({bool forward, String source, bool replaceMime})>[];
+  bool inviteAttachment = false;
+
+  @override
+  MailMessage message() {
+    final base = super.message();
+    if (!inviteAttachment) return base;
+    return MailMessage(
+      raw: base.raw,
+      envelope: base.envelope,
+      body: base.body,
+      attachments: [
+        ...base.attachments,
+        MailAttachment(
+          partPath: '2',
+          mediaType: 'text/calendar; method=REQUEST',
+          displayName: 'invite.ics',
+          content: MailBytes(
+            utf8.encode(
+              'BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n'
+              'SUMMARY:Budget Review\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n',
+            ),
+          ),
+        ),
+      ],
+      remoteIdentity: base.remoteIdentity,
+      localId: base.localId,
+    );
+  }
+
+  @override
+  Future<MailResult<String?>> respondToMeetingMessage(
+    MailRemoteIdentity message,
+    EwsMeetingResponse response, {
+    required MailOperationLease lease,
+  }) async {
+    meetingResponses.add(((message as MailOpaqueIdentity).value, response));
+    return const MailSuccess('cal-99');
+  }
+
+  @override
+  Future<MailSubmissionResult> sendSmartReplyOrForward({
+    required bool forward,
+    required MailRemoteIdentity source,
+    required MailPreparedMessage message,
+    required String attemptId,
+    required MailOperationLease lease,
+    bool replaceMime = false,
+  }) async {
+    smartCalls.add((
+      forward: forward,
+      source: (source as MailOpaqueIdentity).value,
+      replaceMime: replaceMime,
+    ));
+    submissions.add(message);
+    attempts.add(attemptId);
+    return MailSubmissionResult(
+      attemptId: attemptId,
+      outcome: MailSubmissionOutcome.accepted,
+      sentCopySaved: true,
+    );
+  }
+
+  @override
+  Future<MailResult<MailPushNotification>> waitForFolderChanges(
+    MailMailboxId mailbox, {
+    int heartbeatSeconds = 480,
+    required MailOperationLease lease,
+  }) async {
+    pushWaits++;
+    final gate = pushGate;
+    if (gate != null && !gate.isCompleted) {
+      return gate.future;
+    }
+    return const MailFailure(MailProblem(MailProblemCode.cancelled));
+  }
+
+  @override
+  Future<MailResult<MailOofSettings>> getOutOfOffice({
+    bool html = false,
+    required MailOperationLease lease,
+  }) async => MailSuccess(oof);
+
+  @override
+  Future<MailResult<MailUnit>> setOutOfOffice(
+    MailOofSettings settings, {
+    required MailOperationLease lease,
+  }) async {
+    oof = settings;
+    savedOof = settings;
+    return const MailSuccess(MailUnit.value);
+  }
+
+  @override
+  Future<MailResult<MailMailbox>> createMailFolder({
+    required String displayName,
+    String parentId = '0',
+    required MailOperationLease lease,
+  }) async {
+    folderActions.add('create:$displayName');
+    final created = MailMailbox(id: box('projects'), displayName: displayName);
+    customMailboxes = [...customMailboxes!, created];
+    return MailSuccess(created);
+  }
+
+  @override
+  Future<MailResult<MailUnit>> renameMailFolder({
+    required MailMailboxId mailbox,
+    required String displayName,
+    String parentId = '0',
+    required MailOperationLease lease,
+  }) async {
+    folderActions.add('rename:${mailbox.value}:$displayName');
+    customMailboxes = [
+      for (final item in customMailboxes!)
+        item.id == mailbox
+            ? MailMailbox(
+                id: item.id,
+                displayName: displayName,
+                isInbox: item.isInbox,
+              )
+            : item,
+    ];
+    return const MailSuccess(MailUnit.value);
+  }
+
+  @override
+  Future<MailResult<MailUnit>> deleteMailFolder({
+    required MailMailboxId mailbox,
+    required MailOperationLease lease,
+  }) async {
+    folderActions.add('delete:${mailbox.value}');
+    customMailboxes = [
+      for (final item in customMailboxes!)
+        if (item.id != mailbox) item,
+    ];
+    return const MailSuccess(MailUnit.value);
+  }
+}
+
 void main() {
+  testWidgets(
+    'ActiveSync push notifications, Out-of-Office dialog, and folder management work in Studio Mail',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      SharedPreferences.setMockInitialValues({});
+      late _ActiveSyncRichProvider provider;
+      final pushGate = Completer<MailResult<MailPushNotification>>();
+      await _show(
+        tester,
+        (configuration, credentials) =>
+            provider = _ActiveSyncRichProvider(configuration, credentials)
+              ..pushGate = pushGate,
+      );
+      await _connect(tester);
+      final initialFetches = provider.cursors.length;
+      expect(provider.pushWaits, 1);
+
+      // Push notification triggers an immediate inbox check without waiting.
+      pushGate.complete(
+        const MailSuccess((
+          hasChanges: true,
+          changedFolderIds: ['inbox'],
+          recommendedHeartbeatSeconds: 480,
+        )),
+      );
+      await _pump(tester);
+      expect(provider.cursors.length, greaterThan(initialFetches));
+
+      // Out-of-Office dialog loads and saves settings.
+      final oofBtn = _field('studio-mail-out-of-office');
+      expect(oofBtn, findsOneWidget);
+      await tester.tap(oofBtn);
+      await _pump(tester);
+      await tester.tap(find.text(_strings.mailOofOn));
+      await _pump(tester);
+      await tester.enterText(_field('mail-oof-internal'), 'Away until Monday');
+      await tester.tap(_field('mail-oof-save'));
+      await _pump(tester);
+      expect(provider.savedOof?.state, MailOofState.enabled);
+      expect(provider.savedOof?.internal?.body, 'Away until Monday');
+
+      // Folder management: create -> rename -> delete.
+      await tester.tap(_field('studio-mail-create-folder'));
+      await _pump(tester);
+      await tester.enterText(_field('mail-folder-name-input'), 'Projects');
+      await tester.tap(_field('mail-folder-confirm'));
+      await _pump(tester);
+      expect(provider.folderActions, contains('create:Projects'));
+      expect(find.text('Projects'), findsOneWidget);
+
+      await tester.tap(_field('studio-mail-folder-menu-projects'));
+      await _pump(tester);
+      await tester.tap(find.text(_strings.mailRenameFolder));
+      await _pump(tester);
+      await tester.enterText(_field('mail-folder-name-input'), 'Projects 2026');
+      await tester.tap(_field('mail-folder-confirm'));
+      await _pump(tester);
+      expect(provider.folderActions, contains('rename:projects:Projects 2026'));
+      expect(find.text('Projects 2026'), findsOneWidget);
+
+      await tester.tap(_field('studio-mail-folder-menu-projects'));
+      await _pump(tester);
+      await tester.tap(find.text(_strings.mailDeleteFolder));
+      await _pump(tester);
+      await tester.tap(_field('mail-folder-confirm'));
+      await _pump(tester);
+      expect(provider.folderActions, contains('delete:projects'));
+      expect(find.text('Projects 2026'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'inline Inbox meeting invite responses and SmartReply work in Studio Mail',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      SharedPreferences.setMockInitialValues({});
+      late _ActiveSyncRichProvider provider;
+      await _show(
+        tester,
+        (configuration, credentials) =>
+            provider = _ActiveSyncRichProvider(configuration, credentials)
+              ..inviteAttachment = true,
+      );
+      await _connect(tester);
+      await tester.tap(find.text('First Exchange message'));
+      await _pump(tester);
+
+      // Inline meeting invite banner renders Accept / Tentative / Decline.
+      expect(_field('studio-mail-meeting-banner'), findsOneWidget);
+      await tester.tap(_field('mail-meeting-accept'));
+      await _pump(tester);
+      expect(provider.meetingResponses, [('one', EwsMeetingResponse.accept)]);
+      expect(find.text(_strings.mailMeetingResponded), findsOneWidget);
+
+      // Replying uses SmartReply on MailSmartComposeProvider.
+      await tester.tap(_iconButton(_strings.reply));
+      await _pump(tester);
+      await tester.ensureVisible(
+        find.widgetWithText(FilledButton, _strings.send),
+      );
+      await tester.tap(find.widgetWithText(FilledButton, _strings.send));
+      await _pump(tester);
+      expect(provider.smartCalls, [
+        (forward: false, source: 'one', replaceMime: true),
+      ]);
+    },
+  );
+  testWidgets('a refused EWS connection can switch to ActiveSync explicitly', (
+    tester,
+  ) async {
+    final requests = <MailEwsConfiguration>[];
+    await _show(tester, (configuration, credentials) {
+      requests.add(configuration);
+      return _Provider(configuration, credentials)
+        ..mailboxProblem = configuration.usesActiveSync
+            ? null
+            : const MailProblem(MailProblemCode.permissionDenied);
+    });
+    await _connect(tester);
+    expect(find.text(_strings.ewsAccessFailed), findsOneWidget);
+    expect(requests, hasLength(1));
+
+    final useActiveSync = _field('ews-use-activesync');
+    await tester.ensureVisible(useActiveSync);
+    await tester.tap(useActiveSync);
+    await _pump(tester);
+    expect(requests, hasLength(1));
+    expect(
+      tester.widget<TextField>(_field('ews-endpoint')).controller!.text,
+      'https://mail.example.test/Microsoft-Server-ActiveSync',
+    );
+    expect(
+      tester.widget<TextField>(_field('ews-login')).controller!.text,
+      r'EXAMPLE\reader',
+    );
+    await tester.enterText(_field('ews-password'), 'test-password');
+    await tester.ensureVisible(_field('ews-connect'));
+    await tester.tap(_field('ews-connect'));
+    await _pump(tester);
+    expect(requests, hasLength(2));
+    expect(requests.last.usesActiveSync, isTrue);
+    expect(requests.last.authentication, MailEwsAuthentication.basic);
+    expect(requests.last.account, isNot(requests.first.account));
+    expect(find.text('First Exchange message'), findsOneWidget);
+  });
+
+  testWidgets(
+    'ActiveSync offers the device lock only after a policy requirement',
+    (tester) async {
+      const channel = MethodChannel('crispoffice/exchange-policy');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await _show(
+        tester,
+        (configuration, credentials) =>
+            _Provider(configuration, credentials)
+              ..mailboxProblem = const MailProblem(
+                MailProblemCode.permissionDenied,
+                requiredDeviceInactivityLock: Duration(seconds: 900),
+              ),
+      );
+      final enable = _field('ews-enable-device-lock');
+      expect(enable, findsNothing);
+      await _settings(
+        tester,
+        endpoint: 'https://mail.example.test/Microsoft-Server-ActiveSync',
+      );
+      await tester.tap(_field('ews-connect'));
+      await _pump(tester);
+      expect(
+        find.text(_strings.ewsActiveSyncLockRequired(900)),
+        findsOneWidget,
+      );
+      expect(calls, isEmpty);
+      await tester.ensureVisible(enable);
+      await tester.tap(enable);
+      await _pump(tester);
+      expect(calls.single.method, 'applyInactivityLock');
+      expect(calls.single.arguments, 900);
+      expect(find.text(_strings.ewsActiveSyncLockReady), findsOneWidget);
+      expect(enable, findsNothing);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
   testWidgets(
     'Exchange checks at the configured interval and preserves the reader',
     (tester) async {
@@ -631,6 +1036,36 @@ void main() {
       );
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Exchange shows a background authentication failure until a poll succeeds',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      late _Provider provider;
+      await _show(
+        tester,
+        (configuration, credentials) =>
+            provider = _Provider(configuration, credentials),
+      );
+      await _connect(tester);
+      final firstPoll = provider.headerGate =
+          Completer<MailResult<MailHeaderPage>>();
+      await tester.pump(const Duration(minutes: 5));
+      firstPoll.complete(
+        const MailFailure(MailProblem(MailProblemCode.authenticationRequired)),
+      );
+      await _pump(tester);
+      expect(find.text(_strings.ewsAuthenticationFailed), findsOneWidget);
+      expect(find.text('First Exchange message'), findsOneWidget);
+
+      provider.headerGate = null;
+      await tester.pump(const Duration(minutes: 5));
+      await _pump(tester);
+      expect(find.text(_strings.ewsAuthenticationFailed), findsNothing);
+      expect(find.text('First Exchange message'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
@@ -813,6 +1248,46 @@ void main() {
     expect(find.text(_strings.mailConnectionFailed), findsOneWidget);
   });
 
+  testWidgets('a changed password replaces the existing saved credential', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final backend = InMemorySecureStorage();
+    final storage = StudioCredentialStorage(
+      systemStorageFactory: () async => backend,
+    );
+    addTearDown(storage.dispose);
+    final identity = StudioMailDraftAccount(
+      provider: 'ews',
+      endpoint: 'https://mail.example.test/EWS/Exchange.asmx',
+      login: jsonEncode(['', r'EXAMPLE\reader']),
+      sender: 'reader@example.test',
+    );
+    final repository = StudioMailEwsCredentials(storage);
+    await (await repository.open(
+      identity,
+      MailEwsAuthentication.ntlm,
+    )).save('stale-secret', isCurrent: () => true);
+
+    await _show(
+      tester,
+      (configuration, credentials) => _Provider(configuration, credentials),
+      credentialStorage: storage,
+    );
+    await _settings(tester);
+    expect(
+      tester.widget<CheckboxListTile>(_field('ews-remember-password')).value,
+      isFalse,
+    );
+    await tester.tap(_field('ews-connect'));
+    await _pump(tester);
+    expect(find.byType(MailMessageList), findsOneWidget);
+    expect(
+      (await repository.open(identity, MailEwsAuthentication.ntlm)).password,
+      'ephemeral-test-password',
+    );
+  });
+
   testWidgets('submitting loaded mail search searches the selected folder', (
     tester,
   ) async {
@@ -905,7 +1380,7 @@ void main() {
       await tester.tap(_field('studio-mail-server-result-search-only'));
       await _pump(tester);
       expect(provider.reads, 1);
-      expect(provider.commands, isEmpty);
+      expect(provider.commands, _openedRead);
       expect(find.byType(MailMessageView), findsOneWidget);
       await tester.tap(find.byTooltip('Live MCP access'));
       await _pump(tester);
@@ -1336,7 +1811,7 @@ void main() {
       expect(_field('mail-list-fetch-status'), findsNothing);
       expect(cache.mailboxStore.view?.headers, hasLength(3));
       expect(provider.reads, 1);
-      expect(provider.commands, isEmpty);
+      expect(provider.commands, _openedRead);
       expect(tester.takeException(), isNull);
     },
   );
@@ -1345,17 +1820,21 @@ void main() {
     testWidgets('opening during refresh uses a cached body first ($cacheHit)', (
       tester,
     ) async {
-      late _Provider provider;
+      final providers = <_Provider>[];
       late _RefreshCache cache;
       await _show(
         tester,
-        (configuration, credentials) =>
-            provider = _Provider(configuration, credentials),
+        (configuration, credentials) {
+          final provider = _Provider(configuration, credentials);
+          providers.add(provider);
+          return provider;
+        },
         draftStoreFactory: (account) async =>
             cache = _RefreshCache(account.account),
       );
       await _connect(tester);
       await _waitForMailIdle(tester);
+      final provider = providers.single;
       final message = provider.message();
       cache.mailboxStore.loadOverride = () async => cacheHit ? message : null;
 
@@ -1370,10 +1849,11 @@ void main() {
       expect(provider.commands, isEmpty);
       expect(refresh.isCompleted, isFalse);
       expect(_field('mail-list-fetch-status'), findsOneWidget);
-      expect(
-        find.byType(MailMessageView),
-        cacheHit ? findsOneWidget : findsNothing,
-      );
+      // Without a saved copy, a second connection reads it at once.
+      expect(find.byType(MailMessageView), findsOneWidget);
+      expect(providers.skip(1).map((reader) => reader.reads), [
+        if (!cacheHit) 1,
+      ]);
 
       refresh.complete(
         MailSuccess(
@@ -1391,8 +1871,8 @@ void main() {
         reader.controller.presentation.bodyText,
         contains('A message from Exchange.'),
       );
-      expect(provider.reads, cacheHit ? 0 : 1);
-      expect(provider.commands, isEmpty);
+      expect(provider.reads, 0);
+      expect(provider.commands, _openedRead);
     });
   }
 
@@ -1583,7 +2063,7 @@ void main() {
     await tester.tap(find.text('Archive'));
     await _pump(tester);
     expect(reader, findsNothing);
-    expect(provider.commands, isEmpty);
+    expect(provider.commands, _openedRead);
     expect(tester.takeException(), isNull);
   });
 
@@ -2161,7 +2641,7 @@ void main() {
         'first',
       );
       expect(provider.reads, 1);
-      expect(provider.commands, isEmpty);
+      expect(provider.commands, _openedRead);
       expect(tester.takeException(), isNull);
     },
   );
@@ -2180,9 +2660,9 @@ void main() {
     await _pump(tester);
     await tester.tap(_field('ews-message-one'));
     await _pump(tester);
-    await tester.tap(find.byTooltip(_strings.markRead));
-    await _pump(tester);
-    expect(_field('ews-message-one'), findsNothing);
+    expect(provider.commands, _openedRead);
+    // The open message keeps its row until another one is opened.
+    expect(_field('ews-message-one'), findsOneWidget);
     expect(find.byType(MailMessageView), findsOneWidget);
     await tester.tap(find.byTooltip(_strings.ewsMarkUnread));
     await _pump(tester);
@@ -2247,7 +2727,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await _pump(tester);
     expect(provider.reads, 1);
-    expect(provider.commands, isEmpty);
+    expect(provider.commands, _openedRead);
     expect(find.byType(MailMessageView), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -2892,11 +3372,11 @@ void main() {
         'example.txt',
       );
       expect(find.textContaining('example.txt'), findsOneWidget);
-      expect(
-        provider.commands,
-        isEmpty,
-        reason: 'Opening a message must not mark it read implicitly.',
-      );
+      expect(provider.commands, _openedRead);
+      final rows = tester
+          .widget<MailMessageList>(find.byType(MailMessageList))
+          .items;
+      expect(rows.map((row) => row.isRead), [true, false]);
       expect(tester.takeException(), isNull);
     },
   );
@@ -2913,6 +3393,13 @@ void main() {
     await _connect(tester);
     await tester.tap(find.text('First Exchange message'));
     await _pump(tester);
+    await tester.tap(find.byTooltip(_strings.ewsMarkUnread));
+    await _pump(tester);
+    expect(
+      provider.commands.last,
+      isA<MailSetRead>().having((c) => c.read, 'read', false),
+    );
+    provider.commands.clear();
     await tester.tap(find.byTooltip(_strings.markRead));
     await _pump(tester);
     expect(
@@ -3029,7 +3516,7 @@ void main() {
         isNull,
       );
       expect(provider.submissions, isEmpty);
-      expect(provider.commands, isEmpty);
+      expect(provider.commands, _openedRead);
     },
   );
 
@@ -3047,19 +3534,43 @@ void main() {
       await _pump(tester);
       await tester.tap(find.byTooltip(_strings.ewsDelete));
       await _pump(tester);
-      expect(provider.commands, isEmpty);
+      expect(provider.commands, _openedRead);
       await tester.tap(find.widgetWithText(TextButton, _strings.cancel));
       await _pump(tester);
-      expect(provider.commands, isEmpty);
+      expect(provider.commands, _openedRead);
       await tester.tap(find.byTooltip(_strings.ewsDelete));
       await _pump(tester);
       await tester.tap(find.widgetWithText(FilledButton, _strings.ewsDelete));
       await _pump(tester);
-      expect(provider.commands.single, isA<MailDelete>());
+      expect(provider.commands.last, isA<MailDelete>());
+      expect(provider.commands, hasLength(2));
       expect(find.byType(MailMessageView), findsNothing);
       expect(find.text('First Exchange message'), findsNothing);
     },
   );
+
+  testWidgets('a message that cannot be marked read still opens quietly', (
+    tester,
+  ) async {
+    late _Provider provider;
+    await _show(
+      tester,
+      (configuration, credentials) =>
+          provider = _Provider(configuration, credentials),
+    );
+    await _connect(tester);
+    provider.mutationProblem = const MailProblem(MailProblemCode.conflict);
+    await tester.tap(find.text('First Exchange message'));
+    await _pump(tester);
+    expect(provider.commands, _openedRead);
+    expect(find.byType(MailMessageView), findsOneWidget);
+    expect(find.text(_strings.ewsMutationFailed), findsNothing);
+    expect(find.byTooltip(_strings.markRead), findsOneWidget);
+    expect(
+      tester.widget<IconButton>(_iconButton(_strings.ewsFlag)).onPressed,
+      isNotNull,
+    );
+  });
 
   testWidgets(
     'failed write confirmation requires refresh before another change',
@@ -3074,7 +3585,7 @@ void main() {
       await tester.tap(find.text('First Exchange message'));
       await _pump(tester);
       provider.mutationProblem = const MailProblem(MailProblemCode.conflict);
-      await tester.tap(find.byTooltip(_strings.markRead));
+      await tester.tap(find.byTooltip(_strings.ewsMarkUnread));
       await _pump(tester);
       expect(find.text(_strings.ewsMutationFailed), findsOneWidget);
       final flag = tester.widget<IconButton>(_iconButton(_strings.ewsFlag));
@@ -3175,6 +3686,35 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Contacts address a message and complete recipients', (
+    tester,
+  ) async {
+    VoidCallback? compose;
+    await _show(
+      tester,
+      _Provider.new,
+      contacts: (configuration, _) => _Contacts(configuration.account),
+      registerNewItem: (action) => compose = action,
+    );
+    expect(compose, isNull);
+    await _connect(tester);
+    requestStudioMailTo('alex@example.test');
+    compose!();
+    await _pump(tester);
+    final to = _composerField(_strings.to);
+    expect(
+      tester.widget<TextField>(to).controller!.text,
+      'alex@example.test; ',
+    );
+    await tester.enterText(to, 'alex@example.test; bea');
+    await _pump(tester);
+    expect(find.text('Bea Sample · bea@example.test'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 500));
+    await _pump(tester);
+    expect(find.text('Beatrice · beatrice@example.test'), findsOneWidget);
+    expect(takeStudioMailRequest(), isNull);
+  });
 
   testWidgets(
     'composer supplies every To Cc and Bcc recipient to EWS without leaking Bcc',
@@ -3992,7 +4532,7 @@ void main() {
       expect(provenance!.folder, 'Inbox');
       expect(provenance!.sourceMessageId, 'one');
       expect(provider.reads, 1);
-      expect(provider.commands, isEmpty);
+      expect(provider.commands, _openedRead);
       expect(provider.submissions, isEmpty);
       expect(archiveCalls, 1);
       expect(find.text(_strings.archiveMessageStored), findsWidgets);
@@ -4034,7 +4574,7 @@ void main() {
       expect(profile!.includeSubfolders, isFalse);
       expect(profile!.id, startsWith('studio-mailbox:'));
       expect(provider.reads, 1);
-      expect(provider.commands, isEmpty);
+      expect(provider.commands, _openedRead);
       expect(provider.submissions, isEmpty);
       expect(
         find.text(_strings.archiveFolderCounts(3, 1, 0, 2, 300)),

@@ -19,7 +19,7 @@ clients are references, not compatibility claims.
 | Send | Durable Outbox, scheduling, Undo, retry/uncertain outcomes; inherited native Sent-copy filing/reporting | Background execution, exact-message provider Sent reconciliation, live SMTP transcripts |
 | Search | Headers, Boolean/people fields, saved queries, cached body, archive FTS, bounded one-folder IMAP/EWS/Gmail/Graph provider search with supported fields and explicit count precision | Richer provider grammar, missing participant/body fields, multi-folder scope, indexed discovery, live adapter qualification |
 | Attachments | Bounded read-only open; attach files | Attach current document/PDF, edit received attachment copy, Office workflow |
-| Calendar/People | CalDAV day, week and month views across accounts, visible-range search, conditional single-appointment editing, local follow-up tasks from Mail and Calendar | Offline calendar sync, recurring-event editing, invitations, contacts, address completion, persistent links back to the source message or event |
+| Calendar/People | CalDAV day, week and month views across accounts, visible-range search, conditional single-appointment editing, local follow-up tasks from Mail and Calendar, [Exchange contacts](contacts.md) with directory search and address completion | Offline calendar sync, recurring-event editing, invitations, contacts from other providers, persistent links back to the source message or event |
 | Offline | Cached headers/bodies, durable drafts/Outbox | Complete account/folder offline sessions and bounded background refresh |
 | Security | TLS, host-key verification, explicit remote images, safe HTML sanitizer | S/MIME/PGP, OAuth token vaults, shared-mailbox policies |
 | Platforms | macOS/iOS tested in Studio; browser store path unqualified | Windows/Linux installed acceptance, browser quota/Web Locks |
@@ -62,7 +62,8 @@ clients are references, not compatibility claims.
 
 ### P5 — Calendar and People
 - Day/week/month views, invitations, RSVP and mail-to-task links.
-- Contacts, address completion and account-scoped search.
+- [Contacts](contacts.md), address completion and account-scoped search:
+  available for Exchange; CardDAV, Google and Microsoft 365 are next.
 - Do not send a meeting response just because an invitation was opened.
 
 ### P6 — Enterprise and trust

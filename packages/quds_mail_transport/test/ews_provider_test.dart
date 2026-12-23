@@ -3008,6 +3008,122 @@ void main() {
     },
   );
 
+  group('server drafts', () {
+    String draftItem(String key, {bool draft = true}) => _response(
+      'GetItem',
+      _item('draft-id', key: key).replaceFirst(
+        '<t:IsDraft>false</t:IsDraft>',
+        '<t:IsDraft>$draft</t:IsDraft>',
+      ),
+    );
+    final copy = MailDraftServerCopy(itemId: 'draft-id', changeKey: 'key-one');
+
+    test('saves to Drafts without sending', () async {
+      final fixture = _Fixture();
+      fixture.scripts.add([
+        (
+          'CreateItem',
+          (body) {
+            expect(body, contains('MessageDisposition="SaveOnly"'));
+            expect(body, contains('DistinguishedFolderId Id="drafts"'));
+            expect(body, isNot(contains('sentitems')));
+            expect(body, contains('hidden@example.test'));
+            expect(body, isNot(contains('ToRecipients')));
+            return _response(
+              'CreateItem',
+              _success(
+                'CreateItem',
+                '<m:Items><t:Message><t:ItemId Id="draft-id" '
+                    'ChangeKey="key-one"/></t:Message></m:Items>',
+              ),
+            );
+          },
+        ),
+      ]);
+      final saved = _value(
+        await fixture.provider().createServerDraft(
+          MailServerDraftContent(
+            wire: _prepared().wire,
+            sender: 'sender@example.test',
+            bcc: const ['hidden@example.test'],
+            fingerprint: 'digest',
+          ),
+          fixture.session.begin(),
+        ),
+      );
+      expect(saved.sameVersion(copy), isTrue);
+      expect(saved.fingerprint, 'digest');
+    });
+
+    test('removes only the exact version it saved', () async {
+      for (final (response, removes) in [
+        (draftItem('key-one'), true),
+        (draftItem('key-two'), false),
+        (draftItem('key-one', draft: false), false),
+        (_response('GetItem', _error('GetItem', 'ErrorItemNotFound')), false),
+      ]) {
+        final fixture = _Fixture();
+        fixture.scripts.add([
+          ('GetItem', (_) => response),
+          if (removes)
+            (
+              'DeleteItem',
+              (body) {
+                expect(body, contains('DeleteType="MoveToDeletedItems"'));
+                return _response('DeleteItem', _success('DeleteItem', ''));
+              },
+            ),
+        ]);
+        expect(
+          _value(
+            await fixture.provider().removeServerDraft(
+              copy,
+              fixture.session.begin(),
+            ),
+          ),
+          removes,
+        );
+        expect(fixture.clients.single.steps, isEmpty);
+      }
+    });
+
+    test('loads a draft with its version and unresolved names', () async {
+      for (final draft in [true, false]) {
+        final fixture = _Fixture();
+        fixture.scripts.add([
+          (
+            'GetItem',
+            (_) => _response(
+              'GetItem',
+              _item(
+                'draft-id',
+                key: 'key-one',
+                mime: _prepared().wire.bytes,
+              ).replaceFirst(
+                '<t:IsDraft>false</t:IsDraft>',
+                '<t:IsDraft>$draft</t:IsDraft><t:ToRecipients><t:Mailbox>'
+                    '<t:Name>Unresolved</t:Name></t:Mailbox>'
+                    '</t:ToRecipients>',
+              ),
+            ),
+          ),
+        ]);
+        final result = await fixture.provider().loadServerDraft(
+          _identity('draft-id'),
+          budget: const MailReadBudget(),
+          lease: fixture.session.begin(),
+        );
+        if (!draft) {
+          _problem(result, MailProblemCode.conflict);
+          continue;
+        }
+        final loaded = _value(result);
+        expect(loaded.copy.sameVersion(copy), isTrue);
+        expect(loaded.message.envelope.to.single.address, 'Unresolved');
+      }
+    });
+  });
+
   test(
     'submission refuses MIME/envelope mismatch before vault access',
     () async {

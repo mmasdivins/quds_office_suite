@@ -2,12 +2,43 @@
 
 ## Gmail and Microsoft 365 / Outlook
 
-`createMailCloudProvider` provides native Gmail API and Microsoft Graph mail.
+`createMailCloudProvider` provides native Gmail API and Microsoft Graph mail
+(including Graph Out-of-Office via `MailOofProvider`, folder CRUD via
+`MailFolderManagementProvider`, and meeting invite RSVP via
+`MailMeetingResponder`). `createGraphCalendarReader`, `createGraphContactProvider`,
+`createGoogleCalendarReader`, and `createGoogleContactProvider` provide native
+Calendar and Contacts / People directory parity with explicit opt-in OAuth
+scopes (`includeCalendar`, `includeContacts`, `includeMailboxSettings`).
 `authorizeMailCloud` supplies desktop browser PKCE and an in-memory refreshable
 token source; embedding hosts can supply their own platform-vault token source.
 Both adapters implement bounded mail reads/sync, confirmed actions, MIME
 submission and structured redacted diagnostics. Studio also has Yahoo, iCloud
 and Fastmail IMAP/SMTP presets.
+
+## CardDAV Contacts, JMAP Mail, IMAP IDLE, and Account Discovery
+
+- **CardDAV (`RFC 6352`)**: `createCardDavContactProvider` implements
+  `EwsContactProvider` over verified HTTPS with `/.well-known/carddav`
+  discovery, two-phase `PROPFIND Depth: 1` + batched `addressbook-multiget`
+  with ETag caching, lossless vCard 3.0/4.0 parsing/serialization, and
+  conditional `If-Match` / `If-None-Match` CRUD.
+- **JMAP (`RFC 8620` / `RFC 8621`)**: `createMailJmapProvider` implements
+  `MailProvider`, `MailSubmissionProvider`, `MailFolderManagementProvider`, and
+  `MailProviderSearch` over `/.well-known/jmap` session discovery,
+  `Mailbox/get`/`set`, `Email/query`/`get`/`changes`/`set`/`import`,
+  `Blob/download`/`upload`, and `EmailSubmission/set`.
+- **IMAP Extensions**: `NativeMailImapProvider` supports RFC 2177 `IDLE` push
+  (`MailFolderPushProvider`), `CREATE`/`RENAME`/`DELETE` folder management
+  (`MailFolderManagementProvider` with `INBOX` protection), and SASL `XOAUTH2`
+  / `OAUTHBEARER`.
+- **Exchange Hybrid Modern Auth & EWS Streaming Push**: `EasTransport` accepts
+  `MailEwsAuthentication.bearer` over verified HTTPS, and
+  `NativeMailEwsProvider` implements `MailFolderPushProvider` via EWS
+  `Subscribe` (`StreamingSubscriptionRequest`) + `GetStreamingEvents` +
+  `Unsubscribe`.
+- **Account Discovery**: `discoverMailServer` supports HTTPS-only Thunderbird
+  Autoconfig XML, Exchange Autodiscover v2 JSON, and RFC 6186/6764 DNS SRV
+  hints without transmitting credentials.
 
 See the [cloud setup/API guide](../../docs/roadmaps/mail/cloud-providers.md) and
 [read-only probe](example/cloud_probe.dart). Browser cloud operation is explicitly
@@ -26,6 +57,52 @@ See [Exchange setup, API contracts and limitations](../../docs/roadmaps/mail/exc
 and the [read-only native probe](example/ews_probe.dart). The provider is a native
 mail adapter; Calendar, People, Kerberos/Negotiate, automatic Autodiscover, public
 folders and live-server interoperability qualification are separate work.
+
+## Exchange ActiveSync
+
+In CrispOffice, add an Exchange Server account and enter the administrator's
+HTTPS `/Microsoft-Server-ActiveSync` URL (or switch from a refused EWS URL with
+**Use ActiveSync on this server** when a firewall blocks `/EWS/*`). The native
+connector uses ActiveSync 16.1 over verified TLS with password authentication
+and supports:
+
+- **Mail**: folder listing (`FolderSync`), header pagination and incremental
+  delta sync (`pullChanges`), on-demand MIME / HTML / plain-text reading
+  (`ItemOperations`), read/flag/move/delete mutations with authoritative
+  `MoveItems` destination receipts (`MailMutationReceiptProvider`), mail
+  submission (`SendMail` with opaque WBXML MIME + `SaveInSentItems`),
+  `SmartReply` / `SmartForward` (`MailSmartComposeProvider`), inline meeting
+  invite responses (`MailMeetingResponder`), server-side Mailbox search,
+  server-synced drafts (`MailServerDraftProvider`), out-of-band attachment
+  fetch (`FileReference`), folder create/rename/delete
+  (`FolderCreate`/`Update`/`Delete`), instant push notifications (`Ping` via
+  `MailFolderPushProvider`), and Out-of-Office settings (`Settings` OOF via
+  `MailOofProvider`).
+- **Calendar**: multi-calendar reading with incremental `SyncKey` caching
+  (persisted across restarts via `ActiveSyncStateStore`), recurrence expansion
+  (daily, weekly, monthly, monthly-nth, yearly, yearly-nth) with deleted and
+  modified exceptions, Outlook categories, appointment create/update/delete,
+  and `MeetingResponse` Accept / Tentative / Decline
+  (`EwsCalendarMeetingResponder`).
+- **Contacts, Tasks, and Notes**: contact CRUD plus Global Address List (GAL)
+  directory search, task CRUD, and Exchange Notes CRUD via `EwsNotesProvider` /
+  `createEwsNotesProvider` (implemented for both ActiveSync and EWS).
+  Provisioned `PolicyKey` values and organizer snapshots persist across restarts
+  when an `ActiveSyncStateStore` is supplied, while OS device-lock compliance
+  continues to be re-verified on every session.
+
+CrispOffice can enroll when the mailbox policy requires no device controls, or
+when the native platform verifies the required inactivity lock
+(`MaxInactivityTimeDeviceLock`) across **Windows, macOS, Linux, Android, and
+iOS**. On Windows and writable GNOME/Cinnamon Linux desktops CrispOffice can
+apply the inactivity lock directly; on macOS, Android, KDE/MATE, and iOS it
+verifies live device security/lock settings (with explicit Auto-Lock
+confirmation on iOS where the OS hides the numeric timer from apps) or opens
+the platform lock settings. Policies requiring additional MDM controls (such as
+`DevicePasswordEnabled=1` complexity or remote-wipe mandates) fail closed.
+Direct browser ActiveSync remains unsupported because Exchange does not expose
+CORS headers or OS lock verification; web access would require a same-origin
+relay.
 
 ## IMAP
 

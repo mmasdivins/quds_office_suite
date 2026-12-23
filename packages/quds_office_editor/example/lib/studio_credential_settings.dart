@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'studio_keyboard_dialog.dart';
 import 'studio_credential_biometric_strings.dart';
 import 'studio_credential_storage.dart';
 import 'studio_strings.dart';
@@ -14,9 +15,8 @@ Future<bool> showStudioCredentialSettings(
   final selectedManager = manager ?? StudioCredentialStorage.instance;
   await selectedManager.loadSelection();
   if (!context.mounted) return false;
-  return await showDialog<bool>(
+  return await showStudioKeyboardDialog<bool>(
         context: context,
-        barrierDismissible: false,
         builder: (_) =>
             _CredentialSettings(manager: selectedManager, strings: strings),
       ) ??
@@ -322,10 +322,16 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
               ),
               if (mode == StudioCredentialMode.customKeychain) ...[
                 const SizedBox(height: 12),
-                TextField(
+                studioSubmitOnEnter(
                   controller: path,
-                  enabled: !busy,
-                  decoration: const InputDecoration(labelText: 'Keychain file'),
+                  submit: _apply,
+                  child: TextField(
+                    controller: path,
+                    enabled: !busy,
+                    decoration: const InputDecoration(
+                      labelText: 'Keychain file',
+                    ),
+                  ),
                 ),
                 TextButton.icon(
                   onPressed: busy
@@ -350,22 +356,30 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
                       ? 'Unlock the existing vault.'
                       : 'Create a new encrypted vault. Keep its master password safe.',
                 ),
-                TextField(
+                studioSubmitOnEnter(
                   controller: password,
-                  enabled: !busy,
-                  obscureText: true,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Master password',
+                  submit: _apply,
+                  child: TextField(
+                    controller: password,
+                    enabled: !busy,
+                    obscureText: true,
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Master password',
+                    ),
                   ),
                 ),
                 if (!existing)
-                  TextField(
+                  studioSubmitOnEnter(
                     controller: confirmation,
-                    enabled: !busy,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Confirm master password',
+                    submit: _apply,
+                    child: TextField(
+                      controller: confirmation,
+                      enabled: !busy,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Confirm master password',
+                      ),
                     ),
                   ),
                 ..._touchIdControls(context),
@@ -397,6 +411,7 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
           child: const Text('Cancel'),
         ),
         FilledButton(
+          autofocus: mode != StudioCredentialMode.encryptedVault,
           onPressed: busy ? null : _apply,
           child: Text(busy ? 'Opening…' : 'Use this store'),
         ),

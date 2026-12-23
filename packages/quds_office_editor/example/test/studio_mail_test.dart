@@ -225,7 +225,11 @@ final class _Client extends Fake implements mail.MailClient {
     mail.QResyncParameters? qresync,
   }) async {
     selections++;
-    return await onSelect?.call(mailbox) ?? mailbox;
+    // A real IMAP client records the mailbox it just selected; the service
+    // reads it back to confirm the epoch before accepting a page.
+    final selected = await onSelect?.call(mailbox) ?? mailbox;
+    _selectedMailbox = selected;
+    return selected;
   }
 
   @override

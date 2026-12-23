@@ -7,6 +7,86 @@ import 'package:quds_mail_core/quds_mail_core.dart';
 import 'configuration.dart';
 import 'http.dart';
 
+/// Validates an RFC 8252 §7.1 private-use reverse-DNS custom URI scheme
+/// redirect (e.g. `com.crispoffice.app:/oauth2redirect` for iOS
+/// `ASWebAuthenticationSession` / Android Custom Tabs).
+bool validMobileOAuthRedirect(Uri redirect) =>
+    redirect.scheme.contains('.') &&
+    RegExp(r'^[a-z][a-z0-9+.-]{2,127}$').hasMatch(redirect.scheme) &&
+    !redirect.hasQuery &&
+    !redirect.hasFragment &&
+    redirect.userInfo.isEmpty &&
+    redirect.toString().length <= 1024;
+
+/// Runs a PKCE S256 OAuth2 authorization using an explicit mobile platform
+/// browser session callback (e.g. iOS `ASWebAuthenticationSession` or Android
+/// Custom Tabs), preserving strict state and redirect URI validation.
+Future<MailResult<MailCloudTokenSource>> authorizeMobileOAuthSession({
+  required MailOAuthConfiguration configuration,
+  required MailAccountId account,
+  required Uri redirectUri,
+  required Future<Uri?> Function(Uri authorizationUri, String callbackScheme)
+  authenticate,
+  required MailOperationLease lease,
+  required MailCloudHttpTransport transport,
+  MailCloudLogSink? log,
+  Future<void> Function(String)? saveRefreshToken,
+  Duration timeout = const Duration(minutes: 5),
+}) async {
+  if (lease.account != account ||
+      !validMobileOAuthRedirect(redirectUri) ||
+      timeout <= Duration.zero ||
+      timeout > const Duration(minutes: 15)) {
+    transport.close();
+    return const MailFailure(MailProblem(MailProblemCode.invalidInput));
+  }
+  final challenge = MailOAuthChallenge.generate();
+  final authUri = challenge.authorizationUri(configuration, redirectUri);
+  final Uri? callbackUri;
+  try {
+    lease.checkCurrent();
+    callbackUri = await authenticate(
+      authUri,
+      redirectUri.scheme,
+    ).timeout(timeout);
+    lease.checkCurrent();
+  } on MailCancelled catch (e) {
+    transport.close();
+    return MailFailure(
+      MailProblem(
+        e.reason == MailCancellationReason.user
+            ? MailProblemCode.cancelled
+            : MailProblemCode.staleOperation,
+      ),
+    );
+  } on Object {
+    transport.close();
+    return const MailFailure(MailProblem(MailProblemCode.cancelled));
+  }
+  if (callbackUri == null) {
+    transport.close();
+    return const MailFailure(MailProblem(MailProblemCode.cancelled));
+  }
+  final validated = challenge.validateCallback(callbackUri, redirectUri);
+  if (validated case MailFailure(:final problem)) {
+    transport.close();
+    return MailFailure(problem);
+  }
+  final code = (validated as MailSuccess<String>).value;
+  return MailOAuthTokenSession.exchange(
+    configuration: configuration,
+    account: account,
+    transport: transport,
+    challenge: challenge,
+    code: code,
+    redirect: redirectUri,
+    lease: lease,
+    log: log,
+    saveRefreshToken: saveRefreshToken,
+    allowCustomSchemeRedirect: true,
+  );
+}
+
 /// One authorization attempt. The random state and verifier are never logged.
 final class MailOAuthChallenge {
   MailOAuthChallenge._(this.state, this.verifier);
@@ -153,6 +233,7 @@ final class MailOAuthTokenSession implements MailCloudTokenSource {
     DateTime Function()? clock,
     Future<void> Function(String)? saveRefreshToken,
     Duration timeout = const Duration(seconds: 30),
+    bool allowCustomSchemeRedirect = false,
   }) async {
     final session = MailOAuthTokenSession._(
       configuration: configuration,
@@ -163,11 +244,14 @@ final class MailOAuthTokenSession implements MailCloudTokenSource {
       saveRefreshToken: saveRefreshToken,
     );
     try {
+      final validRedirect = allowCustomSchemeRedirect
+          ? validMobileOAuthRedirect(redirect)
+          : redirect.scheme == 'http' &&
+                const {'127.0.0.1', 'localhost'}.contains(redirect.host) &&
+                redirect.port >= 1;
       if (lease.account != account ||
           !lease.isCurrent ||
-          redirect.scheme != 'http' ||
-          !const {'127.0.0.1', 'localhost'}.contains(redirect.host) ||
-          redirect.port < 1 ||
+          !validRedirect ||
           redirect.hasQuery ||
           redirect.hasFragment ||
           redirect.userInfo.isNotEmpty ||

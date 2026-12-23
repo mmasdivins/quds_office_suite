@@ -2,6 +2,61 @@
 
 ## Unreleased
 
+- Add CardDAV contacts (`RFC 6352`) via `createCardDavContactProvider`
+  implementing `EwsContactProvider` with lossless vCard 3.0/4.0 codec,
+  `/.well-known/carddav` discovery, two-phase `PROPFIND` + batched
+  `addressbook-multiget` ETag sync, and conditional CRUD (live-verified
+  read-only against `dav.mailbox.org`).
+
+- Add Microsoft 365 Graph parity (`createGraphCalendarReader`,
+  `createGraphContactProvider`, Graph `MailOofProvider`,
+  `MailFolderManagementProvider`, and `MailMeetingResponder`) and Google
+  Calendar v3 / People v1 parity (`createGoogleCalendarReader`,
+  `createGoogleContactProvider`) with explicit opt-in OAuth scopes
+  (`includeCalendar`, `includeContacts`, `includeMailboxSettings`) and
+  allowlisted HTTPS endpoints.
+
+- Add Exchange ActiveSync Hybrid Modern Auth (`MailEwsAuthentication.bearer`),
+  EWS streaming push (`MailFolderPushProvider` via `Subscribe` /
+  `GetStreamingEvents` / `Unsubscribe`), and HTTPS-only `discoverMailServer`
+  (Thunderbird Autoconfig XML, Exchange Autodiscover v2 JSON, and DNS SRV
+  hints, live-verified read-only against `mailbox.org` and `outlook.com`).
+
+- Add IMAP `IDLE` push (`MailFolderPushProvider`), IMAP folder CRUD
+  (`MailFolderManagementProvider` with `INBOX` protection), and `XOAUTH2`
+  verification (live-verified read-only against `imap.mailbox.org`).
+
+- Add JMAP core mail (`RFC 8620`/`8621`) via `createMailJmapProvider`
+  (`MailProvider`, `MailSubmissionProvider`, `MailFolderManagementProvider`,
+  `MailProviderSearch`), plus honest S/MIME and OpenPGP MIME cryptographic
+  envelope inspection (`MailCryptoStatus`) in `quds_mail_core` /
+  `quds_mail_mime`.
+
+- Add full native Exchange ActiveSync (EAS 14.1–16.1 WBXML over HTTPS) read/write
+  support across Mail (delta sync, offline body prefetch, read/flag/move with
+  authoritative `MoveItems` receipts, delete, `SendMail`, `SmartReply`/
+  `SmartForward` via `MailSmartComposeProvider`, server search, server drafts,
+  `Ping` push, folder create/rename/delete, `Settings` Out-of-Office, and inline
+  `MeetingResponse` via `MailMeetingResponder`), Calendar (persistent on-disk
+  `PolicyKey` and incremental `SyncKey` snapshot caching via
+  `ActiveSyncStateStore`, recurrence + exceptions, categories, appointment CRUD,
+  and `MeetingResponse`), Contacts (CRUD + GAL directory search), Tasks (CRUD),
+  and Notes (CRUD), with device-lock compliance checks on Windows, macOS, Linux,
+  Android, and iOS.
+
+- Add EWS parity for folder management (`CreateFolder`, `UpdateFolder` rename,
+  `DeleteFolder`), calendar and inbox meeting responses (`AcceptItem`,
+  `TentativelyAcceptItem`, `DeclineItem`), Out-of-Office settings
+  (`GetUserOofSettings` / `SetUserOofSettings`), Exchange Notes CRUD
+  (`EwsNotesProvider` / `createEwsNotesProvider` over `IPF.StickyNote` /
+  `IPM.StickyNote`), and skipping non-mail items in mixed-item folders such as
+  Drafts and Deleted Items.
+
+- Keep all-day EWS appointments on their civil dates. Calendar writes now name
+  the device time zone; before, Exchange rounded the bounds out to UTC midnight,
+  so an event created in Germany started a day early and covered an extra day.
+  New all-day appointments are shown as free and have no reminder.
+
 - Add bounded server-side folder search for Gmail, Microsoft Graph and EWS
   through the optional core search port. Gmail exposes Subject/From/To and
   estimated counts; Graph exposes Body/Subject/From/To with UTC day ranges and

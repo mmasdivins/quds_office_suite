@@ -27,6 +27,7 @@ import 'studio_credential_storage.dart';
 import 'studio_chrome.dart';
 import 'studio_task_editor.dart';
 import 'studio_strings.dart';
+import 'studio_sync_progress.dart';
 import 'studio_device_tasks.dart';
 import 'studio_ews_credentials.dart';
 import 'studio_mail_local_accounts.dart';
@@ -152,6 +153,7 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
   List<LocalTaskEdit> _edits = [];
   Timer? _timer;
   Future<void>? _running;
+  ({int done, int total})? _syncProgress;
   VoidCallback? _closeConnection;
   String? _notice;
   int? _vaultRevision;
@@ -213,7 +215,14 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
         if (mounted) _notice = 'Tasks could not complete the operation.';
       } finally {
         _running = null;
-        if (mounted) _reload();
+        _syncProgress = null;
+        if (mounted) {
+          if (_store == null) {
+            setState(() {});
+          } else {
+            _reload();
+          }
+        }
       }
     });
     setState(() {
@@ -238,7 +247,7 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
   bool _usingDeviceAccount = false;
 
   Future<void> _readCatalog(
-    SecureStorage vault,
+    SecureStorage? vault,
     StudioTaskAccountCatalog catalog,
   ) async {
     final exchange = await loadStudioOrganizerExchange(
@@ -264,13 +273,27 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
   }
 
   Future<void> _restore() async {
-    final vault = _vault = await _credentialStorage.storage;
     _vaultRevision = _credentialStorage.revision;
-    final catalog = await StudioTaskAccountCatalog.load(vault);
+    SecureStorage? vault;
+    var catalog = StudioTaskAccountCatalog({}, null);
+    var vaultFailed = false;
+    try {
+      vault = await _credentialStorage.storage;
+      catalog = await StudioTaskAccountCatalog.load(vault);
+    } on Object {
+      // A locked or inaccessible credential store must not block an
+      // already-connected Exchange session held in memory by Mail.
+      vault = null;
+      vaultFailed = true;
+    }
+    _vault = vault;
     if (!mounted || _vaultRevision != _credentialStorage.revision) return;
     await _readCatalog(vault, catalog);
     if (!mounted || !identical(_vault, vault)) return;
-    if (catalog.fromLegacy) {
+    if (vaultFailed && _mailExchange.isEmpty) {
+      throw StateError('Credential store unavailable.');
+    }
+    if (vault != null && catalog.fromLegacy) {
       await _saveCatalog(vault, _records, catalog.active);
       await vault.delete(studioTasksLegacyKey);
     }
@@ -290,12 +313,21 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
         (_taskAccounts.contains(saved) ? saved : _taskAccounts.firstOrNull);
   }
 
-  Future<void> _readAccountServices(SecureStorage vault) async {
+  Future<void> _readAccountServices(SecureStorage? vault) async {
     final revision = _credentialStorage.revision;
     final accounts = _records.entries.toList();
     final enabled = <TaskAccountId>{};
     for (final MapEntry(:key, :value) in accounts) {
-      final services = await studioAccountServices(vault, key, value);
+      Set<StudioProductivityService> services;
+      if (vault == null) {
+        services = studioDefaultServices(key, value);
+      } else {
+        try {
+          services = await studioAccountServices(vault, key, value);
+        } on Object {
+          services = studioDefaultServices(key, value);
+        }
+      }
       if (services.contains(StudioProductivityService.tasks)) enabled.add(key);
     }
     if (mounted &&
@@ -316,8 +348,14 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
     }
     _run(() async {
       final vault = _vault;
-      if (vault == null) return;
-      final catalog = await StudioTaskAccountCatalog.load(vault);
+      var catalog = StudioTaskAccountCatalog({}, null);
+      if (vault != null) {
+        try {
+          catalog = await StudioTaskAccountCatalog.load(vault);
+        } on Object {
+          catalog = StudioTaskAccountCatalog({}, null);
+        }
+      }
       if (!mounted || !identical(_vault, vault)) return;
       await _readCatalog(vault, catalog);
       if (!mounted || !identical(_vault, vault)) return;
@@ -350,7 +388,7 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
     }),
   );
 
-  Future<void> _openSaved(TaskAccountId account, SecureStorage vault) async {
+  Future<void> _openSaved(TaskAccountId account, SecureStorage? vault) async {
     if (!mounted || _vaultRevision != _credentialStorage.revision) return;
     final record = _records[account]!;
     final previous = _syncLease;
@@ -389,7 +427,9 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
         (account != studioDeviceTaskList.id.account &&
             !_taskAccounts.contains(account)) ||
         account == _syncLease?.account ||
-        vault == null) {
+        (vault == null &&
+            account != studioDeviceTaskList.id.account &&
+            !_mailExchange.containsKey(account))) {
       return;
     }
     _usingDeviceAccount = account == studioDeviceTaskList.id.account;
@@ -405,17 +445,20 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
       _reload();
       return;
     }
-    await _saveCatalog(vault, _records, account);
+    if (vault != null) await _saveCatalog(vault, _records, account);
     await _openSaved(account, vault);
   });
 
   Future<void> _resumeConnection(
     Map<String, Object?> record,
-    SecureStorage vault,
+    SecureStorage? vault,
     TaskAccountId account,
   ) async {
     _closeConnection?.call();
     if (_isTaskCloud(account.provider)) {
+      if (vault == null) {
+        throw const _TasksDisplayException('Reconnect the task account.');
+      }
       final token = await vault.read(_refreshKey(account));
       if (!mounted) return;
       if (token == null) {
@@ -425,6 +468,9 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
     } else if (account.provider == 'ews') {
       await _connectEws(record, vault, account);
     } else {
+      if (vault == null) {
+        throw const _TasksDisplayException('Reconnect the task account.');
+      }
       await _connectDav(record, vault, account);
     }
   }
@@ -440,7 +486,7 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
 
   Future<void> _attach(
     Map<String, Object?> record,
-    SecureStorage vault,
+    SecureStorage? vault,
     TaskAccountLease lease,
     List<_Selection> lists,
   ) async {
@@ -453,7 +499,7 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
     };
     if (!mounted || _vaultRevision != _credentialStorage.revision) return;
     final updated = {..._records, lease.account: persisted};
-    await _saveCatalog(vault, updated, lease.account);
+    if (vault != null) await _saveCatalog(vault, updated, lease.account);
     if (!mounted || _vaultRevision != _credentialStorage.revision) return;
     _records[lease.account] = persisted;
     _record = persisted;
@@ -494,7 +540,7 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
 
   Future<void> _connectEws(
     Map<String, Object?> record,
-    SecureStorage vault,
+    SecureStorage? vault,
     TaskAccountId account,
   ) async {
     final mail = MailAccountId(
@@ -508,6 +554,8 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
     final configuration =
         route?.configuration(reference) ??
         MailEwsConfiguration(
+          verifyActiveSyncInactivityLock: verifyStudioExchangeInactivityLock,
+          activeSyncStateStore: studioActiveSyncStateStore,
           account: mail,
           endpoint: Uri.parse(record['url'] as String),
           username: record['login'] as String,
@@ -710,11 +758,14 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
   Future<void> _syncLists(List<_Selection> lists) async {
     String? error;
     var hasMore = false;
-    for (final entry in lists) {
-      final sync = entry.sync;
-      if (sync == null) continue;
-      final result = await sync();
+    final remote = lists.where((entry) => entry.sync != null).toList();
+    if (remote.isNotEmpty) {
+      setState(() => _syncProgress = (done: 0, total: remote.length));
+    }
+    for (final (index, entry) in remote.indexed) {
+      final result = await entry.sync!();
       if (!mounted || _syncLease?.account != entry.list.id.account) return;
+      setState(() => _syncProgress = (done: index + 1, total: remote.length));
       switch (result) {
         case TaskFailure(:final problem):
           error ??= '${entry.list.name}: ${_problemText(problem.code)}';
@@ -1308,7 +1359,16 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
               live: live,
             ),
           ],
-          if (busy) const LinearProgressIndicator(),
+          if (busy)
+            StudioSyncProgress(
+              key: const ValueKey('tasks-sync-progress'),
+              label: _label(
+                _syncProgress == null
+                    ? 'Working on tasks'
+                    : 'Syncing task lists',
+              ),
+              counts: _syncProgress,
+            ),
           if (_notice case final notice?)
             Padding(
               padding: const EdgeInsets.all(12),
@@ -1466,80 +1526,70 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
           foreground: scheme.onSurface,
           onPressed: action,
         );
-    return Material(
-      color: scheme.surface,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          StudioRibbonStyle(
+    return StudioRibbonSurface(
+      child: StudioRibbonStyle(
+        compact: widget.compactRibbon,
+        showCommandLabels: widget.showCommandLabels,
+        showGroupLabels: widget.showGroupLabels,
+        child: SizedBox(
+          height: StudioRibbonStrip.preferredHeight(
+            context,
             compact: widget.compactRibbon,
             showCommandLabels: widget.showCommandLabels,
             showGroupLabels: widget.showGroupLabels,
-            child: SizedBox(
-              height: StudioRibbonStrip.preferredHeight(
-                context,
-                compact: widget.compactRibbon,
-                showCommandLabels: widget.showCommandLabels,
-                showGroupLabels: widget.showGroupLabels,
-              ),
-              child: StudioRibbonStrip(
-                groups: [
-                  StudioRibbonGroup(
-                    id: 'task-actions',
-                    title: _label('Tasks'),
-                    children: [
-                      command(
-                        Icons.add_task,
-                        'Add task',
-                        !ready || _selection.list.readOnly
-                            ? null
-                            : () => _edit(null),
-                      ),
-                      _listSelector(busy),
-                      command(
-                        Icons.file_download_outlined,
-                        studioProductivityExportLabel,
-                        export,
-                      ),
-                      live,
-                    ],
+          ),
+          child: StudioRibbonStrip(
+            showDividers: false,
+            groups: [
+              StudioRibbonGroup(
+                id: 'task-actions',
+                title: _label('Tasks'),
+                children: [
+                  command(
+                    Icons.add_task,
+                    'Add task',
+                    !ready || _selection.list.readOnly
+                        ? null
+                        : () => _edit(null),
                   ),
-                  StudioRibbonGroup(
-                    id: 'task-connection',
-                    title: _label('Accounts'),
-                    children: [
-                      if (widget.openConnections case final open?)
-                        command(Icons.settings_outlined, 'Connections', open),
-                      if (_taskAccounts.isNotEmpty) _accountSelector(busy),
-                      if (connected &&
-                          !_mailExchange.containsKey(_syncLease?.account))
-                        command(
-                          Icons.link_off,
-                          'Disconnect',
-                          busy ? null : _disconnect,
-                        ),
-                      command(
-                        Icons.person_add_alt,
-                        connected ? 'Add account' : 'Connect account',
-                        !ready || busy ? null : _connect,
-                      ),
-                      command(
-                        Icons.sync,
-                        'Sync now',
-                        busy || !connected ? null : () => _refresh(),
-                      ),
-                    ],
+                  _listSelector(busy),
+                  command(
+                    Icons.file_download_outlined,
+                    studioProductivityExportLabel,
+                    export,
+                  ),
+                  live,
+                ],
+              ),
+              StudioRibbonGroup(
+                id: 'task-connection',
+                title: _label('Accounts'),
+                children: [
+                  if (widget.openConnections case final open?)
+                    command(Icons.settings_outlined, 'Connections', open),
+                  if (_taskAccounts.isNotEmpty) _accountSelector(busy),
+                  if (connected &&
+                      !_mailExchange.containsKey(_syncLease?.account))
+                    command(
+                      Icons.link_off,
+                      'Disconnect',
+                      busy ? null : _disconnect,
+                    ),
+                  command(
+                    Icons.person_add_alt,
+                    connected ? 'Add account' : 'Connect account',
+                    !ready || busy ? null : _connect,
+                  ),
+                  command(
+                    Icons.sync,
+                    'Sync now',
+                    busy || !connected ? null : () => _refresh(),
                   ),
                 ],
               ),
-            ),
+            ],
           ),
-          Divider(
-            height: 2,
-            thickness: 2,
-            color: scheme.primary.withValues(alpha: 0.35),
-          ),
-        ],
+        ),
       ),
     );
   }

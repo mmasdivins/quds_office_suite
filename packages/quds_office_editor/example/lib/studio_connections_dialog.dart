@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
+import 'package:quds_mail_transport/quds_mail_transport.dart';
 
 import 'credentials/secure_storage_macos_keychain.dart';
 
@@ -239,6 +242,286 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
     }
   }
 
+  Future<void> _discoverServer() async {
+    final emailCtrl = TextEditingController();
+    final email = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Auto-detect server settings'),
+        content: TextField(
+          key: const ValueKey('studio-discover-email-field'),
+          controller: emailCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Email address',
+            hintText: 'name@example.org',
+          ),
+          autofocus: true,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('studio-discover-submit'),
+            onPressed: () => Navigator.pop(context, emailCtrl.text.trim()),
+            child: const Text('Detect'),
+          ),
+        ],
+      ),
+    );
+    emailCtrl.dispose();
+    if (email == null || email.isEmpty || !mounted) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final result = await discoverMailServer(
+        emailAddress: email,
+        queryAutoconfig: true,
+        queryAutodiscover: true,
+      );
+      if (!mounted) return;
+      switch (result) {
+        case MailFailure(:final problem):
+          setState(() => _error = 'Auto-detect failed (${problem.code.name}).');
+        case MailSuccess(:final value):
+          await showDialog<void>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: Text(value.displayName ?? value.domain),
+              content: SizedBox(
+                width: 420,
+                child: value.endpoints.isEmpty
+                    ? Text(
+                        'No HTTPS/TLS endpoints found for ${value.emailAddress}.',
+                      )
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Review these discovered endpoints before entering credentials:',
+                          ),
+                          const SizedBox(height: 8),
+                          for (final ep in value.endpoints)
+                            ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(
+                                '${ep.protocol.name.toUpperCase()} · ${ep.url ?? '${ep.host}:${ep.port}'}',
+                              ),
+                              subtitle: Text(
+                                '${ep.tlsMode.name} · ${ep.source.name}',
+                              ),
+                            ),
+                        ],
+                      ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Close'),
+                ),
+              ],
+            ),
+          );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _addCardDavOrJmap(String provider) async {
+    final isJmap = provider == 'jmap';
+    final isPop3 = provider == 'pop3';
+    final urlCtrl = TextEditingController();
+    final portCtrl = TextEditingController(text: '995');
+    final loginCtrl = TextEditingController();
+    final secretCtrl = TextEditingController();
+    final labelCtrl = TextEditingController();
+    var includeJmapCalendar = true;
+    var includeJmapContacts = true;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(
+            isJmap
+                ? 'Add JMAP account'
+                : isPop3
+                ? 'Add POP3 mail account'
+                : 'Add CardDAV contacts',
+          ),
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: urlCtrl,
+                  decoration: InputDecoration(
+                    labelText: isJmap
+                        ? 'JMAP session URL'
+                        : isPop3
+                        ? 'POP3 host'
+                        : 'CardDAV URL',
+                    hintText: isJmap
+                        ? 'https://api.fastmail.com/jmap/session'
+                        : isPop3
+                        ? 'pop3.mailbox.org'
+                        : 'https://dav.mailbox.org/',
+                  ),
+                ),
+                if (isPop3)
+                  TextField(
+                    controller: portCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Port (995 TLS / 110 STARTTLS)',
+                    ),
+                  ),
+                TextField(
+                  controller: loginCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Username / Email',
+                  ),
+                ),
+                TextField(
+                  controller: secretCtrl,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: isJmap ? 'API Token / Password' : 'Password',
+                  ),
+                ),
+                TextField(
+                  controller: labelCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Label (optional)',
+                  ),
+                ),
+                if (isJmap) ...[
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: includeJmapCalendar,
+                    title: const Text('Enable JMAP Calendars (RFC 8984)'),
+                    onChanged: (v) =>
+                        setDialogState(() => includeJmapCalendar = v ?? false),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: includeJmapContacts,
+                    title: const Text('Enable JMAP Contacts (RFC 9610)'),
+                    onChanged: (v) =>
+                        setDialogState(() => includeJmapContacts = v ?? false),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final rawUrl = urlCtrl.text.trim();
+    final port = int.tryParse(portCtrl.text.trim()) ?? 995;
+    final login = loginCtrl.text.trim();
+    final secret = secretCtrl.text;
+    final label = labelCtrl.text.trim();
+    urlCtrl.dispose();
+    portCtrl.dispose();
+    loginCtrl.dispose();
+    secretCtrl.dispose();
+    labelCtrl.dispose();
+    if (saved != true ||
+        rawUrl.isEmpty ||
+        login.isEmpty ||
+        secret.isEmpty ||
+        !mounted) {
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final vault = await _storage.storage;
+      final catalog = await StudioTaskAccountCatalog.load(vault);
+      final host = rawUrl.contains('://') ? Uri.parse(rawUrl).host : rawUrl;
+      final url = isPop3 ? 'pop3s://$host:$port' : rawUrl;
+      final id = sha256
+          .convert(
+            utf8.encode(
+              jsonEncode(
+                isPop3 ? [provider, host, '$port', login] : [provider, url, login],
+              ),
+            ),
+          )
+          .toString();
+      final record = <String, Object?>{
+        'provider': provider,
+        'services': isJmap
+            ? [
+                'mail',
+                if (includeJmapCalendar) 'calendar',
+                if (includeJmapContacts) 'contacts',
+              ]
+            : isPop3
+            ? ['mail']
+            : ['contacts'],
+        if (isJmap && includeJmapCalendar) 'includeCalendar': true,
+        if (isJmap && includeJmapContacts) 'includeContacts': true,
+        if (label.isNotEmpty) 'label': label,
+        'url': url,
+        if (isPop3) 'host': host,
+        if (isPop3) 'port': port,
+        if (isPop3) 'tls': port == 110 ? 'startTls' : 'implicitTls',
+        'login': login,
+        'secret': secret,
+        if (isJmap) 'auth': 'bearer',
+        'id': id,
+      };
+      final next = [
+        for (final entry in catalog.records.entries)
+          if (!(entry.key.provider == provider && entry.key.value == id))
+            entry.value,
+        record,
+      ];
+      await vault.write(
+        studioTasksAccountsKey,
+        jsonEncode({
+          'active': catalog.active == null
+              ? [provider, id]
+              : [catalog.active!.provider, catalog.active!.value],
+          'accounts': next,
+        }),
+      );
+      if (mounted) {
+        final refreshed = _load();
+        setState(() => _accounts = refreshed);
+        studioProductivityAccountChanges.value++;
+      }
+    } on Object {
+      if (mounted) {
+        setState(() => _error = 'Could not save the $provider account.');
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(
@@ -343,6 +626,30 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
       ),
     ),
     actions: [
+      TextButton.icon(
+        key: const ValueKey('studio-connections-discover'),
+        onPressed: _saving ? null : _discoverServer,
+        icon: const Icon(Icons.travel_explore_outlined, size: 18),
+        label: const Text('Auto-detect'),
+      ),
+      PopupMenuButton<String>(
+        key: const ValueKey('studio-connections-add-more'),
+        enabled: !_saving,
+        tooltip: 'Add CardDAV, JMAP, or POP3',
+        onSelected: (provider) => unawaited(_addCardDavOrJmap(provider)),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 'carddav', child: Text('Add CardDAV contacts')),
+          PopupMenuItem(
+            value: 'jmap',
+            child: Text('Add JMAP (mail, calendar, contacts)'),
+          ),
+          PopupMenuItem(value: 'pop3', child: Text('Add POP3 mail')),
+        ],
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Text('Add CardDAV / JMAP / POP3'),
+        ),
+      ),
       TextButton(
         onPressed: _saving ? null : () => Navigator.pop(context),
         child: Text(StudioStrings(widget.language).close),

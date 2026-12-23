@@ -116,12 +116,83 @@ final class MailAttachment {
   int get observedSize => content.length;
 }
 
+/// Cryptographic envelope classification observed in a MIME message.
+///
+/// Inspection classifies the wire MIME structure honestly without claiming
+/// cryptographic signature verification or key trust (which require a dedicated
+/// key/certificate store and verification pass).
+enum MailCryptoKind {
+  none,
+  smimeSigned,
+  smimeEncrypted,
+  pgpMimeSigned,
+  pgpMimeEncrypted,
+  pgpInlineSigned,
+  pgpInlineEncrypted,
+}
+
+/// Cryptographic metadata observed during bounded MIME inspection.
+final class MailCryptoStatus {
+  const MailCryptoStatus({
+    this.kind = MailCryptoKind.none,
+    this.verified = false,
+    this.protocol,
+    this.micalg,
+    this.partPath,
+    this.signerIdentity,
+    this.keyId,
+    this.algorithm,
+    this.details,
+  });
+
+  static const none = MailCryptoStatus();
+
+  final MailCryptoKind kind;
+
+  /// Always `false` for pure MIME structure inspection until a cryptographic
+  /// verifier validates the signature against a trusted key/certificate store.
+  final bool verified;
+
+  /// Observed `protocol` parameter on `multipart/signed` / `multipart/encrypted`.
+  final String? protocol;
+
+  /// Observed `micalg` parameter on `multipart/signed` (e.g. `sha-256`).
+  final String? micalg;
+
+  /// MIME part path where the cryptographic envelope was observed.
+  final String? partPath;
+
+  /// Observed signer identity from embedded X.509 certificate CN/email (S/MIME)
+  /// or OpenPGP issuer metadata, when present. Never implies CA/WoT trust.
+  final String? signerIdentity;
+
+  /// Observed OpenPGP Key ID / fingerprint hex (or certificate identifier).
+  final String? keyId;
+
+  /// Observed digest or public-key algorithm (e.g. `SHA-256`, `RSA/SHA-256`).
+  final String? algorithm;
+
+  /// Human-readable cryptographic verification or decryption summary.
+  final String? details;
+
+  bool get isSigned =>
+      kind == MailCryptoKind.smimeSigned ||
+      kind == MailCryptoKind.pgpMimeSigned ||
+      kind == MailCryptoKind.pgpInlineSigned;
+
+  bool get isEncrypted =>
+      kind == MailCryptoKind.smimeEncrypted ||
+      kind == MailCryptoKind.pgpMimeEncrypted ||
+      kind == MailCryptoKind.pgpInlineEncrypted;
+}
+
 final class MailMessage {
   MailMessage({
     required this.raw,
     required this.envelope,
     this.body = const MailBody(),
     List<MailAttachment> attachments = const [],
+    this.cryptoStatus = MailCryptoStatus.none,
     this.localId,
     this.remoteIdentity,
   }) : attachments = List.unmodifiable(attachments);
@@ -130,6 +201,7 @@ final class MailMessage {
   final MailEnvelope envelope;
   final MailBody body;
   final List<MailAttachment> attachments;
+  final MailCryptoStatus cryptoStatus;
   final MailMessageId? localId;
   final MailRemoteIdentity? remoteIdentity;
 }

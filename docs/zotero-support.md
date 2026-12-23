@@ -18,6 +18,7 @@ The full implementation and validation record is preserved in
 | Refresh citations and build a bibliography | **Document** commands | Active citation fields in an editable DOCX |
 | Repair damaged citation or bibliography metadata | **Document → reference actions → Repair in Zotero…** | Running Zotero desktop and a complete, safely owned field |
 | Work from LibreOffice Writer | Open a supported native ODT, then save DOCX | Supported ODT subset |
+| Look up items or insert citations from a script or AI agent | `crispoffice doc zotero`, `doc cite` and the MCP tool `office_zotero` ([CLI](../packages/crispoffice_cli/README.md#zotero)) | Zotero desktop on the same computer, or a zotero.org library |
 
 ## Native desktop formatting
 

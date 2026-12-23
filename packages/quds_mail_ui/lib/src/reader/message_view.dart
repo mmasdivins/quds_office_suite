@@ -227,6 +227,10 @@ class _MailMessageViewState extends State<MailMessageView> {
 
   void _showFind() {
     widget.onFindRequested?.call(widget.controller);
+    // Matches can only be marked in the text view.
+    if (_isRich(widget.controller.presentation)) {
+      widget.controller.setContentMode(MailReaderContentMode.plain);
+    }
     _findInput.text = widget.controller.searchQuery;
     setState(() => _findVisible = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -543,6 +547,70 @@ class _MailMessageViewState extends State<MailMessageView> {
     );
   }
 
+  Widget _cryptoBadge(BuildContext context, MailCryptoStatus status) {
+    final theme = Theme.of(context);
+    final suffix = status.verified ? 'verified' : 'unverified';
+    final label = switch (status.kind) {
+      MailCryptoKind.smimeSigned => 'S/MIME signed ($suffix)',
+      MailCryptoKind.smimeEncrypted => 'S/MIME encrypted',
+      MailCryptoKind.pgpMimeSigned ||
+      MailCryptoKind.pgpInlineSigned => 'OpenPGP signed ($suffix)',
+      MailCryptoKind.pgpMimeEncrypted ||
+      MailCryptoKind.pgpInlineEncrypted => 'OpenPGP encrypted',
+      MailCryptoKind.none => '',
+    };
+    final details = [
+      if (status.signerIdentity != null) status.signerIdentity!,
+      if (status.keyId != null) 'key=${status.keyId!}',
+      if (status.algorithm != null) status.algorithm!,
+      if (status.protocol != null) status.protocol!,
+      if (status.micalg != null) 'micalg=${status.micalg!}',
+      if (status.details != null) status.details!,
+    ].join(' · ');
+    final icon = status.isEncrypted
+        ? Icons.lock_outline
+        : status.verified
+        ? Icons.verified_user_outlined
+        : Icons.gpp_maybe_outlined;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: Tooltip(
+          message: details.isEmpty ? label : '$label ($details)',
+          child: Container(
+            key: const ValueKey('mail-crypto-badge'),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.secondaryContainer.withValues(
+                alpha: .55,
+              ),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: theme.colorScheme.outlineVariant),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: 15,
+                  color: theme.colorScheme.onSecondaryContainer,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSecondaryContainer,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _actionsBar(BuildContext context, List<MailReaderAction> actions) {
     final controller = widget.controller;
     final result = controller.result;
@@ -588,8 +656,9 @@ class _MailMessageViewState extends State<MailMessageView> {
                   onSelected: (selection) {
                     final (openedResult, key, label) = selection;
                     if (!mounted ||
-                        !identical(openedResult, widget.controller.result))
+                        !identical(openedResult, widget.controller.result)) {
                       return;
+                    }
                     for (final action in prioritized) {
                       if (action.key == key && action.label == label) {
                         action.onPressed?.call();
@@ -857,8 +926,9 @@ class _MailMessageViewState extends State<MailMessageView> {
     if (!mounted ||
         mode == null ||
         !identical(widget.controller, controller) ||
-        !identical(controller.result, result))
+        !identical(controller.result, result)) {
       return;
+    }
     controller.setContentMode(mode);
     _focus.requestFocus();
   }
@@ -928,13 +998,12 @@ class _MailMessageViewState extends State<MailMessageView> {
                     ? null
                     : () => unawaited(_copy()),
               ),
-              if (!rich)
-                MailReaderAction(
-                  key: const ValueKey('mail-find'),
-                  icon: const Icon(Icons.search, size: 20),
-                  label: labels.findInMessage,
-                  onPressed: _showFind,
-                ),
+              MailReaderAction(
+                key: const ValueKey('mail-find'),
+                icon: const Icon(Icons.search, size: 20),
+                label: labels.findInMessage,
+                onPressed: _showFind,
+              ),
               if (result.original != null && widget.onOpenSource != null)
                 for (final view in MailSourceView.values)
                   MailReaderAction(
@@ -1026,6 +1095,10 @@ class _MailMessageViewState extends State<MailMessageView> {
                               ),
                             if (message != null && !presentation.rejected)
                               _metadata(context, message.envelope, labels),
+                            if (!presentation.rejected &&
+                                presentation.cryptoStatus.kind !=
+                                    MailCryptoKind.none)
+                              _cryptoBadge(context, presentation.cryptoStatus),
                             if ((_findVisible && !rich) ||
                                 controller.searchQuery.isNotEmpty)
                               Padding(
@@ -1235,16 +1308,18 @@ class _MailMessageViewState extends State<MailMessageView> {
                     onSelectionChanged: (content) {
                       if (!mounted ||
                           revision != controller.revision ||
-                          !identical(widget.controller, controller))
+                          !identical(widget.controller, controller)) {
                         return;
+                      }
                       final text = content?.plainText ?? '';
                       if (text.isNotEmpty &&
                           controller.activeSearchAttachment != null) {
                         controller.select(controller.selection);
                       }
                       if (_richSelectionRevision == revision &&
-                          _richSelection == text)
+                          _richSelection == text) {
                         return;
+                      }
                       setState(() {
                         _richSelectionRevision = revision;
                         _richSelection = text;

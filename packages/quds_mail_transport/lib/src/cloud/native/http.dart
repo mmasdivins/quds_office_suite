@@ -44,6 +44,7 @@ final class NativeMailCloudHttpTransport implements MailCloudHttpTransport {
       'graph.microsoft.com' =>
         uri.path == '/v1.0/me' ||
             uri.path.startsWith('/v1.0/me/') ||
+            uri.path == '/v1.0/users' ||
             uri.path.startsWith('/v1.0/users/') ||
             uri.path.startsWith('/v1.0/users('),
       'tasks.googleapis.com' =>
@@ -56,6 +57,15 @@ final class NativeMailCloudHttpTransport implements MailCloudHttpTransport {
                 _googleIdSegment(uri.pathSegments[3]) &&
                 (uri.pathSegments.length == 5 ||
                     _googleIdSegment(uri.pathSegments[5]))),
+      'www.googleapis.com' =>
+        uri.path == '/calendar/v3/users/me/calendarList' ||
+            uri.path.startsWith('/calendar/v3/calendars/'),
+      'people.googleapis.com' =>
+        uri.path == '/v1/people/me/connections' ||
+            uri.path == '/v1/people:createContact' ||
+            uri.path == '/v1/people:searchContacts' ||
+            uri.path == '/v1/people:searchDirectoryPeople' ||
+            uri.path.startsWith('/v1/people/'),
       'oauth2.googleapis.com' => uri.path == '/token' && !uri.hasQuery,
       'login.microsoftonline.com' =>
         RegExp(

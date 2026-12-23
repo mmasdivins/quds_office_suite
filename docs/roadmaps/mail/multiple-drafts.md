@@ -25,6 +25,35 @@ additional warning: deleting the local copy neither recalls a message nor
 establishes whether it was delivered. Sending or queuing one draft moves only
 that revision into the existing Outbox; its siblings remain editable.
 
+## Drafts in the mailbox (Exchange)
+
+With an Exchange account, a draft can be continued in Outlook or on the phone,
+and the other way round. Gmail, Microsoft 365 and IMAP drafts are still local.
+
+- **Save and close** also saves the draft to the mailbox's own Drafts folder.
+  Autosaves while typing stay on the device. A new message or reply that was
+  closed without a change is not uploaded.
+- Each local draft remembers the Exchange item ID and change key of its copy.
+  A later save creates the new copy first and then moves the previous one to
+  Deleted Items, but only if its change key is unchanged. A copy that was
+  edited elsewhere is never replaced or removed.
+- Sending, queuing, discarding or deleting the draft removes its unchanged copy
+  in the same way.
+- A message in the Drafts folder has **Continue draft**. If its version is the
+  one this device saved, the local draft opens, including recipient text that
+  is not an address yet. Otherwise the version from the mailbox opens. The older
+  local draft goes away if it had no further edits, and stays as a separate
+  draft if it had.
+- Bold, italic and links are kept. Pictures become attachments. Before opening
+  a draft with pictures, tables, lists or headings, the app says that changing
+  it here will replace it with a simplified version.
+- If the mailbox cannot be reached, the local draft is complete and the next
+  change is uploaded with the next save. If the connection breaks during an
+  upload, an additional copy can remain in the Drafts folder.
+
+The link is stored in version 4 of the draft record. Earlier app versions cannot
+read drafts that have such a link.
+
 ## Offline entry
 
 Before connecting, select a remembered IMAP account configured with explicit
@@ -46,8 +75,8 @@ them. The subsequent [verified-account increment](offline-accounts.md) records
 that exact metadata after a successful reconnect and adds credential-free
 **Drafts for connected accounts** for these accounts, EWS and cloud accounts.
 The original remembered-account entry still depends on selecting an unlocked
-credential record. Both entries provide local draft access; an offline inbox
-and provider-side Drafts synchronization remain separate work.
+credential record. Both entries provide local draft access and do not change
+copies in the mailbox.
 
 ## Storage and recovery contract
 
@@ -88,7 +117,7 @@ and broader regression results. No GitHub Actions queue is required.
 
 The next ordered boundaries are verified offline account metadata for the
 remaining providers, repository-driven mailbox/folder streams and durable
-commands, unified/offline inbox, provider-side draft synchronization, and the
+commands, unified/offline inbox, mailbox drafts for the other providers, and the
 remaining Outbox undo/scheduling workflows. [Outbox review and management](outbox-management.md) now adds atomic edit-copy, exact export and explicit uncertain closure. Rich HTML, signatures,
 templates, conversations, full-account search, rules, Calendar/People and
 installed/live-provider qualification remain open. This increment does not

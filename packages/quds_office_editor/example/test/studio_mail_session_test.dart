@@ -86,8 +86,10 @@ class _Client extends Fake implements mail.MailClient {
   final sentRecipients = <List<String>>[];
   final sentAppendToSent = <bool>[];
 
+  mail.Mailbox? _selectedMailbox;
+
   @override
-  mail.Mailbox get selectedMailbox => boxes.first;
+  mail.Mailbox get selectedMailbox => _selectedMailbox ?? boxes.first;
 
   @override
   mail.ImapClient get lowLevelIncomingMailClient => incoming;
@@ -116,7 +118,7 @@ class _Client extends Fake implements mail.MailClient {
     mail.QResyncParameters? qresync,
   }) async {
     selections++;
-    return mailbox;
+    return _selectedMailbox = mailbox;
   }
 
   @override

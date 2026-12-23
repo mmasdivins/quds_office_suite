@@ -967,7 +967,7 @@ void main() {
         mailbox.cancelGate = cancellation;
         await _press(tester, _icon(_strings.refresh));
         await _until(tester, () => mailbox.cancellations == 1);
-        expect(harness.providers.single.headers, 1);
+        expect(harness.providers.single.headers, 2);
         expect(mailbox.cancellationsFinished, 0);
 
         await _press(tester, _icon(_strings.close));
@@ -1268,7 +1268,7 @@ void main() {
           expect(mailbox.cancellationsFinished, 0);
           expect(harness.owner.closeCalls, 0);
           expect(harness.owner.closed, 0);
-          expect(harness.providers.single.headers, 1);
+          expect(harness.providers.single.headers, action == 'refresh' ? 2 : 1);
           expect(
             harness.providers.single.lease!.isCurrent,
             action == 'refresh',
@@ -1317,7 +1317,7 @@ void main() {
           expect(mailbox.cancellations, 1);
           expect(mailbox.watches, 1);
           expect(harness.owner.closeCalls, 0);
-          expect(harness.providers.single.headers, 1);
+          expect(harness.providers.single.headers, action == 'refresh' ? 2 : 1);
           expect(harness.providers, hasLength(1));
           expect(harness.authorizations, kind == MailProviderKind.ews ? 0 : 1);
           expect(harness.storeOpens, 1);

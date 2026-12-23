@@ -33,14 +33,6 @@ ppocrv6_ocr_context *ppocrv6_ocr_init(const char *, int);
 void ppocrv6_ocr_free(ppocrv6_ocr_context *);
 const char *ppocrv6_ocr_recognize_raw(ppocrv6_ocr_context *, const uint8_t *,
                                       int, int, int, int *);
-
-// Public ICU C ABI exported by macOS libicucore. The SDK ships its link
-// interface without the ICU headers.
-struct UBiDiTransform;
-UBiDiTransform *ubiditransform_open(int32_t *);
-void ubiditransform_close(UBiDiTransform *);
-uint32_t ubiditransform_transform(UBiDiTransform *, const uint16_t *, int32_t,
-    uint16_t *, int32_t, uint8_t, int, uint8_t, int, int, uint32_t, int32_t *);
 }
 
 namespace {
@@ -63,21 +55,6 @@ bool validBox(const ppocrv6_det::box &box, int width, int height) {
            box.x >= 0 && box.x < width && box.y >= 0 && box.y < height &&
            box.w >= 1 && box.w <= maxSide && box.h >= 1 && box.h <= maxSide;
 }
-}
-
-extern "C" int crispoffice_ocr_logical_rtl(const uint16_t *input, int length,
-                                        uint16_t *output, int capacity) {
-    if (!input || !output || length <= 0 || capacity < length) return 0;
-    constexpr int visual = 1, logical = 0, mirroringOn = 1;
-    constexpr uint8_t leftToRight = 0, rightToLeft = 1;
-    int32_t error = 0;
-    std::unique_ptr<UBiDiTransform, decltype(&ubiditransform_close)>
-        transform(ubiditransform_open(&error), ubiditransform_close);
-    if (!transform || error > 0) return 0;
-    const auto written = ubiditransform_transform(transform.get(), input, length,
-        output, capacity, leftToRight, visual, rightToLeft, logical, mirroringOn, 0, &error);
-    return error <= 0 && written <= static_cast<uint32_t>(capacity)
-        ? static_cast<int>(written) : 0;
 }
 
 extern "C" void *crispoffice_line_ocr_init(const char *detector, const char *recognizer,

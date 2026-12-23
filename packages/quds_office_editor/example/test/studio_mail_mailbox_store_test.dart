@@ -164,7 +164,8 @@ void main() {
         calls++;
         expect(remote, header.remote);
         expect(lease.account, source);
-        expect(budget.maxRawBytes, 512 * 1024);
+        // The same limit as opening the message by hand.
+        expect(budget.maxRawBytes, const MailReadBudget().maxRawBytes);
         return MailSuccess(_message(header));
       }
 
@@ -179,12 +180,12 @@ void main() {
     },
   );
 
-  test('automatic copies continue past saved and oversized messages', () async {
+  test('one pass saves the whole list past an oversized message', () async {
     final store = await open(MailProviderKind.ews);
     final source = _session('continued-prefetch');
     final live = capture(store, MailProviderKind.ews, source);
     final headers = [
-      for (var index = 0; index < 17; index++)
+      for (var index = 0; index < 50; index++)
         _header(MailProviderKind.ews, source, value: 'msg-$index'),
     ];
     await save(live, headers);
@@ -204,13 +205,78 @@ void main() {
     }
 
     await live.prefetchBodies(headers, fetch);
-    expect(requests, headers.take(12).map((header) => header.remote));
-    expect(await live.loadMessage(headers.last), isNull);
+    expect(requests, headers.map((header) => header.remote));
+    for (final header in headers.skip(1)) {
+      expect(await live.loadMessage(header), isNotNull);
+    }
     await save(live, headers);
     requests.clear();
     await live.prefetchBodies(headers, fetch);
-    expect(requests, headers.skip(12).map((header) => header.remote));
-    expect(await live.loadMessage(headers.last), isNotNull);
+    expect(requests, isEmpty);
+  });
+
+  test('a message the server cannot deliver does not hold up others', () async {
+    final store = await open(MailProviderKind.ews);
+    final source = _session('undeliverable');
+    final live = capture(store, MailProviderKind.ews, source);
+    final headers = [
+      for (var index = 0; index < 4; index++)
+        _header(MailProviderKind.ews, source, value: 'msg-$index'),
+    ];
+    await save(live, headers);
+    final requests = <MailRemoteIdentity>[];
+    Future<MailResult<MailMessage>> fetch(
+      MailRemoteIdentity identity,
+      MailReadBudget budget,
+      MailOperationLease lease,
+    ) async {
+      requests.add(identity);
+      if (identity == headers.first.remote) {
+        return const MailFailure(
+          MailProblem(
+            MailProblemCode.unavailable,
+            retryAfter: Duration(milliseconds: 1),
+          ),
+        );
+      }
+      return MailSuccess(
+        _message(headers.firstWhere((header) => header.remote == identity)),
+      );
+    }
+
+    await live.prefetchBodies(headers, fetch);
+    expect(requests, headers.map((header) => header.remote));
+    for (final header in headers.skip(1)) {
+      expect(await live.loadMessage(header), isNotNull);
+    }
+    final late = _header(MailProviderKind.ews, source, value: 'msg-late');
+    headers.add(late);
+    await save(live, headers);
+    requests.clear();
+    await live.prefetchBodies(headers, fetch);
+    expect(requests, [late.remote, headers.first.remote]);
+  });
+
+  test('automatic copies stop while the server is unreachable', () async {
+    final store = await open(MailProviderKind.ews);
+    final source = _session('unreachable');
+    final live = capture(store, MailProviderKind.ews, source);
+    final headers = [
+      for (var index = 0; index < 20; index++)
+        _header(MailProviderKind.ews, source, value: 'msg-$index'),
+    ];
+    await save(live, headers);
+    var attempts = 0;
+    await live.prefetchBodies(headers, (_, _, _) async {
+      attempts++;
+      return const MailFailure(
+        MailProblem(
+          MailProblemCode.unavailable,
+          retryAfter: Duration(milliseconds: 1),
+        ),
+      );
+    });
+    expect(attempts, 2);
   });
 
   test(

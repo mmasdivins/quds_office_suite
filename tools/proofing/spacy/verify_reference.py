@@ -14,7 +14,7 @@ import sys
 
 from export_reference import (
     FEATURES, NUMERICAL_POLICY, PIPELINE, ROW_COUNTS, RUNTIME, SCHEMA,
-    WHEEL_SHA256, WHEEL_SIZE, coordinate_maps, load_cases,
+    WHEEL_SHA256, WHEEL_SIZE, coordinate_maps, fixture_directory, load_cases,
 )
 
 
@@ -43,6 +43,7 @@ def safe_path(root: Path, path: str) -> Path:
     relative = PurePosixPath(path)
     require(not relative.is_absolute() and str(relative) == path and ".." not in relative.parts,
             "Unsafe reference member path")
+    relative = PurePosixPath(*map(fixture_directory, relative.parts))
     result = root.joinpath(*relative.parts)
     require(result.is_relative_to(root), "Reference path escapes root")
     require(all(not root.joinpath(*relative.parts[:i]).is_symlink() for i in range(1, len(relative.parts) + 1)),
@@ -125,8 +126,8 @@ def verify(directory: Path, cases_path: Path | None = None) -> dict:
         require({f["path"] for f in entry["files"]} == {f"{ident}/case.json", f"{ident}/traces.f32"}, "Case payload inventory differs")
         for member in entry["files"]:
             checked_bytes(root, member)
-            retained.add(member["path"])
-        case = read_json(root / ident / "case.json")
+            retained.add(safe_path(root, member["path"]).relative_to(root).as_posix())
+        case = read_json(safe_path(root, f"{ident}/case.json"))
         require(case["schema"] == SCHEMA and case["case"]["id"] == ident, "Case identity differs")
         if expected_cases is not None:
             require(case["case"] == expected_cases[ident], "Case input differs from frozen text")
@@ -174,7 +175,7 @@ def verify(directory: Path, cases_path: Path | None = None) -> dict:
         expected = stage_shapes(count, len(steps))
         require(set(case["traces"]) == set(expected), "Required numeric stage inventory differs")
         require(len(expected) == entry["trace_stages"], "Stage denominator differs")
-        payload = (root / ident / "traces.f32").read_bytes()
+        payload = safe_path(root, f"{ident}/traces.f32").read_bytes()
         intervals = []
         for name, descriptor in case["traces"].items():
             require(descriptor["file"] == "traces.f32" and descriptor["dtype"] == "float32-le" and descriptor["order"] == "C",
@@ -200,7 +201,7 @@ def verify(directory: Path, cases_path: Path | None = None) -> dict:
         steps_total += len(steps)
     require(tokens_total > 0 and tokens_total == manifest["token_count"], "Zero/mismatched token denominator")
     require(stages_total == manifest["trace_stage_count"] and steps_total == manifest["parser_step_count"], "Stage/parser totals differ")
-    actual = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()}
+    actual = {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
     require(actual == retained, "Missing or unexpected files in reference bundle")
     return {"status": "verified", "scope": "reference integrity only", "split": manifest["split"],
             "cases": len(seen), "tokens": tokens_total, "trace_stages": stages_total, "parser_steps": steps_total,
