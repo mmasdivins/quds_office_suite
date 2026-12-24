@@ -6140,11 +6140,14 @@ class WordEditorController extends OfficeController {
     final split = WmlClone.splitInlines(para, index);
     // Word gives the inserted paragraph mark the format in effect at the
     // caret, so typing inside the new paragraph continues bold, size, font
-    // and color, and an empty line keeps the same metrics. An imported
-    // paragraph already carries its authored mark; preserve that one.
+    // and color, and an empty line keeps the same metrics. The authored mark
+    // of an imported paragraph only stays with text that moves down with it.
+    final WmlRunProps? continued = _continuedFormat(para, index);
     final WmlRunProps mark =
-        para.properties.importedParagraphMark?.copy() ??
-        WmlRunEdit.propsAt(para, index == 0 ? 0 : index - 1).copy();
+        (continued ??
+                para.properties.importedParagraphMark ??
+                WmlRunEdit.propsAt(para, index == 0 ? 0 : index - 1))
+            .copy();
     // Keep both the inserted paragraph and its story stable across history.
     // Later commands hold this paragraph, even after focus moves to the body.
     final WmlParagraph next = WmlParagraph(
@@ -6153,7 +6156,9 @@ class WordEditorController extends OfficeController {
         ..listRestart = null
         ..pageBreakBefore = pageBreakBefore
         ..columnBreakBefore = columnBreakBefore
-        ..importedParagraphMark = mark,
+        ..importedParagraphMark = mark
+        ..paragraphMarkEdited =
+            continued != null || para.properties.paragraphMarkEdited,
       inlines: split.tail.isEmpty
           ? <WmlInline>[WmlRun()]
           : _cloneInlinesFrom(split.tail),
@@ -6187,6 +6192,16 @@ class WordEditorController extends OfficeController {
     caret.paragraphIndex++;
     caret.logicalIndex = 0;
     caret.collapseSelection();
+  }
+
+  /// Format that a new paragraph continues when Enter is pressed at the end of
+  /// ordinary text. Links, note marks and fields do not extend past themselves.
+  static WmlRunProps? _continuedFormat(WmlParagraph paragraph, int index) {
+    if (index == 0 || index < paragraph.text.length) return null;
+    final last = paragraph.inlines.whereType<WmlRun>().lastWhere(
+      (run) => run.text.isNotEmpty,
+    );
+    return last.isAtomic || last.hyperlink != null ? null : last.properties;
   }
 
   /// Re-resolves native list labels after a structural paragraph edit.
@@ -6411,6 +6426,16 @@ class WordEditorController extends OfficeController {
     final Map<int, List<WmlInline>> before = <int, List<WmlInline>>{
       for (int p = startPara; p <= endPara; p++) p: _cloneInlines(paras[p]),
     };
+    // An empty paragraph has no text to format: its mark holds the format of
+    // the text typed there next.
+    final marks = <int, ({WmlRunProps? mark, bool edited})>{
+      for (int p = startPara; p <= endPara; p++)
+        if (paras[p].text.isEmpty)
+          p: (
+            mark: paras[p].properties.importedParagraphMark?.copy(),
+            edited: paras[p].properties.paragraphMarkEdited,
+          ),
+    };
     commands.commit(
       _CallbackCommand(
         executeFn: () {
@@ -6419,6 +6444,15 @@ class WordEditorController extends OfficeController {
             para.inlines
               ..clear()
               ..addAll(_cloneInlinesFrom(before[p]!));
+            if (marks[p] case final saved?) {
+              para.properties.importedParagraphMark = saved.mark?.copy();
+              final WmlRunProps props = WmlRunEdit.propsAt(para, 0);
+              update(props);
+              para.properties
+                ..importedParagraphMark = props.copy()
+                ..paragraphMarkEdited = true;
+              continue;
+            }
             final int from = p == startPara ? startIdx : 0;
             final int to = p == endPara ? endIdx : para.text.length;
             WmlRunEdit.applyRange(para, from, to, update);
@@ -6429,6 +6463,11 @@ class WordEditorController extends OfficeController {
             paras[p].inlines
               ..clear()
               ..addAll(_cloneInlinesFrom(before[p]!));
+            if (marks[p] case final saved?) {
+              paras[p].properties
+                ..importedParagraphMark = saved.mark?.copy()
+                ..paragraphMarkEdited = saved.edited;
+            }
           }
         },
       ),
@@ -10985,6 +11024,12 @@ class WordEditorController extends OfficeController {
     final widths = fitPage
         ? List<double>.filled(cols, sectionAtCaret.narrowestColumnWidth / cols)
         : columnWidths;
+    // Cells continue the format of the text before the table, as Word does.
+    final host = _activeParagraph;
+    final format =
+        _continuedFormat(host, host.text.length) ??
+        host.properties.importedParagraphMark ??
+        WmlRunEdit.propsAt(host, 0);
     final table = WmlTable(
       grid: widths == null
           ? List<double>.filled(cols, 96, growable: true)
@@ -10999,7 +11044,14 @@ class WordEditorController extends OfficeController {
                   width: widths?[c],
                   blocks: <WmlBlock>[
                     WmlParagraph(
-                      inlines: [WmlRun(text: cellText?.call(r, c) ?? '')],
+                      properties: WmlParagraphProps()
+                        ..importedParagraphMark = format.copy(),
+                      inlines: [
+                        WmlRun(
+                          text: cellText?.call(r, c) ?? '',
+                          properties: format.copy(),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -11007,9 +11059,26 @@ class WordEditorController extends OfficeController {
           ),
       ],
     );
+    // Without a paragraph below, there is nowhere to type after a table that
+    // ends the body. Content controls keep only what was inserted in them.
+    final slot = _topLevelInsertSlot();
+    final atEnd =
+        slot == null ||
+        (slot.index + 1 >= slot.parent.length &&
+            document.sections.any((s) => identical(s.blocks, slot.parent)));
     _insertBlocksAfterCurrent(
-      <WmlBlock>[table],
-      placeCaret: focusFirstCell ? () => _placeCaretInTable(table, 0, 0) : null,
+      <WmlBlock>[
+        table,
+        if (atEnd)
+          WmlParagraph(
+            properties: WmlParagraphProps()
+              ..importedParagraphMark = format.copy(),
+            inlines: [WmlRun()],
+          ),
+      ],
+      placeCaret: () => focusFirstCell
+          ? _placeCaretInTable(table, 0, 0)
+          : _placeCaretAtEndOf(<WmlBlock>[table]),
     );
   }
 

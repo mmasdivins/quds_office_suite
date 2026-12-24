@@ -1707,6 +1707,7 @@ void main() {
       '',
       'Name\tCity',
       'Ada\tZürich',
+      '',
     ]);
     controller.undo();
     expect(_table(controller), same(table));
@@ -1714,7 +1715,12 @@ void main() {
     final bytes = controller.saveBytes();
     final reopened = WordDeserializer().readBytes(bytes);
     final rows = reopened.sections.single.blocks.whereType<WmlParagraph>();
-    expect(rows.map((row) => row.text), ['', 'Name\tCity', 'Ada\tZürich']);
+    expect(rows.map((row) => row.text), [
+      '',
+      'Name\tCity',
+      'Ada\tZürich',
+      '',
+    ]);
     expect((rows.elementAt(1).inlines.first as WmlRun).properties.bold, isTrue);
     if (Platform.environment['CRISP_WRITER_CONVERSION_FIXTURE']
         case final path?) {

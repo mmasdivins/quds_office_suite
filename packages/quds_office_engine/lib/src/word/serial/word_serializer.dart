@@ -1352,6 +1352,7 @@ class WordSerializer {
       // Section properties are owned by the current section plan. Let the
       // normal merge remove old section XML and emit its current replacement.
       if (sectionBreak == null &&
+          !p.paragraphMarkEdited &&
           !source.contains('sectPr') &&
           current.entries.every(
             (entry) => imported[entry.key] == entry.value,
@@ -1367,12 +1368,12 @@ class WordSerializer {
       }
       final XmlWriter generated = XmlWriter();
       _writeFullPPr(generated, p, sectionBreak: sectionBreak);
-      WordPropertyIo.preserve(
-        XmlDocument.parse(generated.toXml()).root!,
-        source,
-        imported,
-        current,
-      ).writeTo(w);
+      final full = XmlDocument.parse(generated.toXml()).root!;
+      final merged = WordPropertyIo.preserve(full, source, imported, current);
+      if (p.paragraphMarkEdited) {
+        WordPropertyIo.mergeParagraphMark(merged, full);
+      }
+      merged.writeTo(w);
       return;
     }
     _writeFullPPr(w, p, sectionBreak: sectionBreak);

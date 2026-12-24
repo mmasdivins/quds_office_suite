@@ -374,6 +374,10 @@ class WmlParagraphProps {
   /// This is not an extra visible run or an editable text character.
   WmlRunProps? importedParagraphMark;
 
+  /// Whether an edit replaced the format in [importedParagraphMark], so a
+  /// sparse export must write it over the source mark.
+  bool paragraphMarkEdited = false;
+
   /// Whether the source separately styled the mark from its paragraph text.
   bool hasExplicitParagraphMark = false;
 
@@ -624,6 +628,7 @@ class WmlParagraphProps {
         ..odtListItem = odtListItem
         ..importedParagraphMark = importedParagraphMark?.copy()
         ..hasExplicitParagraphMark = hasExplicitParagraphMark
+        ..paragraphMarkEdited = paragraphMarkEdited
         ..importedValues = switch (importedValues) {
           final _ImportedValues values when values._edited == null =>
             _ImportedValues(values._baseline),

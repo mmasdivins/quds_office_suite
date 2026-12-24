@@ -318,6 +318,50 @@ abstract final class WordPropertyIo {
     return result;
   }
 
+  /// Writes the edited paragraph-mark format of [generated] over [result].
+  /// Revision marks, languages and unknown source properties survive.
+  static void mergeParagraphMark(XmlElement result, XmlElement generated) {
+    final edited = generated.firstChild('rPr');
+    if (edited == null) return;
+    var mark = result.firstChild('rPr', namespaceUri: OfficeNamespaces.w);
+    if (mark == null) {
+      mark = XmlElement(
+        localName: 'rPr',
+        prefix: 'w',
+        namespaceUri: OfficeNamespaces.w,
+      );
+      result.addChild(mark);
+    }
+    const owned = {
+      'rStyle',
+      'rFonts',
+      'b',
+      'i',
+      'caps',
+      'smallCaps',
+      'strike',
+      'color',
+      'kern',
+      'position',
+      'sz',
+      'highlight',
+      'u',
+      'shd',
+      'vertAlign',
+    };
+    mark.children.removeWhere(
+      (n) =>
+          n is XmlElement &&
+          owned.contains(n.localName) &&
+          _wordName(n.namespaceUri, n.prefix),
+    );
+    for (final child in edited.childElements.toList()) {
+      if (owned.contains(child.localName)) _appendGenerated(mark, child);
+    }
+    orderChildren(mark);
+    orderChildren(result);
+  }
+
   static void _preserveOdtScriptProjection(
     XmlElement result,
     XmlElement generated,
