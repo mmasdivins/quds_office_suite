@@ -3031,7 +3031,12 @@ class WordEditorController extends OfficeController {
       return;
     }
     final next = _navigableBodyLineAtOffset(layout, current.position, delta);
-    if (next == null) return;
+    if (next == null) {
+      if (delta > 0 && !extend && _caretIsInFinalTable) {
+        continueBelowFinalTable();
+      }
+      return;
+    }
     if (!extend) {
       final WmlVisual? between = _visualBetweenLines(current.line, next);
       if (between != null) {
@@ -11025,11 +11030,7 @@ class WordEditorController extends OfficeController {
         ? List<double>.filled(cols, sectionAtCaret.narrowestColumnWidth / cols)
         : columnWidths;
     // Cells continue the format of the text before the table, as Word does.
-    final host = _activeParagraph;
-    final format =
-        _continuedFormat(host, host.text.length) ??
-        host.properties.importedParagraphMark ??
-        WmlRunEdit.propsAt(host, 0);
+    final format = _formatAfter(_activeParagraph);
     final table = WmlTable(
       grid: widths == null
           ? List<double>.filled(cols, 96, growable: true)
@@ -11059,27 +11060,64 @@ class WordEditorController extends OfficeController {
           ),
       ],
     );
-    // Without a paragraph below, there is nowhere to type after a table that
-    // ends the body. Content controls keep only what was inserted in them.
+    // Without a paragraph right below, there is nowhere to type after the
+    // table. Content controls keep only what was inserted in them.
     final slot = _topLevelInsertSlot();
-    final atEnd =
+    final needsLine =
         slot == null ||
-        (slot.index + 1 >= slot.parent.length &&
+        (slot.parent.elementAtOrNull(slot.index + 1) is! WmlParagraph &&
             document.sections.any((s) => identical(s.blocks, slot.parent)));
     _insertBlocksAfterCurrent(
-      <WmlBlock>[
-        table,
-        if (atEnd)
-          WmlParagraph(
-            properties: WmlParagraphProps()
-              ..importedParagraphMark = format.copy(),
-            inlines: [WmlRun()],
-          ),
-      ],
+      <WmlBlock>[table, if (needsLine) _emptyParagraph(format)],
       placeCaret: () => focusFirstCell
           ? _placeCaretInTable(table, 0, 0)
           : _placeCaretAtEndOf(<WmlBlock>[table]),
     );
+  }
+
+  static WmlParagraph _emptyParagraph(WmlRunProps format) => WmlParagraph(
+    properties: WmlParagraphProps()..importedParagraphMark = format.copy(),
+    inlines: [WmlRun()],
+  );
+
+  /// Format that new content placed after [paragraph] starts with.
+  static WmlRunProps _formatAfter(WmlParagraph paragraph) =>
+      _continuedFormat(paragraph, paragraph.text.length) ??
+      paragraph.properties.importedParagraphMark ??
+      WmlRunEdit.propsAt(paragraph, 0);
+
+  bool get _caretIsInFinalTable {
+    if (isEditingHeaderFooter || isEditingComment) return false;
+    final table = WordTree.finalTable(document);
+    return table != null &&
+        WmlClone.paragraphsOf(
+          table,
+        ).any((paragraph) => identical(paragraph, _activeParagraph));
+  }
+
+  /// Adds a line below a table that ends the document and moves the caret
+  /// there. Without that line, text cannot continue after the table.
+  void continueBelowFinalTable() {
+    if (!config.allowsMutation || WordTree.finalTable(document) == null) {
+      return;
+    }
+    final blocks = document.sections.last.blocks;
+    final before = blocks.whereType<WmlParagraph>().lastOrNull;
+    final line = _emptyParagraph(
+      before == null ? activeRunProps : _formatAfter(before),
+    );
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () => blocks.add(line),
+        undoFn: () => blocks.remove(line),
+      ),
+    );
+    _placeCaretAtEndOf(<WmlBlock>[line]);
+    caret.resetBlink();
+    relayout();
+    _keepBodyCaretInView();
+    _syncImeSelection();
+    notifyListeners();
   }
 
   /// insertPicture API.

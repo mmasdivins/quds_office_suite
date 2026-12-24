@@ -116,6 +116,16 @@ abstract final class WordTree {
     return null;
   }
 
+  /// The table that ends the document body, with no paragraph after it.
+  static WmlTable? finalTable(WmlDocument document) {
+    if (document.sections.isEmpty) return null;
+    var last = document.sections.last.blocks.lastOrNull;
+    while (last is WmlContentControlBlock) {
+      last = last.blocks.lastOrNull;
+    }
+    return last is WmlTable ? last : null;
+  }
+
   /// The current flow host in the body or an editable note block story.
   static ({List<WmlBlock> parent, int index})? flowHost(
     WmlDocument document,

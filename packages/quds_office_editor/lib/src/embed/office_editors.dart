@@ -1862,6 +1862,8 @@ class _QudsWordEditorState extends State<QudsWordEditor>
                                   onContextMenu: _showWordContext,
                                   onReviewTap: _showInlineReview,
                                   onInsertTableRowAt: _c.insertTableRowAt,
+                                  onTapBelowFinalTable:
+                                      _c.continueBelowFinalTable,
                                   onInsertTableColumnAt: _c.insertTableColumnAt,
                                   onBeginTableResize: _c.beginTableResize,
                                   onPreviewTableColumnWidth:

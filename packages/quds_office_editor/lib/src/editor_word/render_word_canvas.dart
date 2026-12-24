@@ -72,6 +72,7 @@ class WordCanvas extends LeafRenderObjectWidget {
     this.onContextMenu,
     this.onReviewTap,
     this.onInsertTableRowAt,
+    this.onTapBelowFinalTable,
     this.onInsertTableColumnAt,
     this.onBeginTableResize,
     this.onPreviewTableColumnWidth,
@@ -234,6 +235,9 @@ class WordCanvas extends LeafRenderObjectWidget {
   /// Function API.
   final void Function(WmlTable table, int index)? onInsertTableRowAt;
 
+  /// Called for a click below a table that ends the document.
+  final VoidCallback? onTapBelowFinalTable;
+
   /// Function API.
   final void Function(WmlTable table, int index)? onInsertTableColumnAt;
 
@@ -364,6 +368,7 @@ class WordCanvas extends LeafRenderObjectWidget {
       onContextMenu: onContextMenu,
       onReviewTap: onReviewTap,
       onInsertTableRowAt: onInsertTableRowAt,
+      onTapBelowFinalTable: onTapBelowFinalTable,
       onInsertTableColumnAt: onInsertTableColumnAt,
       onBeginTableResize: onBeginTableResize,
       onPreviewTableColumnWidth: onPreviewTableColumnWidth,
@@ -453,6 +458,7 @@ class WordCanvas extends LeafRenderObjectWidget {
       ..onContextMenu = onContextMenu
       ..onReviewTap = onReviewTap
       ..onInsertTableRowAt = onInsertTableRowAt
+      ..onTapBelowFinalTable = onTapBelowFinalTable
       ..onInsertTableColumnAt = onInsertTableColumnAt
       ..onBeginTableResize = onBeginTableResize
       ..onPreviewTableColumnWidth = onPreviewTableColumnWidth
@@ -590,6 +596,7 @@ class RenderWordCanvas extends RenderBox
     this.onContextMenu,
     this.onReviewTap,
     this.onInsertTableRowAt,
+    this.onTapBelowFinalTable,
     this.onInsertTableColumnAt,
     this.onBeginTableResize,
     this.onPreviewTableColumnWidth,
@@ -749,6 +756,9 @@ class RenderWordCanvas extends RenderBox
 
   /// Function API.
   void Function(WmlTable table, int index)? onInsertTableRowAt;
+
+  /// Called for a click below a table that ends the document.
+  VoidCallback? onTapBelowFinalTable;
 
   /// Function API.
   void Function(WmlTable table, int index)? onInsertTableColumnAt;
@@ -2749,6 +2759,12 @@ class RenderWordCanvas extends RenderBox
     onSelectFrame?.call(null);
     onSelectEquation?.call(null, null, null);
     onSelectTable?.call(null);
+    if (!extend && _isBelowFinalTable(page, local)) {
+      onTapBelowFinalTable!();
+      markNeedsPaint();
+      onChanged?.call();
+      return;
+    }
     _placeCaret(window, extend: extend, notify: false);
     if (!extend) {
       final String text = _paragraphText();
@@ -2760,6 +2776,25 @@ class RenderWordCanvas extends RenderBox
     }
     markNeedsPaint();
     onChanged?.call();
+  }
+
+  bool _isBelowFinalTable(int page, Offset local) {
+    if (onTapBelowFinalTable == null ||
+        !config.allowsMutation ||
+        _editingHeaderFooter ||
+        storyParagraphs != null ||
+        page != laidOut.pages.length - 1) {
+      return false;
+    }
+    final table = WordTree.finalTable(document);
+    if (table == null) return false;
+    double? bottom;
+    for (final box in laidOut.pages[page].frames) {
+      if (!identical(box.table, table)) continue;
+      final end = box.y + box.height;
+      if (bottom == null || end > bottom) bottom = end;
+    }
+    return bottom != null && local.dy > bottom;
   }
 
   int _countTap(Offset window) {
