@@ -6259,35 +6259,10 @@ class RenderWordCanvas extends RenderBox
       canvas.scale(line.horizontalScale, 1);
     }
     final offset = scaled ? Offset.zero : Offset(paintX, top);
-    if (first.underline == WmlUnderline.single ||
-        first.underline == WmlUnderline.thick) {
-      PaintRunText.paintUnderlined(
-        canvas,
-        offset,
-        decorated: painter,
-        text: text,
-        first: first,
-        themeFamily: _theme.fontFamily,
-        color: ink,
-      );
-      // paintUnderlined clips its decoration to the band below the baseline,
-      // which drops the strikethrough line: draw it on top.
-      if (first.strike) {
-        final baseline = painter.computeDistanceToActualBaseline(
-          TextBaseline.alphabetic,
-        );
-        final y = offset.dy + baseline - first.fontSize * 0.3;
-        canvas.drawLine(
-          Offset(offset.dx, y),
-          Offset(offset.dx + painter.width, y),
-          Paint()
-            ..color = ink
-            ..strokeWidth = (first.fontSize * 0.06).clamp(0.5, 4.0),
-        );
-      }
-    } else {
-      painter.paint(canvas, offset);
-    }
+    // Underline and strikethrough are part of the painter. Do not cut gaps for
+    // the descenders with BlendMode.clear: Impeller, the default renderer on
+    // Windows, then erases the whole underline of small text.
+    painter.paint(canvas, offset);
     if (scaled) canvas.restore();
   }
 

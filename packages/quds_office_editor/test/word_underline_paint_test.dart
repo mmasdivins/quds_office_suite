@@ -1,102 +1,81 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/painting.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
 
+// Run it with --enable-impeller too: Impeller, the default renderer on Windows,
+// used to erase the whole underline of small text while Skia painted it.
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(OfficeHostFonts.ensureRegistered);
-  for (final scale in [1.0, 2.0]) {
-    test(
-      'underline gaps preserve glyph ink and geometry at scale $scale',
-      () async {
-        const text = 'Hyperlink typography gypq';
-        final document = WmlDocument.empty(text: text);
-        document.paragraphs.single.inlines
-            .whereType<WmlRun>()
-            .single
-            .properties = WmlRunProps(
-          fontSizeHalfPoints: 48,
-          underline: WmlUnderline.single,
-        );
-        final controller = WordEditorController(document: document);
-        addTearDown(controller.dispose);
-        final first =
-            controller.documentLaidOut.pages.first.lines.first.glyphs.first;
-        final painter = PaintRunText.painterFor(
-          text: text,
-          first: first,
-          color: const Color(0xFF0066CC),
-          decoration: TextDecoration.underline,
-        )..layout();
-        addTearDown(painter.dispose);
-        final baseline = painter.computeDistanceToActualBaseline(
-          TextBaseline.alphabetic,
-        );
-        Future<ui.Image> render(bool gaps) async {
-          final recorder = ui.PictureRecorder();
-          final canvas = Canvas(recorder)..scale(scale);
-          canvas.drawColor(const Color(0xFFFFFFFF), BlendMode.src);
-          if (gaps) {
-            PaintRunText.paintUnderlined(
-              canvas,
-              const Offset(10, 10),
-              decorated: painter,
-              text: text,
-              first: first,
-              color: const Color(0xFF0066CC),
-            );
-          } else {
-            painter.paint(canvas, const Offset(10, 10));
-          }
-          final picture = recorder.endRecording();
-          final result = await picture.toImage(
-            (400 * scale).toInt(),
-            (65 * scale).toInt(),
-          );
-          picture.dispose();
-          return result;
-        }
 
-        final before = await render(false);
-        final after = await render(true);
-        final oldPixels = (await before.toByteData(
-          format: ui.ImageByteFormat.rawRgba,
-        ))!.buffer.asUint8List();
-        final newPixels = (await after.toByteData(
-          format: ui.ImageByteFormat.rawRgba,
-        ))!.buffer.asUint8List();
-        final above = ((10 + baseline - 1) * scale).floor() * before.width * 4;
-        expect(newPixels.take(above), orderedEquals(oldPixels.take(above)));
-        var oldInk = 0;
-        var newInk = 0;
-        for (var i = above; i < oldPixels.length; i += 4) {
-          if (oldPixels[i] < 128) oldInk++;
-          if (newPixels[i] < 128) newInk++;
+  const text = 'Hyperlink typography gypq';
+
+  for (final points in [8, 11, 24]) {
+    testWidgets('underlining a selection paints a line at $points pt', (
+      tester,
+    ) async {
+      final controller = WordEditorController(
+        document: WmlDocument.empty(text: text),
+      );
+      addTearDown(controller.dispose);
+
+      Future<({int width, Uint8List rgba})> render() async {
+        final key = UniqueKey();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Align(
+              alignment: Alignment.topLeft,
+              child: RepaintBoundary(
+                key: key,
+                child: SizedBox(
+                  width: 800,
+                  height: 500,
+                  child: QudsWordEditor(controller: controller),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(key),
+        );
+        return (await tester.runAsync(() async {
+          final image = await boundary.toImage();
+          final data = await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          );
+          final result = (width: image.width, rgba: data!.buffer.asUint8List());
+          image.dispose();
+          return result;
+        }))!;
+      }
+
+      controller.caret
+        ..selectionAnchorParagraph = 0
+        ..selectionAnchor = 0
+        ..paragraphIndex = 0
+        ..logicalIndex = text.length;
+      controller.applyRunFormat((p) => p.fontSizeHalfPoints = points * 2);
+      final before = await render();
+      controller.applyRunFormat((p) => p.underline = WmlUnderline.single);
+      final after = await render();
+
+      // Longest row of pixels that underlining made darker.
+      var longest = 0;
+      for (var row = 0; row < after.rgba.length; row += after.width * 4) {
+        var darker = 0;
+        for (var i = row; i < row + after.width * 4; i += 4) {
+          if (before.rgba[i] - after.rgba[i] > 40) darker++;
         }
-        expect(newInk, greaterThan(0));
-        expect(
-          newInk,
-          lessThan(oldInk),
-          reason: 'Descenders need visible gaps in the underline',
-        );
-        final output = Directory('build/underline-preview')
-          ..createSync(recursive: true);
-        File('${output.path}/before-$scale.png').writeAsBytesSync(
-          (await before.toByteData(
-            format: ui.ImageByteFormat.png,
-          ))!.buffer.asUint8List(),
-        );
-        File('${output.path}/after-$scale.png').writeAsBytesSync(
-          (await after.toByteData(
-            format: ui.ImageByteFormat.png,
-          ))!.buffer.asUint8List(),
-        );
-        before.dispose();
-        after.dispose();
-      },
-    );
+        if (darker > longest) longest = darker;
+      }
+      final glyphs = controller.documentLaidOut.pages.first.lines.first.glyphs;
+      final width = glyphs.last.x + glyphs.last.advance - glyphs.first.x;
+      expect(longest, greaterThan(width * 0.8));
+    });
   }
 }

@@ -291,7 +291,6 @@ abstract final class PaintRunText {
     TextDecoration? decoration,
     TextDecorationStyle? decorationStyle,
     double? decorationThickness,
-    Paint? foreground,
   }) {
     return TextPainter(
       text: TextSpan(
@@ -309,8 +308,7 @@ abstract final class PaintRunText {
           fontFeatures: first.kerning
               ? null
               : const [ui.FontFeature.disable('kern')],
-          color: foreground == null ? color : null,
-          foreground: foreground,
+          color: color,
           decoration: decoration,
           decorationStyle: decorationStyle,
           decorationThickness: decorationThickness,
@@ -320,69 +318,6 @@ abstract final class PaintRunText {
       textDirection: directionFor(bidiLevel: first.glyph.level, text: text),
       maxLines: 1,
     );
-  }
-
-  /// Keep native font underline metrics, with gaps around descender ink.
-  /// Glyphs themselves are painted exactly once, preserving their antialiasing.
-  static void paintUnderlined(
-    Canvas canvas,
-    Offset offset, {
-    required TextPainter decorated,
-    required String text,
-    required LaidOutGlyph first,
-    String? themeFamily,
-    Color? color,
-  }) {
-    final plain = painterFor(
-      text: text,
-      first: first,
-      themeFamily: themeFamily,
-      color: color,
-    );
-    try {
-      plain.layout();
-      final baseline = plain.computeDistanceToActualBaseline(
-        TextBaseline.alphabetic,
-      );
-      final band = Rect.fromLTRB(
-        offset.dx - first.fontSize,
-        offset.dy + baseline,
-        offset.dx + decorated.width + first.fontSize,
-        offset.dy + decorated.height + first.fontSize,
-      );
-      canvas.save();
-      try {
-        canvas.clipRect(band);
-        canvas.saveLayer(band, Paint());
-        try {
-          decorated.paint(canvas, offset);
-          for (final style in [PaintingStyle.fill, PaintingStyle.stroke]) {
-            final mask = painterFor(
-              text: text,
-              first: first,
-              themeFamily: themeFamily,
-              foreground: Paint()
-                ..blendMode = BlendMode.clear
-                ..style = style
-                ..strokeWidth = first.fontSize * 0.04,
-            );
-            try {
-              mask.layout();
-              mask.paint(canvas, offset);
-            } finally {
-              mask.dispose();
-            }
-          }
-        } finally {
-          canvas.restore();
-        }
-      } finally {
-        canvas.restore();
-      }
-      plain.paint(canvas, offset);
-    } finally {
-      plain.dispose();
-    }
   }
 
   static final Map<String, double> _advanceCache = <String, double>{};
