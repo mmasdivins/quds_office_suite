@@ -131,7 +131,8 @@ class _StudioPageLayoutDialogState extends State<StudioPageLayoutDialog> {
   String _format(double points) {
     final value = _unit
         .fromPoints(points)
-        .toStringAsFixed(3)
+        // Word measures in twentieths of a point, 0.02 mm: A4 is 210 mm wide.
+        .toStringAsFixed(_unit == OfficeLengthUnit.millimeters ? 2 : 3)
         .replaceFirst(RegExp(r'\.?0+$'), '');
     return value == '-0' ? '0' : value;
   }

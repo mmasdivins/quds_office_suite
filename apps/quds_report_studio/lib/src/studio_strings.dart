@@ -22,11 +22,25 @@ class StudioStrings {
     _arabic,
   );
 
+  /// German.
+  static const StudioStrings german = StudioStrings._(
+    ReportDesignerStrings.german,
+    _german,
+  );
+
   /// Languages with a translation.
-  static const List<StudioStrings> all = <StudioStrings>[english, arabic];
+  static const List<StudioStrings> all = <StudioStrings>[
+    english,
+    german,
+    arabic,
+  ];
 
   /// Locales the studio is translated to.
-  static const List<Locale> locales = <Locale>[Locale('en'), Locale('ar')];
+  static const List<Locale> locales = <Locale>[
+    Locale('en'),
+    Locale('de'),
+    Locale('ar'),
+  ];
 
   /// Strings for [locale]; English when the language has no translation.
   static StudioStrings forLocale(Locale? locale) {
@@ -152,5 +166,91 @@ class StudioStrings {
     'Saved': 'محفوظ',
     'Not saved to disk yet': 'لم يُحفظ على القرص بعد',
     'No problems': 'لا مشاكل',
+  };
+  static const Map<String, String> _german = <String, String>{
+    'Quds Report Studio': 'Quds Report Studio',
+    'File': 'Datei',
+    'File menu': 'Menü „Datei“',
+    'New (Ctrl+N)': 'Neu (Strg+N)',
+    'Open (Ctrl+O)': 'Öffnen (Strg+O)',
+    'Save (Ctrl+S)': 'Speichern (Strg+S)',
+    'Edited': 'Geändert',
+    'New blank report': 'Neuer leerer Bericht',
+    'New from template': 'Neu aus Vorlage',
+    'Open…': 'Öffnen …',
+    'Open recent': 'Zuletzt geöffnet',
+    'No recent files': 'Noch keine Dateien',
+    'Clear recent files': 'Liste leeren',
+    'Save': 'Speichern',
+    'Save as…': 'Speichern unter …',
+    'Print…': 'Drucken …',
+    'Share…': 'Teilen …',
+    'Save a copy to share': 'Eine Kopie zum Teilen speichern',
+    'Choose a different file for the shared copy.':
+        'Wählen Sie für die Kopie eine andere Datei.',
+    'Cannot share: {error}': 'Teilen ging nicht: {error}',
+    'Save as template': 'Als Vorlage speichern',
+    'My templates': 'Meine Vorlagen',
+    'Open templates folder': 'Ordner mit Vorlagen öffnen',
+    'No templates yet. Use File › Save as template.':
+        'Noch keine Vorlagen. Wählen Sie Datei › Als Vorlage speichern.',
+    'Saved as template "{name}"': 'Als Vorlage „{name}“ gespeichert',
+    'Cannot save the template: {error}':
+        'Die Vorlage ließ sich nicht speichern: {error}',
+    'Print (Ctrl+P)': 'Drucken (Strg+P)',
+    'Open .qrep files with Report Studio':
+        '.qrep-Dateien mit Report Studio öffnen',
+    'Exit': 'Beenden',
+    'Settings': 'Einstellungen',
+    'Theme': 'Erscheinungsbild',
+    'Language': 'Sprache',
+    'Same as the system': 'Wie das System',
+    'Light': 'Hell',
+    'Dark': 'Dunkel',
+    'Save changes to {name}?': 'Änderungen an {name} speichern?',
+    "Your changes will be lost if you don't save.":
+        'Ohne Speichern gehen Ihre Änderungen verloren.',
+    'Cancel': 'Abbrechen',
+    'Report parameters': 'Angaben für den Bericht',
+    'Enter the values for this run. Saved defaults stay in the template.':
+        'Geben Sie die Werte für dieses Mal ein. Die gespeicherten Vorgaben bleiben in der Vorlage.',
+    'This value is required': 'Dieser Wert wird gebraucht',
+    'Continue': 'Weiter',
+    'Required': 'Pflichtfeld',
+    'Text value': 'Text',
+    'Number value': 'Zahl',
+    'Date value': 'Datum',
+    'Yes or no': 'Ja oder nein',
+    'List value': 'Liste',
+    'Expression value': 'Ausdruck',
+    'Separate items with ;': 'Einträge mit ; trennen',
+    'Formula without braces': 'Formel ohne Klammern',
+    'Pick a date': 'Datum wählen',
+    "Don't save": 'Nicht speichern',
+    'Open report template': 'Vorlage öffnen',
+    'Save report template': 'Vorlage speichern',
+    'Embed image in report': 'Bild in den Bericht einbetten',
+    'Embed TrueType fonts in report':
+        'TrueType-Schriften in den Bericht einbetten',
+    'Import sample data': 'Beispieldaten importieren',
+    'Import shapes': 'Formen importieren',
+    'Export {format}': '{format} exportieren',
+    'Saved {name}': '{name} gespeichert',
+    'Exported {name}': '{name} exportiert',
+    'Show problems': 'Probleme anzeigen',
+    'Hide problems': 'Probleme ausblenden',
+    'Cannot open {name}: {error}': '{name} ließ sich nicht öffnen: {error}',
+    'Cannot read {name}: {error}': '{name} ließ sich nicht lesen: {error}',
+    'Cannot save: {error}': 'Speichern ging nicht: {error}',
+    'Cannot print: {error}': 'Drucken ging nicht: {error}',
+    'Cannot export: {error}': 'Exportieren ging nicht: {error}',
+    '.qrep files now open with Report Studio':
+        '.qrep-Dateien öffnen sich jetzt mit Report Studio',
+    'Could not register .qrep files':
+        '.qrep-Dateien ließen sich nicht zuordnen',
+    'Unsaved changes': 'Nicht gespeicherte Änderungen',
+    'Saved': 'Gespeichert',
+    'Not saved to disk yet': 'Noch keine Datei',
+    'No problems': 'Keine Probleme',
   };
 }

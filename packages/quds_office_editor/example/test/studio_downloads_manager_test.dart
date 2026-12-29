@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_proofing_hunspell/quds_proofing_hunspell.dart';
 import 'package:quds_arabic_morph/quds_arabic_morph.dart';
 import 'package:quds_proofing_spacy/quds_proofing_spacy.dart';
+import 'package:quds_office_studio/studio_marker_models.dart';
 import 'package:quds_office_studio/main.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
 import 'package:quds_office_studio/crisp_office_sample.dart';
@@ -199,6 +200,40 @@ class _Models extends StudioSpacyHost {
 }
 
 void main() {
+  testWidgets('models for marks are listed, and wait for the user', (
+    tester,
+  ) async {
+    final markers = StudioMarkerModels(
+      client: () => throw StateError('Nothing may be downloaded'),
+    );
+    addTearDown(markers.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StudioDownloadsManager(
+            hunspell: _Dictionaries(),
+            morphology: _Morphology(),
+            spacy: _Models(),
+            markers: markers,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Hebrew'), findsOne);
+    for (final model in markers.models) {
+      final install = find.byKey(ValueKey('download-${model.id}-install'));
+      await tester.ensureVisible(install);
+      await tester.tap(install);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(model.sha256), findsOne);
+      expect(find.textContaining(model.credit), findsOne);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(markers.installed(model), isFalse);
+    }
+  });
+
   testWidgets('OCR shares Downloads and waits for explicit model approval', (
     tester,
   ) async {

@@ -16,6 +16,7 @@ Future<void> exportStudioProductivityView(
   BuildContext context, {
   required ProductivityKind kind,
   required String scope,
+  required String Function(String text) translate,
   required Iterable<Map<String, Object>> rows,
   required bool Function() isCurrent,
 }) async {
@@ -28,20 +29,25 @@ Future<void> exportStudioProductivityView(
   final allowed = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text(studioProductivityExportLabel),
+      title: Text(translate(studioProductivityExportLabel)),
       content: Text(
-        'Save up to ${ProductivitySnapshot.maxRows} entries from $scope. '
-        'The JSON file contains subjects or titles and selected display fields. '
-        'A client that opens the file can read and share those fields.',
+        [
+          translate('Save up to {} entries from {}.')
+              .replaceFirst('{}', '${ProductivitySnapshot.maxRows}')
+              .replaceFirst('{}', translate(scope)),
+          translate(
+            'The JSON file contains subjects or titles and selected display fields. A client that opens the file can read and share those fields.',
+          ),
+        ].join(' '),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('Cancel'),
+          child: Text(translate('Cancel')),
         ),
         FilledButton(
           onPressed: () => Navigator.pop(context, true),
-          child: const Text('Choose file'),
+          child: Text(translate('Choose file')),
         ),
       ],
     ),
@@ -55,8 +61,10 @@ Future<void> exportStudioProductivityView(
   );
   if (context.mounted && isCurrent() && result is MailFailure<bool>) {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      const SnackBar(
-        content: Text('The snapshot could not be saved. Choose a new file.'),
+      SnackBar(
+        content: Text(
+          translate('The snapshot could not be saved. Choose a new file.'),
+        ),
       ),
     );
   }

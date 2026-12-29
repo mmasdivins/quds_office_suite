@@ -2646,9 +2646,7 @@ class ReportDesignerController extends ChangeNotifier {
     final int end = textEditor.selectionEnd;
     final List<ReportTextRun> source =
         element.runs.isEmpty || element.plainText != all
-        ? <ReportTextRun>[
-            ReportTextRun(text: all, bold: element.style.bold),
-          ]
+        ? <ReportTextRun>[ReportTextRun(text: all, bold: element.style.bold)]
         : <ReportTextRun>[for (final ReportTextRun r in element.runs) r.copy()];
     final bool on = !_rangeBold(source, start, end);
     element.runs
@@ -7311,8 +7309,8 @@ class ReportDesignerController extends ChangeNotifier {
           label: 'Size',
           kind: ReportPropertyKind.note,
           value:
-              '${t.rows.length} row${t.rows.length == 1 ? '' : 's'} · '
-              '${t.columns.length} column${t.columns.length == 1 ? '' : 's'}',
+              '${_strings.count(t.rows.length, 'row')} · '
+              '${_strings.count(t.columns.length, 'column')}',
           group: g,
         ),
         ReportProperty(

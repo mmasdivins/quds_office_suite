@@ -1,0 +1,90 @@
+{
+  "name": "macos_people_demo",
+  "title": "CrispOffice macOS Mail & Calendar walkthrough (fictional Demo data)",
+  "platform": "macos",
+  "demo_data": true,
+  "output_name": "CrispOffice-macOS-Mail-Calendar-Demo",
+  "bundle": "com.crispstrobe.crispoffice",
+  "window": {
+    "fill": "points",
+    "x": 0,
+    "y": 30,
+    "w": 1360,
+    "h": 767
+  },
+  "settle_after_launch_seconds": 2.2,
+  "steps": [
+    {
+      "op": "comment",
+      "text": "Runs the same Release app with CRISPOFFICE_DEMO_DATA=1. The title bar shows a permanent amber 'Demo data' badge. Mail uses fictional example.com messages in memory; Calendar uses a read-only in-memory DAV fixture with appointments relative to today. No real account, keychain item or network request is used."
+    },
+    {
+      "op": "checkpoint",
+      "name": "demo_home",
+      "expect": ["CrispOffice product brief", "Overview", "Home"]
+    },
+    { "op": "wait", "seconds": 0.9 },
+
+    {
+      "op": "comment",
+      "text": "Open the organizer menu and choose Mail."
+    },
+    { "op": "click", "at": [493, 16], "move_ms": 240 },
+    { "op": "wait", "seconds": 0.5 },
+    {
+      "op": "checkpoint",
+      "name": "organizer_menu",
+      "expect": ["Calendar", "Tasks", "Contacts"]
+    },
+    { "op": "wait", "seconds": 0.4 },
+    { "op": "click", "at": [554, 40], "move_ms": 220 },
+    { "op": "wait", "seconds": 2.4 },
+    {
+      "op": "checkpoint",
+      "name": "mail_inbox",
+      "expect": ["anna@example.com", "Q4 partner report and agenda for Thursday", "Design Team"]
+    },
+    { "op": "wait", "seconds": 1.3 },
+
+    {
+      "op": "comment",
+      "text": "Open the fictional message to show the reading pane and its sample PDF attachment."
+    },
+    { "op": "click", "at": [350, 205], "move_ms": 260 },
+    { "op": "wait", "seconds": 1.3 },
+    {
+      "op": "checkpoint",
+      "name": "mail_message",
+      "expect": ["fictional demo content", "Q4 Partner Report.pdf", "leo@example.com"]
+    },
+    { "op": "wait", "seconds": 1.6 },
+
+    {
+      "op": "comment",
+      "text": "Switch to Calendar from the organizer menu; the demo account opens on the current month's agenda."
+    },
+    { "op": "click", "at": [442, 16], "move_ms": 240 },
+    { "op": "wait", "seconds": 0.5 },
+    { "op": "click", "at": [497, 89], "move_ms": 220 },
+    { "op": "wait", "seconds": 2.5 },
+    {
+      "op": "checkpoint",
+      "name": "calendar_agenda",
+      "expect": ["Partner report review", "Design team stand-up", "Glossary review"]
+    },
+    { "op": "wait", "seconds": 1.5 },
+
+    {
+      "op": "comment",
+      "text": "Toggle Show grid to display the demo appointments in the month grid."
+    },
+    { "op": "click", "at": [314, 62], "move_ms": 260 },
+    { "op": "wait", "seconds": 1.0 },
+    {
+      "op": "checkpoint",
+      "name": "calendar_grid",
+      "expect": ["Partner report review", "Spring launch planning", "Glossary review", "Design team stand-up"]
+    },
+    { "op": "wait", "seconds": 1.8 }
+  ]
+}

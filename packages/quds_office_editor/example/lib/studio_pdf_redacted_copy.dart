@@ -14,6 +14,9 @@ import 'package:quds_office_engine/quds_office_engine.dart'
         PdfRect,
         PdfRedactRect;
 
+import 'studio_private_folder_web.dart'
+    if (dart.library.io) 'studio_private_folder_io.dart';
+
 const _channel = MethodChannel('com.crispoffice/pdf_archive');
 const _maxPages = 1024;
 const _maxRegionsPerPage = 4096;
@@ -200,13 +203,9 @@ Future<T> _withSource<T>(
       StudioPdfRedactionFailure.limitExceeded,
     );
   }
-  final staging = await Directory.systemTemp.createTemp('office-pdf-redact-');
+  // The staged document can contain the very data being removed.
+  final staging = await createPrivateTemporaryFolder('office-pdf-redact-');
   try {
-    // The staged document can contain the very data being removed. Require a
-    // private directory before materializing any source bytes on Unix.
-    if (!Platform.isWindows && (await staging.stat()).mode & 0x3f != 0) {
-      throw const FileSystemException('Redaction staging is not private');
-    }
     final file = File.fromUri(staging.uri.resolve('source.pdf'));
     await file.writeAsBytes(source, flush: true);
     return await action(file.path);

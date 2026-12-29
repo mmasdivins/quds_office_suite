@@ -124,7 +124,7 @@ final class _ParagraphBounds {
         ? section.contentWidth
         : section.columnWidth;
     // Actual cell/frame/wrapped-line boxes can be narrower than the section.
-    for (final page in controller.documentLaidOut.pages) {
+    for (final page in controller.pagedLayout.pages) {
       for (final line in [...page.lines, ...page.header, ...page.footer]) {
         if (identical(line.sourceParagraph, paragraph) && line.boxWidth > 0) {
           width = math.min(width, line.boxWidth);

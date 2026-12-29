@@ -2,8 +2,10 @@ import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_office_engine/quds_productivity_automation.dart';
 
 import 'studio_mail_draft.dart';
+import 'studio_strings.dart';
 
 ProductivityAction studioMcpSendAction({
+  required StudioStrings strings,
   required String sender,
   required Future<MailOutboxEntry?> Function(StudioMailDraft, bool Function())
   send,
@@ -26,8 +28,8 @@ ProductivityAction studioMcpSendAction({
       throw const FormatException('Invalid plain-text email');
     }
     return ProductivityActionPlan(
-      label: 'Approve and send email',
-      destination: 'From $sender to $recipient',
+      label: strings.productivity('Approve and send email'),
+      destination: strings.filled('From {} to {}', [sender, recipient]),
       subject: subject,
       details: draft.body,
       execute: (current) async {

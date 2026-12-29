@@ -154,6 +154,7 @@ class _StudioReviewStripState extends State<StudioReviewStrip> {
         issuesIcon = count == 0 ? Icons.check_circle_outline : Icons.spellcheck;
     }
     final changes = studioChanges(widget.language, pending);
+    final message = status.messageFor(_word.config);
     final compact = widget.compact;
     Widget action(
       IconData icon,
@@ -195,9 +196,7 @@ class _StudioReviewStripState extends State<StudioReviewStrip> {
           child: action(
             issuesIcon,
             issues,
-            status.message.isEmpty || status.message == issues
-                ? issues
-                : '$issues\n${status.message}',
+            message.isEmpty || message == issues ? issues : '$issues\n$message',
             _word.openReviewPane,
           ),
         ),

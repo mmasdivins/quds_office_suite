@@ -11,7 +11,9 @@ permissions:
 
 concurrency:
   group: crispoffice-nightly-main
-  cancel-in-progress: false
+  # Mac runners can take longer than a day. The next nightly does not wait for
+  # them; an unfinished draft release is resumed.
+  cancel-in-progress: true
 
 jobs:
   check-changes:
@@ -21,6 +23,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       has_changes: ${{ steps.check.outputs.has_changes }}
+      needs_apple: ${{ steps.check.outputs.needs_apple }}
       tag: ${{ steps.check.outputs.tag }}
     steps:
       - name: Check for an existing published nightly
@@ -43,9 +46,17 @@ jobs:
               exit 1
             fi
             echo 'has_changes=false' >> "$GITHUB_OUTPUT"
+            apple=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq \
+              '[.assets[].name | select(. == "crispoffice-macos.zip" or . == "crispoffice-ios-arm64-unsigned.zip")] | length')
+            if ((apple == 2)); then
+              echo 'needs_apple=false' >> "$GITHUB_OUTPUT"
+            else
+              echo 'needs_apple=true' >> "$GITHUB_OUTPUT"
+            fi
             echo 'A nightly for this source revision is already published; skipping builds.'
           else
             echo 'has_changes=true' >> "$GITHUB_OUTPUT"
+            echo 'needs_apple=true' >> "$GITHUB_OUTPUT"
             echo 'Source revision has no published nightly; building.'
           fi
 
@@ -55,6 +66,17 @@ jobs:
     uses: ./.github/workflows/crispoffice-binaries.yml
     with:
       artifact_retention_days: 3
+      apple: skip
+
+  # Mac runners are scarce. The other packages are published without waiting
+  # for them, and the Apple packages are added when they are there.
+  build-apple:
+    needs: check-changes
+    if: needs.check-changes.outputs.needs_apple == 'true'
+    uses: ./.github/workflows/crispoffice-binaries.yml
+    with:
+      artifact_retention_days: 3
+      apple: only
 
   publish:
     needs: [check-changes, build]
@@ -65,6 +87,20 @@ jobs:
     with:
       tag: ${{ needs.check-changes.outputs.tag }}
       nightly: true
+      packages: other
+
+  publish-apple:
+    needs: [check-changes, publish, build-apple]
+    if: >-
+      !cancelled() && needs.build-apple.result == 'success' &&
+      (needs.publish.result == 'success' || needs.check-changes.outputs.has_changes == 'false')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/crispoffice-publish.yml
+    with:
+      tag: ${{ needs.check-changes.outputs.tag }}
+      nightly: true
+      packages: apple
 
   prune:
     name: Keep the five newest published nightlies

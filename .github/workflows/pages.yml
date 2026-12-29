@@ -5,6 +5,7 @@ name: CrispOffice web
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', '**.md']
   workflow_dispatch:
   workflow_call:
 
@@ -21,10 +22,14 @@ env:
   FLUTTER_VERSION: 3.47.8
 
 jobs:
-  build:
-    name: Build web demo
+  # One job, so that the deployment does not wait for a second runner.
+  deploy:
+    name: Build and deploy the web demo
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
@@ -51,15 +56,5 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: packages/quds_office_editor/example/build/web
-
-  deploy:
-    name: Deploy to GitHub Pages
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
       - id: deployment
         uses: actions/deploy-pages@v4

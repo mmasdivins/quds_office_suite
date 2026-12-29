@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_office_studio/studio_download_strings.dart';
 import 'package:quds_office_studio/studio_mail_reader_labels.dart';
@@ -131,5 +133,29 @@ void main() {
     );
     expect(StudioMailReaderLabels(_en).matches(1, more: false), '1 match');
     expect(StudioMailReaderLabels(_de).matches(3, more: true), '3 Treffer+');
+  });
+
+  test('every text of the message reader is translated', () {
+    Set<String> texts(String path) => {
+      for (final match in RegExp(
+        r'^  String (?:get )?(\w+)',
+        multiLine: true,
+      ).allMatches(File(path).readAsStringSync()))
+        match[1]!,
+    };
+    expect(
+      texts(
+        '../../quds_mail_ui/lib/src/reader/labels.dart',
+      ).difference(texts('lib/studio_mail_reader_labels.dart')),
+      isEmpty,
+    );
+    expect(
+      StudioMailReaderLabels(_de).signed('S/MIME', verified: false),
+      'S/MIME: Signatur nicht geprüft',
+    );
+    expect(
+      StudioMailReaderLabels(_ar).encrypted('OpenPGP'),
+      'OpenPGP: رسالة مشفّرة',
+    );
   });
 }

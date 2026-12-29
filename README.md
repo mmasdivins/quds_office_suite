@@ -93,6 +93,13 @@ See the [assistant guide](docs/roadmaps/document-assistant.md),
 [model system prompt and tool definitions](packages/quds_office_editor/example/lib/studio_document_assistant_prompt.dart),
 and [AI Act assessment](docs/roadmaps/document-assistant-ai-act.md).
 
+## Arabic, Hebrew, Greek and related scripts
+
+Studio has keyboards for Arabic, Persian, Urdu, Ottoman Turkish, Hebrew,
+Biblical Hebrew, Ancient Greek, Syriac and Coptic, takes Arabic typed in Latin
+letters (`mar7aba`), and adds or removes Hebrew points, Greek accents and Arabic
+vowel signs on the device. See the [guide](docs/scripts.md).
+
 ## CLI, MCP, and macros
 
 The [CrispOffice CLI](packages/crispoffice_cli/README.md) runs without the desktop

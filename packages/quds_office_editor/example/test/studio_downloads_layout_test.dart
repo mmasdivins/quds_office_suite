@@ -432,6 +432,8 @@ void main() {
       MaterialApp(home: StudioSpacySetupDialog(host: models)),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('spacy-setup-details')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('spacy-setup-source')), findsOneWidget);
     expect(find.byKey(const Key('spacy-setup-install')), findsOneWidget);
 

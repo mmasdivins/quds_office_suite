@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:quds_office_engine/quds_office_engine.dart' show OfficeFind;
 
 import 'studio_strings.dart';
 import 'studio_calendar_strings.dart';
@@ -112,7 +113,7 @@ final class _StudioCalendarCategoryPickerState
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
-        final typed = widget.controller.text.trim().toLowerCase();
+        final typed = widget.controller.text.trim();
         final shown = [
           for (final choice in [
             ...widget.choices,
@@ -124,7 +125,7 @@ final class _StudioCalendarCategoryPickerState
                 (name: name, color: null),
           ])
             if (selected(choice.name) ||
-                choice.name.toLowerCase().contains(typed))
+                OfficeFind.contains(choice.name, typed))
               choice,
         ];
         return Column(

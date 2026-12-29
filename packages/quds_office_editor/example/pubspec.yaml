@@ -11,6 +11,7 @@ environment:
 dependencies:
   crisp_link_safety_flutter:
     path: ../../crisp_link_safety_flutter
+  archive: ^4.6.0
   shared_preferences: ^2.5.3
   crispoffice_credentials: ^0.1.0
   crispoffice_cli: ^0.1.0
@@ -33,6 +34,10 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
+  crisp_diacritics:
+    path: ../../crisp_diacritics
+  crisp_marker:
+    path: ../../crisp_marker
   quds_office_editor:
     path: ..
   quds_office_engine:
@@ -83,10 +88,20 @@ flutter:
   assets:
     - assets/branding/
     - assets/ocr/
+    # Hebrew words with several readings, from tool/hebrew_readings.dart.
+    - assets/readings/
     - assets/licenses/hunspell/
     - assets/licenses/arabic_morph/
     - assets/licenses/open_font_pack/
     - assets/licenses/language_id/
+    - assets/licenses/kitab_fonts/
+    - assets/licenses/marks/
     - assets/licenses/harper/
     - assets/licenses/spacy/
     - fonts/
+    # Rules that add Hebrew points, Greek accents and Arabic vowel signs.
+    - packages/crisp_diacritics/assets/hebrew.cdr
+    - packages/crisp_diacritics/assets/greek.cdr
+    - packages/crisp_diacritics/assets/arabic.cdr
+    # Words for Arabic typed in Latin letters.
+    - packages/crisp_diacritics/assets/arabic_words.xz

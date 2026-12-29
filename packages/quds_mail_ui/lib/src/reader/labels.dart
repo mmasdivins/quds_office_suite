@@ -77,6 +77,15 @@ class MailReaderLabels {
   String get someExternalImagesUnavailable =>
       'Some external images could not be displayed.';
 
+  /// The badge of a message signed with [method], S/MIME or OpenPGP.
+  String signed(String method, {required bool verified}) =>
+      '$method signed (${verified ? 'verified' : 'unverified'})';
+  String encrypted(String method) => '$method encrypted';
+  String get hostActionFailed =>
+      'The host action failed. The saved message is unchanged.';
+  String get inlineImageFailed => 'Inline image could not be decoded.';
+  String get inlineImageDecoding => 'Decoding bounded inline image…';
+
   String get linkDenied => 'The host did not approve this link.';
   String get linkOpenFailed => 'The host could not open this link.';
   String openLink(String target) => 'Open link: $target';

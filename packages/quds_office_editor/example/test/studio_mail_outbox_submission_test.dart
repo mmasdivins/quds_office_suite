@@ -112,6 +112,16 @@ final class _Client extends Fake implements mail.MailClient {
   Future<void> Function(mail.MimeMessage message)? onSend;
 
   @override
+  mail.MailAccount get account => mail.MailAccount.fromManualSettings(
+    name: 'fixture',
+    email: 'sender@example.test',
+    userName: 'sender@example.test',
+    password: 'fixture',
+    incomingHost: 'imap.example.test',
+    outgoingHost: 'smtp.example.test',
+  );
+
+  @override
   Future<void> sendMessage(
     mail.MimeMessage message, {
     mail.MailAddress? from,

@@ -134,6 +134,31 @@ void _expectDark(WidgetTester tester, Finder finder) {
 }
 
 void main() {
+  testWidgets('The case menu writes the selection in capitals and back', (
+    tester,
+  ) async {
+    final word = await _studio(tester);
+    word.document = WmlDocument.empty(text: 'ὁ λόγος, die straße');
+    word.selectAll();
+    await _frames(tester);
+    await _tab(tester, 'home');
+    final menu = _key('ribbon-menu-word-case');
+    for (final (label, text) in [
+      ('UPPERCASE', 'Ο ΛΟΓΟΣ, DIE STRAẞE'),
+      ('Capitalize Each Word', 'Ὁ Λόγος, Die Straße'),
+      ('lowercase', 'ὁ λόγος, die straße'),
+      ('Sentence case', 'Ὁ λόγος, die straße'),
+    ]) {
+      await _exposeRibbon(tester, menu);
+      await tester.tap(menu);
+      await _frames(tester);
+      await tester.tap(find.widgetWithText(MenuItemButton, label));
+      await _frames(tester);
+      expect(word.document.paragraphs.single.text, text);
+    }
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
   testWidgets('Layout dropdown commands apply and Undo restores each setting', (
     tester,
   ) async {

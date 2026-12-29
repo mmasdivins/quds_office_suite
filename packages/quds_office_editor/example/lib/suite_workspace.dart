@@ -5,6 +5,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:crisp_diacritics/crisp_diacritics.dart'
+    show Amount, MarkKind, MarkOption, MarkedScript;
 import 'package:crisp_link_safety_flutter/crisp_link_safety_flutter.dart';
 import 'package:desktop_drop/desktop_drop.dart' as desktop;
 import 'package:flutter/foundation.dart';
@@ -26,7 +28,9 @@ import 'studio_assistant_client.dart';
 import 'studio_assistant_panel.dart';
 import 'studio_assistant_settings.dart';
 import 'studio_assistant_tools.dart';
+import 'studio_error_text.dart';
 import 'studio_file_assistant.dart';
+import 'studio_catalog_strings.dart';
 import 'studio_chrome.dart';
 import 'studio_table_size_picker.dart';
 import 'studio_material_theme.dart';
@@ -35,7 +39,15 @@ import 'studio_paragraph_dialog.dart';
 import 'studio_ribbon_customization.dart';
 import 'studio_review_strip.dart';
 import 'studio_ribbon_preferences.dart';
+import 'studio_script_keyboard.dart';
+import 'studio_script_keyboard_host.dart';
+import 'studio_script_keyboard_pane.dart';
+import 'studio_marker_dialog.dart';
+import 'studio_marker_models.dart';
+import 'studio_marks_review_dialog.dart';
+import 'studio_script_marks.dart';
 import 'studio_settings.dart';
+import 'studio_sheet_dialogs.dart';
 import 'studio_shortcuts.dart';
 import 'studio_desktop_menu.dart';
 import 'studio_diagnostics.dart';
@@ -49,8 +61,13 @@ import 'studio_find_pane.dart';
 import 'studio_iso_image.dart';
 import 'studio_iso_image_dialog.dart';
 import 'studio_linguistic_analysis.dart';
+import 'studio_link_dialog.dart';
 import 'studio_link_safety.dart';
+import 'studio_locale.dart';
 import 'studio_mail.dart';
+import 'studio_demo_data_stub.dart'
+    if (dart.library.io) 'studio_demo_data.dart'
+    as demo;
 import 'studio_calendar_unavailable.dart'
     if (dart.library.io) 'studio_calendar.dart';
 import 'studio_contacts_unavailable.dart'
@@ -59,6 +76,7 @@ import 'studio_notes_unavailable.dart' if (dart.library.io) 'studio_notes.dart';
 import 'studio_mail_compose_request.dart';
 import 'studio_connections_unavailable.dart'
     if (dart.library.io) 'studio_connections_dialog.dart';
+import 'studio_sheet_tabs.dart';
 import 'studio_strings.dart';
 import 'studio_tasks_unavailable.dart' if (dart.library.io) 'studio_tasks.dart';
 import 'studio_pdf_gallery.dart';
@@ -98,6 +116,7 @@ import 'studio_picture_wrap.dart';
 import 'studio_picture_outline_dialog.dart';
 import 'studio_print_dialog.dart';
 
+part 'suite_workspace_scripts.dart';
 part 'suite_workspace_settings.dart';
 
 Uint8List _buildOrganizedPdf(PdfPageOrganizerPlan plan) => plan.buildPdf();
@@ -112,8 +131,6 @@ const _studioAssistantEnabled = bool.fromEnvironment(
 enum SuiteLook { light, dark, highContrast }
 
 enum _SavePhase { idle, picking, saving }
-
-enum _WordLinkKind { web, bookmark, file }
 
 enum _RibbonTab {
   file,
@@ -141,8 +158,10 @@ class SuiteWorkspace extends StatefulWidget {
     this.initialWorkbook,
     this.initialPresentation,
     this.mailBuilder,
+    this.demoData = false,
     this.assistantClientFactory,
     this.assistantSettingsStore,
+    this.markerModels,
   });
 
   /// Creates a connection owned by one Zotero workspace. Hosts may supply
@@ -170,10 +189,17 @@ class SuiteWorkspace extends StatefulWidget {
   final Widget Function(StudioStrings strings, WidgetBuilder chrome)?
   mailBuilder;
 
+  /// Shows clearly fictional demo Mail and Calendar data for recordings and
+  /// walkthroughs. The shipping default is false.
+  final bool demoData;
+
   /// Optional BYOK assistant dependencies. The workspace owns clients returned
   /// by the factory; settings and credentials remain outside document files.
   final StudioAssistantClient Function()? assistantClientFactory;
   final StudioAssistantSettingsStore? assistantSettingsStore;
+
+  /// The models that add marks; those of the app by default.
+  final StudioMarkerModels? markerModels;
 
   @override
   State<SuiteWorkspace> createState() => _SuiteWorkspaceState();
@@ -211,7 +237,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
   OfficeInteractionMode _mode = OfficeInteractionMode.editing;
   _RibbonTab _tab = _RibbonTab.home;
   final _editorTabs = <SuiteApp, _RibbonTab>{};
-  StudioLanguage _language = StudioLanguage.en;
+  StudioLanguage _language = StudioLanguage.ofDevice();
   bool get _arabic => _language == StudioLanguage.ar;
   set _arabic(bool value) =>
       _language = value ? StudioLanguage.ar : StudioLanguage.en;
@@ -222,6 +248,9 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     StudioLanguage.ar => ar,
   };
   var _wordRulers = true;
+
+  /// The text of documents is as wide as the window, not as their pages.
+  var _wordWraps = false;
   var _showWordFormattingMarks = false;
   var _sheetGridlines = true;
   var _sheetHeaders = true;
@@ -238,11 +267,27 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
   Map<String, String> _shortcutOverrides = const <String, String>{};
   final _workspaceDirectionChord = OfficeDirectionKeyChord();
 
+  late final StudioScriptKeyboard _scriptKeyboard = _createScriptKeyboard();
+  (String, bool, Map<String, String>, Map<String, String>)?
+  _scriptKeyboardShown;
+  StudioScriptKeyboardHostState? _scriptKeyboardHost;
+  (bool, bool, StudioLanguage, Color, ThemeData, ShortcutActivator?)?
+  _scriptKeyboardHosted;
+  bool _showScriptKeyboard = false;
+  bool _changingScript = false;
+
+  /// Whether each word is shown before the rules add marks to it.
+  bool _reviewMarks = false;
+  WmlDocument? _kitabCheckedFor;
   late final _StudioSettingsBinding _settings = _StudioSettingsBinding(
     widget.settingsStore ?? StudioSettingsStore(),
   );
   OfficeLengthUnit _lengthUnit = OfficeLengthUnit.millimeters;
   var _showAnimPane = true;
+
+  /// In a window as narrow as a phone's the pane takes much of the slide, so
+  /// that it opens only when asked for.
+  var _showNarrowAnimPane = false;
   var _showSheetNav = true;
   Timer? _pasteOptionsTimer;
   bool get _showPasteOptions =>
@@ -400,6 +445,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     _wordSession.controller = WordEditorController(
       document: widget.initialWord?.document ?? SampleLibrary.wordBriefing(),
     );
+    _word.viewport.fit = ViewportFit.narrow;
     _word.onFollowExternalLink = _openExternalLink;
     _wordSession.name = widget.initialWord?.name ?? _wordName;
     _sheetSession.name = widget.initialWorkbook?.name ?? _sheetName;
@@ -431,7 +477,8 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
 
   WordEditorController _createWord() {
     final controller = WordEditorController()
-      ..onFollowExternalLink = _openExternalLink;
+      ..onFollowExternalLink = _openExternalLink
+      ..viewport.fit = ViewportFit.narrow;
     _bindHostActions(controller);
     controller.proofing
       ..enabled = _word.proofing.enabled
@@ -469,7 +516,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     _bindHostActions(controller);
     controller.onPlayMedia = (PmlShape shape) {
       _toast(
-        _arabic ? 'تشغيل ${shape.mediaName}' : 'Playing ${shape.mediaName}',
+        _t(
+          'Playing ${shape.mediaName}',
+          '${shape.mediaName} wird abgespielt',
+          'تشغيل ${shape.mediaName}',
+        ),
       );
     };
     return controller;
@@ -844,6 +895,12 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
 
   @override
   void dispose() {
+    if (_scriptKeyboardHost case final host?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (host.mounted) host.update();
+      });
+    }
+    _scriptKeyboard.dispose();
     _assistantClient?.dispose();
     _pasteOptionsTimer?.cancel();
     _wordViewportPage.dispose();
@@ -904,6 +961,9 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
   @override
   Widget build(BuildContext context) {
     _persistSettingsIfChanged();
+    _loadKitabFonts();
+    _updateScriptKeyboardHost();
+    StudioLocale.show(context, _language);
     final bool dark = _look != SuiteLook.light;
     return _documentDropTarget(
       _materialTheme.colorScheme.primary,
@@ -987,19 +1047,35 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                             if (_calendarEverOpened)
                               _organizerPane(
                                 _calendarOpen,
-                                buildStudioCalendar(
-                                  _t('Calendar', 'Kalender', 'التقويم'),
-                                  (_) => _titleBar(calendar: true),
-                                  _openConnections,
-                                  active: _calendarOpen,
-                                  language: _language,
-                                  registerNewItem: (action) =>
-                                      _newCalendarItem = action,
-                                  compactRibbon: _ribbonPreferences.compact,
-                                  showCommandLabels:
-                                      _ribbonPreferences.showCommandLabels,
-                                  showGroupLabels: false,
-                                ),
+                                widget.demoData
+                                    ? demo.buildStudioDemoCalendar(
+                                        _t('Calendar', 'Kalender', 'التقويم'),
+                                        (_) => _titleBar(calendar: true),
+                                        _openConnections,
+                                        active: _calendarOpen,
+                                        language: _language,
+                                        registerNewItem: (action) =>
+                                            _newCalendarItem = action,
+                                        compactRibbon:
+                                            _ribbonPreferences.compact,
+                                        showCommandLabels: _ribbonPreferences
+                                            .showCommandLabels,
+                                        showGroupLabels: false,
+                                      )
+                                    : buildStudioCalendar(
+                                        _t('Calendar', 'Kalender', 'التقويم'),
+                                        (_) => _titleBar(calendar: true),
+                                        _openConnections,
+                                        active: _calendarOpen,
+                                        language: _language,
+                                        registerNewItem: (action) =>
+                                            _newCalendarItem = action,
+                                        compactRibbon:
+                                            _ribbonPreferences.compact,
+                                        showCommandLabels: _ribbonPreferences
+                                            .showCommandLabels,
+                                        showGroupLabels: false,
+                                      ),
                               )
                             else
                               const SizedBox.shrink(),
@@ -1133,9 +1209,15 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     });
   }
 
-  void _undo() => _active.undo();
+  bool get _canUndo =>
+      _canMutate && (_app == SuiteApp.pdf ? _pdf.canUndo : _active.canUndo);
 
-  void _redo() => _active.redo();
+  bool get _canRedo =>
+      _canMutate && (_app == SuiteApp.pdf ? _pdf.canRedo : _active.canRedo);
+
+  void _undo() => _app == SuiteApp.pdf ? _pdf.undo() : _active.undo();
+
+  void _redo() => _app == SuiteApp.pdf ? _pdf.redo() : _active.redo();
 
   void _selectAll() {
     if (_app == SuiteApp.pdf) {
@@ -1514,9 +1596,14 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
         _sheetFocus.requestFocus();
       } else {
         final page = int.tryParse(target.trim()) ?? 0;
-        if (page < 1 || page > _word.pageCount) throw const FormatException();
-        final first = _word.documentLaidOut.pages[page - 1].lines.firstOrNull;
+        final pages = _word.pagedLayout.pages;
+        if (page < 1 || page > pages.length) throw const FormatException();
+        final first = pages[page - 1].lines.firstOrNull;
         if (first != null) _word.jumpToParagraph(first.paragraphIndex);
+        if (_word.wrapsToWindow) {
+          _wordFocus.requestFocus();
+          return;
+        }
         final viewport = _word.viewport;
         viewport.origin = Offset(
           viewport.origin.dx,
@@ -1820,6 +1907,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
       return _canSwitchDocument && _openDocuments[_app]!.length > 1;
     }
     if (id.startsWith('file.')) return _fileActionsAvailable;
+    if (id == 'view.scriptKeyboard') return _app != SuiteApp.pdf;
     final textInput = _focusedTextInput != null;
     if (id == 'view.formattingMarks') {
       return _app == SuiteApp.word && !_printPreview && !textInput;
@@ -1906,7 +1994,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
       'format.heading$level': () => _word.applyHeading(level),
     'insert.pageBreak': _insertPageBreak,
     'insert.columnBreak': _word.insertColumnBreak,
-    'insert.link': () => unawaited(_insertWordLink(kind: _WordLinkKind.web)),
+    'insert.link': () => unawaited(_insertWordLink(kind: StudioLinkKind.web)),
     'insert.comment': _newWordComment,
     'review.trackChanges': () =>
         _word.setTrackRevisions(!_word.document.trackRevisions),
@@ -1915,6 +2003,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     'navigate.find': _openFind,
     'navigate.replace': _openReplace,
     'view.formattingMarks': _toggleWordFormattingMarks,
+    'view.scriptKeyboard': _toggleScriptKeyboard,
     'view.zoomIn': _shortcutZoomIn,
     'view.zoomOut': _shortcutZoomOut,
     'view.zoomReset': _shortcutZoomReset,
@@ -2281,7 +2370,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
               _sheet.lastValidationError != error.message) {
             rethrow;
           }
-          _toast(
+          _toastRejected(
             _t(
               'Correct the current cell before closing the file.',
               'Korrigieren Sie die aktuelle Zelle, bevor Sie die Datei schließen.',
@@ -2515,6 +2604,12 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     return true;
   }
 
+  /// Mobile builds use the native status bar and home indicator areas, so
+  /// chrome labels, switchers and actions must sit inside the safe area.
+  /// Widget tests run on the VM and keep the desktop chrome geometry.
+  bool get _usesTouchChrome =>
+      !kIsWeb && (Platform.isIOS || Platform.isAndroid);
+
   Widget _titleBar({
     BuildContext? mailContext,
     VoidCallback? onCloseMail,
@@ -2523,6 +2618,23 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     bool contacts = false,
     bool notes = false,
   }) {
+    final bool touch = _usesTouchChrome;
+    final EdgeInsets safe = touch
+        ? MediaQuery.paddingOf(context)
+        : EdgeInsets.zero;
+    final double barHeight = touch
+        ? 44.0
+        : (studioChromeLineHeight(context, 12) + 8)
+              .clamp(32.0, double.infinity)
+              .toDouble();
+    final double actionWidth = touch ? 44.0 : 32.0;
+    final double actionHeight = touch ? 44.0 : 36.0;
+    final double actionIconSize = touch ? 20.0 : 16.0;
+    final double titleWidth = touch
+        ? (MediaQuery.sizeOf(context).width * 0.30)
+              .clamp(80.0, 280.0)
+              .toDouble()
+        : 280.0;
     final document =
         mailContext == null && !tasks && !calendar && !contacts && !notes;
     void switchWorkspace(SuiteApp app) {
@@ -2538,255 +2650,474 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
       _switchApp(app);
     }
 
+    final title = Text(
+      notes
+          ? _notesTitle
+          : contacts
+          ? _contactsTitle
+          : calendar
+          ? _t('Calendar', 'Kalender', 'التقويم')
+          : tasks
+          ? _t('Tasks', 'Aufgaben', 'المهام')
+          : document
+          ? _chromeTitle
+          : _strings.mailTitle,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      textAlign: _narrow ? TextAlign.start : TextAlign.center,
+      style: TextStyle(
+        color: Colors.white.withValues(alpha: 0.94),
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+
     return Material(
       color: document ? _appAccent : const Color(0xFF285A93),
       child: Directionality(
         textDirection: TextDirection.ltr,
-        child: SizedBox(
-          height: (studioChromeLineHeight(context, 12) + 8)
-              .clamp(32.0, double.infinity)
-              .toDouble(),
-          width: double.infinity,
-          child: Stack(
-            fit: StackFit.expand,
-            children: <Widget>[
-              StudioDragRegion(
-                onDoubleTap: StudioWindow.toggleMaximize,
-                child: const SizedBox.expand(),
-              ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  if (StudioWindow.usesNativeTrafficLights &&
-                      !StudioWindow.fullscreen)
-                    const SizedBox(
-                      key: ValueKey<String>('native-traffic-light-space'),
-                      width: 80,
-                    ),
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: SingleChildScrollView(
-                        key: const ValueKey('studio-title-actions-scroll'),
-                        scrollDirection: Axis.horizontal,
+        child: Padding(
+          padding: EdgeInsets.only(
+            top: touch ? safe.top : 0,
+            left: touch ? safe.left : 0,
+            right: touch ? safe.right : 0,
+          ),
+          child: SizedBox(
+            height: barHeight,
+            width: double.infinity,
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                StudioDragRegion(
+                  onDoubleTap: StudioWindow.toggleMaximize,
+                  child: const SizedBox.expand(),
+                ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    if (StudioWindow.usesNativeTrafficLights &&
+                        !StudioWindow.fullscreen)
+                      const SizedBox(
+                        key: ValueKey<String>('native-traffic-light-space'),
+                        width: 80,
+                      ),
+                    if (_narrow)
+                      Expanded(
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            Padding(
-                              padding: const EdgeInsets.only(
-                                left: 10,
-                                right: 4,
-                              ),
-                              child: Row(
-                                children: <Widget>[
-                                  Icon(
-                                    Icons.auto_awesome_mosaic,
-                                    color: Colors.white,
-                                    size: 16,
-                                  ),
-                                  SizedBox(width: 8),
-                                  Text(
-                                    _strings.appTitle,
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 12,
-                                      letterSpacing: 0.2,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                          children: [
+                            _compactAppMenu(
+                              switchWorkspace,
+                              document: document,
+                              mail: mailContext != null,
+                              tasks: tasks,
+                              calendar: calendar,
+                              contacts: contacts,
+                              notes: notes,
                             ),
                             if (document && _hasTitleFileMenu)
                               StudioFileMenu(
                                 label: _t('File', 'Datei', 'ملف'),
                                 groups: _fileMenuGroups,
                               ),
-                            if (document && _hasActiveFile) _titleQuickAccess(),
-                            Row(
-                              children: <Widget>[
-                                StudioAppSwitcher(
-                                  label: _strings.documents,
-                                  icon: Icons.description_outlined,
-                                  selected: document && _app == SuiteApp.word,
-                                  onTap: () => switchWorkspace(SuiteApp.word),
-                                ),
-                                StudioAppSwitcher(
-                                  label: _strings.spreadsheets,
-                                  icon: Icons.grid_on_outlined,
-                                  selected: document && _app == SuiteApp.excel,
-                                  onTap: () => switchWorkspace(SuiteApp.excel),
-                                ),
-                                StudioAppSwitcher(
-                                  label: _strings.presentations,
-                                  icon: Icons.slideshow_outlined,
-                                  selected:
-                                      document && _app == SuiteApp.powerpoint,
-                                  onTap: () =>
-                                      switchWorkspace(SuiteApp.powerpoint),
-                                ),
-                                StudioAppSwitcher(
-                                  label: _strings.pdf,
-                                  icon: Icons.picture_as_pdf_outlined,
-                                  selected: document && _app == SuiteApp.pdf,
-                                  onTap: () => switchWorkspace(SuiteApp.pdf),
-                                ),
-                                if (kIsWeb)
-                                  StudioAppSwitcher(
-                                    label: _strings.mail,
-                                    icon: Icons.mail_outline,
-                                    selected: mailContext != null,
-                                    onTap: _openMail,
-                                  )
-                                else
-                                  _organizerSwitcher(
-                                    mail: mailContext != null,
-                                    tasks: tasks,
-                                    calendar: calendar,
-                                    contacts: contacts,
-                                    notes: notes,
-                                  ),
-                              ],
-                            ),
-                            SizedBox(
-                              width: 280,
+                            Expanded(
                               child: StudioDragRegion(
                                 onDoubleTap: StudioWindow.toggleMaximize,
-                                child: Align(
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                    ),
-                                    child: Text(
-                                      notes
-                                          ? _notesTitle
-                                          : contacts
-                                          ? _contactsTitle
-                                          : calendar
-                                          ? _t(
-                                              'Calendar',
-                                              'Kalender',
-                                              'التقويم',
-                                            )
-                                          : tasks
-                                          ? _t('Tasks', 'Aufgaben', 'المهام')
-                                          : document
-                                          ? _chromeTitle
-                                          : _strings.mailTitle,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                        color: Colors.white.withValues(
-                                          alpha: 0.94,
+                                child: Row(
+                                  children: [
+                                    const SizedBox(width: 6),
+                                    if (widget.demoData) ...[
+                                      _demoBadge(),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    Expanded(child: title),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (document && _hasActiveFile) _titleQuickAccess(),
+                          ],
+                        ),
+                      )
+                    else
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: SingleChildScrollView(
+                            key: const ValueKey('studio-title-actions-scroll'),
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    left: 10,
+                                    right: 4,
+                                  ),
+                                  child: Row(
+                                    children: <Widget>[
+                                      Icon(
+                                        Icons.auto_awesome_mosaic,
+                                        color: Colors.white,
+                                        size: 16,
+                                      ),
+                                      SizedBox(width: 8),
+                                      Text(
+                                        _strings.appTitle,
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 12,
+                                          letterSpacing: 0.2,
                                         ),
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
+                                      ),
+                                      if (widget.demoData) ...<Widget>[
+                                        const SizedBox(width: 8),
+                                        _demoBadge(),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                                if (document && _hasTitleFileMenu)
+                                  StudioFileMenu(
+                                    label: _t('File', 'Datei', 'ملف'),
+                                    groups: _fileMenuGroups,
+                                  ),
+                                if (document && _hasActiveFile)
+                                  _titleQuickAccess(),
+                                Row(
+                                  children: <Widget>[
+                                    StudioAppSwitcher(
+                                      label: _strings.documents,
+                                      icon: Icons.description_outlined,
+                                      selected:
+                                          document && _app == SuiteApp.word,
+                                      onTap: () =>
+                                          switchWorkspace(SuiteApp.word),
+                                      touch: touch,
+                                    ),
+                                    StudioAppSwitcher(
+                                      label: _strings.spreadsheets,
+                                      icon: Icons.grid_on_outlined,
+                                      selected:
+                                          document && _app == SuiteApp.excel,
+                                      onTap: () =>
+                                          switchWorkspace(SuiteApp.excel),
+                                      touch: touch,
+                                    ),
+                                    StudioAppSwitcher(
+                                      label: _strings.presentations,
+                                      icon: Icons.slideshow_outlined,
+                                      selected:
+                                          document &&
+                                          _app == SuiteApp.powerpoint,
+                                      onTap: () =>
+                                          switchWorkspace(SuiteApp.powerpoint),
+                                      touch: touch,
+                                    ),
+                                    StudioAppSwitcher(
+                                      label: _strings.pdf,
+                                      icon: Icons.picture_as_pdf_outlined,
+                                      selected:
+                                          document && _app == SuiteApp.pdf,
+                                      onTap: () =>
+                                          switchWorkspace(SuiteApp.pdf),
+                                      touch: touch,
+                                    ),
+                                    if (kIsWeb)
+                                      StudioAppSwitcher(
+                                        label: _strings.mail,
+                                        icon: Icons.mail_outline,
+                                        selected: mailContext != null,
+                                        onTap: _openMail,
+                                        touch: touch,
+                                      )
+                                    else
+                                      _organizerSwitcher(
+                                        mail: mailContext != null,
+                                        tasks: tasks,
+                                        calendar: calendar,
+                                        contacts: contacts,
+                                        notes: notes,
+                                      ),
+                                  ],
+                                ),
+                                SizedBox(
+                                  width: titleWidth,
+                                  child: StudioDragRegion(
+                                    onDoubleTap: StudioWindow.toggleMaximize,
+                                    child: Align(
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                        ),
+                                        child: title,
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
+                              ],
                             ),
-                          ],
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-                  IconButton(
-                    key: document ? _settingsButtonKey : null,
-                    tooltip: _strings.settings,
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 32,
-                      height: 36,
-                    ),
-                    icon: const Icon(
-                      Icons.settings_outlined,
-                      color: Colors.white,
-                      size: 16,
-                    ),
-                    onPressed: _openSettings,
-                  ),
-                  if (document)
-                    IconButton(
-                      key: _accountButtonKey,
-                      tooltip: _strings.account,
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 32,
-                        height: 36,
+                    if (!document)
+                      IconButton(
+                        key: const ValueKey('studio-script-keyboard-toggle'),
+                        tooltip: _scriptStrings.keyboard,
+                        isSelected: _showScriptKeyboard,
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: BoxConstraints.tightFor(
+                          width: actionWidth,
+                          height: actionHeight,
+                        ),
+                        icon: Icon(
+                          _showScriptKeyboard
+                              ? Icons.keyboard_hide_outlined
+                              : Icons.keyboard_outlined,
+                          color: Colors.white,
+                          size: actionIconSize,
+                        ),
+                        onPressed: _toggleScriptKeyboard,
                       ),
-                      icon: const Icon(
-                        Icons.person_outline,
-                        color: Colors.white,
-                        size: 16,
+                    if (_narrow)
+                      _compactMoreMenu(document: document)
+                    else ...[
+                      IconButton(
+                        key: document ? _settingsButtonKey : null,
+                        tooltip: _strings.settings,
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: BoxConstraints.tightFor(
+                          width: actionWidth,
+                          height: actionHeight,
+                        ),
+                        icon: Icon(
+                          Icons.settings_outlined,
+                          color: Colors.white,
+                          size: actionIconSize,
+                        ),
+                        onPressed: _openSettings,
                       ),
-                      onPressed: _openAccount,
-                    ),
-                  if (!kIsWeb)
-                    IconButton(
-                      tooltip: _t(
-                        'Account settings',
-                        'Kontoeinstellungen',
-                        'إعدادات الحساب',
-                      ),
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 32,
-                        height: 36,
-                      ),
-                      icon: const Icon(
-                        Icons.manage_accounts_outlined,
-                        color: Colors.white,
-                        size: 16,
-                      ),
-                      onPressed: _openConnections,
-                    ),
-                  if (StudioWindow.usesCaptionButtons)
-                    const SizedBox(width: 138),
-                ],
-              ),
-              if (StudioWindow.usesCaptionButtons)
-                Positioned(
-                  right: 0,
-                  top: 0,
-                  bottom: 0,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      StudioCaptionButton(
-                        icon: Icons.minimize,
-                        tooltip: _strings.minimize,
-                        onPressed: StudioWindow.minimize,
-                      ),
-                      StudioCaptionButton(
-                        icon: StudioWindow.maximized
-                            ? Icons.filter_none
-                            : Icons.crop_square,
-                        tooltip: StudioWindow.maximized
-                            ? _strings.restore
-                            : _strings.maximize,
-                        onPressed: StudioWindow.toggleMaximize,
-                      ),
-                      StudioCaptionButton(
-                        icon: Icons.close,
-                        tooltip: _strings.close,
-                        onPressed: StudioWindow.close,
-                        close: true,
-                      ),
+                      if (document)
+                        IconButton(
+                          key: _accountButtonKey,
+                          tooltip: _strings.account,
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: BoxConstraints.tightFor(
+                            width: actionWidth,
+                            height: actionHeight,
+                          ),
+                          icon: Icon(
+                            Icons.person_outline,
+                            color: Colors.white,
+                            size: actionIconSize,
+                          ),
+                          onPressed: _openAccount,
+                        ),
+                      if (!kIsWeb)
+                        IconButton(
+                          tooltip: _t(
+                            'Account settings',
+                            'Kontoeinstellungen',
+                            'إعدادات الحساب',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: BoxConstraints.tightFor(
+                            width: actionWidth,
+                            height: actionHeight,
+                          ),
+                          icon: Icon(
+                            Icons.manage_accounts_outlined,
+                            color: Colors.white,
+                            size: actionIconSize,
+                          ),
+                          onPressed: _openConnections,
+                        ),
                     ],
-                  ),
+                    if (StudioWindow.usesCaptionButtons)
+                      const SizedBox(width: 138),
+                  ],
                 ),
-            ],
+                if (StudioWindow.usesCaptionButtons)
+                  Positioned(
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        StudioCaptionButton(
+                          icon: Icons.minimize,
+                          tooltip: _strings.minimize,
+                          onPressed: StudioWindow.minimize,
+                        ),
+                        StudioCaptionButton(
+                          icon: StudioWindow.maximized
+                              ? Icons.filter_none
+                              : Icons.crop_square,
+                          tooltip: StudioWindow.maximized
+                              ? _strings.restore
+                              : _strings.maximize,
+                          onPressed: StudioWindow.toggleMaximize,
+                        ),
+                        StudioCaptionButton(
+                          icon: Icons.close,
+                          tooltip: _strings.close,
+                          onPressed: StudioWindow.close,
+                          close: true,
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+
+  /// Whether the window is as narrow as a phone's.
+  bool get _narrow =>
+      MediaQuery.sizeOf(context).width < VirtualViewport.narrowWidth;
+
+  Widget _demoBadge() => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    decoration: BoxDecoration(
+      color: const Color(0xFFFFD180),
+      borderRadius: BorderRadius.circular(4),
+    ),
+    child: Text(
+      demo.studioDemoBadgeLabel,
+      style: const TextStyle(
+        color: Color(0xFF3E2723),
+        fontSize: 10,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+  );
+
+  /// One button for all parts of the suite: a row of them has no room.
+  Widget _compactAppMenu(
+    ValueChanged<SuiteApp> onApp, {
+    required bool document,
+    required bool mail,
+    required bool tasks,
+    required bool calendar,
+    required bool contacts,
+    required bool notes,
+  }) {
+    final apps = [
+      for (final (app, label, icon) in [
+        (SuiteApp.word, _strings.documents, Icons.description_outlined),
+        (SuiteApp.excel, _strings.spreadsheets, Icons.grid_on_outlined),
+        (SuiteApp.powerpoint, _strings.presentations, Icons.slideshow_outlined),
+        (SuiteApp.pdf, _strings.pdf, Icons.picture_as_pdf_outlined),
+      ])
+        (label, icon, document && _app == app, () => onApp(app)),
+      (_strings.mail, Icons.mail_outline, mail, () => unawaited(_openMail())),
+      if (!kIsWeb) ...[
+        (
+          _t('Calendar', 'Kalender', 'التقويم'),
+          Icons.calendar_month_outlined,
+          calendar,
+          _openCalendar,
+        ),
+        (
+          _t('Tasks', 'Aufgaben', 'المهام'),
+          Icons.checklist_outlined,
+          tasks,
+          _openTasks,
+        ),
+        (_contactsTitle, Icons.people_outline, contacts, _openContacts),
+        (_notesTitle, Icons.sticky_note_2_outlined, notes, _openNotes),
+      ],
+    ];
+    final current = apps.where((app) => app.$3).firstOrNull ?? apps.first;
+    return PopupMenuButton<VoidCallback>(
+      key: const ValueKey('studio-app-menu'),
+      tooltip: _t('Switch app', 'App wechseln', 'تبديل التطبيق'),
+      onSelected: (open) => open(),
+      itemBuilder: (_) => [
+        for (final (label, icon, selected, open) in apps)
+          PopupMenuItem(
+            value: open,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(icon),
+              title: Text(label),
+              selected: selected,
+            ),
+          ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.only(left: 12, right: 4),
+        child: Row(
+          children: [
+            Icon(current.$2, color: Colors.white, size: 20),
+            const Icon(Icons.arrow_drop_down, color: Colors.white, size: 18),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// What the wide title bar and ribbon tabs have as buttons of their own.
+  Widget _compactMoreMenu({required bool document}) =>
+      PopupMenuButton<VoidCallback>(
+        key: const ValueKey('studio-more-menu'),
+        tooltip: _t('More', 'Mehr', 'المزيد'),
+        icon: const Icon(Icons.more_vert, color: Colors.white, size: 20),
+        padding: EdgeInsets.zero,
+        onSelected: (open) => open(),
+        itemBuilder: (_) {
+          PopupMenuItem<VoidCallback> item(
+            IconData icon,
+            String label,
+            VoidCallback open,
+          ) => PopupMenuItem(
+            value: open,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(icon),
+              title: Text(label),
+            ),
+          );
+          return [
+            if (document && _studioAssistantEnabled && !_opening)
+              item(
+                Icons.auto_awesome_outlined,
+                _t('AI Assistant', 'KI-Assistent', 'مساعد الذكاء الاصطناعي'),
+                _toggleAssistant,
+              ),
+            if (document)
+              item(
+                Icons.tune,
+                _t('Customize Ribbon', 'Menüband anpassen', 'تخصيص الشريط'),
+                _customizeRibbon,
+              ),
+            item(Icons.settings_outlined, _strings.settings, _openSettings),
+            if (!kIsWeb)
+              item(
+                Icons.manage_accounts_outlined,
+                _t('Account settings', 'Kontoeinstellungen', 'إعدادات الحساب'),
+                _openConnections,
+              ),
+            item(Icons.info_outline, _strings.about, _showAbout),
+            const PopupMenuDivider(),
+            for (final (language, name) in _languageNames)
+              CheckedPopupMenuItem(
+                value: () => _setLanguage(language),
+                checked: _language == language,
+                child: Text(name),
+              ),
+          ];
+        },
+      );
 
   Widget _titleQuickAccess() {
     return Row(
@@ -2797,29 +3128,25 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           _strings.save,
           _fileActionsAvailable ? _saveFile : null,
         ),
-        _titleQat(
-          Icons.undo,
-          _strings.undo,
-          _canMutate && _active.canUndo ? _undo : null,
-        ),
-        _titleQat(
-          Icons.redo,
-          _strings.redo,
-          _canMutate && _active.canRedo ? _redo : null,
-        ),
+        _titleQat(Icons.undo, _strings.undo, _canUndo ? _undo : null),
+        _titleQat(Icons.redo, _strings.redo, _canRedo ? _redo : null),
       ],
     );
   }
 
   Widget _titleQat(IconData icon, String tooltip, VoidCallback? onPressed) {
+    final bool touch = _usesTouchChrome;
     return IconButton(
       tooltip: tooltip,
       visualDensity: VisualDensity.compact,
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+      constraints: BoxConstraints.tightFor(
+        width: touch ? 44 : 28,
+        height: touch ? 44 : 28,
+      ),
       icon: Icon(
         icon,
-        size: 15,
+        size: touch ? 19 : 15,
         color: onPressed == null ? Colors.white54 : Colors.white,
       ),
       onPressed: onPressed,
@@ -2950,7 +3277,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                   final binding = resolved[action.id];
                   return ListTile(
                     dense: true,
-                    title: Text(action.label),
+                    title: Text(_strings.productivity(action.label)),
                     subtitle: Text(
                       binding?.label ??
                           _t('Not assigned', 'Nicht zugewiesen', 'غير معيّن'),
@@ -2959,12 +3286,12 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                       spacing: 4,
                       children: [
                         IconButton(
-                          tooltip: 'Change shortcut',
+                          tooltip: _strings.productivity('Change shortcut'),
                           icon: const Icon(Icons.edit_outlined, size: 18),
                           onPressed: () => unawaited(change(action)),
                         ),
                         IconButton(
-                          tooltip: 'Reset to default',
+                          tooltip: _strings.productivity('Reset to default'),
                           icon: const Icon(Icons.restart_alt, size: 18),
                           onPressed: _shortcutOverrides.containsKey(action.id)
                               ? () {
@@ -3613,22 +3940,35 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     builder: (mailContext) {
       Widget chrome() =>
           _titleBar(mailContext: mailContext, onCloseMail: _closeMail);
-      return Theme(
-        data: _mailTheme,
-        child:
-            widget.mailBuilder?.call(_strings, (_) => chrome()) ??
-            StudioMailDialog(
-              strings: _strings,
-              enableInboxTabs: true,
-              onClose: _closeMail,
-              openConnections: _openConnections,
-              registerNewItem: (action) {
-                _newMailItem = action;
-                if (action != null) _startRequestedMail();
-              },
-              chromeBuilder: (_) => chrome(),
-            ),
-      );
+
+      final Widget content;
+      if (widget.mailBuilder case final builder?) {
+        content = builder(_strings, (_) => chrome());
+      } else if (widget.demoData) {
+        content = demo.buildStudioDemoMail(
+          strings: _strings,
+          chromeBuilder: (_) => chrome(),
+          onClose: _closeMail,
+          openConnections: _openConnections,
+          registerNewItem: (action) {
+            _newMailItem = action;
+            if (action != null) _startRequestedMail();
+          },
+        );
+      } else {
+        content = StudioMailDialog(
+          strings: _strings,
+          enableInboxTabs: true,
+          onClose: _closeMail,
+          openConnections: _openConnections,
+          registerNewItem: (action) {
+            _newMailItem = action;
+            if (action != null) _startRequestedMail();
+          },
+          chromeBuilder: (_) => chrome(),
+        );
+      }
+      return Theme(data: _mailTheme, child: content);
     },
   );
 
@@ -3821,6 +4161,23 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     ),
   );
 
+  static const _languageNames = [
+    (StudioLanguage.en, 'English'),
+    (StudioLanguage.de, 'Deutsch'),
+    (StudioLanguage.ar, 'العربية'),
+  ];
+
+  void _toggleAssistant() {
+    if (_app == SuiteApp.word) {
+      setState(() {
+        _showAssistant = !_showAssistant;
+        if (_showAssistant) _findOpen = false;
+      });
+    } else {
+      unawaited(_openAssistantTools(!_hasActiveFile));
+    }
+  }
+
   Widget _tabStrip(bool dark) {
     return Material(
       color: dark ? const Color(0xFF2A2A2A) : Colors.white,
@@ -3869,66 +4226,49 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                   ),
                 ),
               ),
-              if (!StudioWindow.isDesktop) ...<Widget>[
+              // A narrow title bar has these, and a menu with the rest.
+              if (!StudioWindow.isDesktop && !_narrow) ...<Widget>[
                 StudioIconCmd(
                   icon: Icons.undo,
                   tooltip: _strings.undo,
                   accent: _accent,
                   foreground: _officeTheme.chromeText,
-                  onPressed:
-                      _canMutate &&
-                          (_app == SuiteApp.pdf
-                              ? _pdf.canUndo
-                              : _active.canUndo)
-                      ? (_app == SuiteApp.pdf ? _pdf.undo : _active.undo)
-                      : null,
+                  onPressed: _canUndo ? _undo : null,
                 ),
                 StudioIconCmd(
                   icon: Icons.redo,
                   tooltip: _strings.redo,
                   accent: _accent,
                   foreground: _officeTheme.chromeText,
-                  onPressed:
-                      _canMutate &&
-                          (_app == SuiteApp.pdf
-                              ? _pdf.canRedo
-                              : _active.canRedo)
-                      ? (_app == SuiteApp.pdf ? _pdf.redo : _active.redo)
-                      : null,
+                  onPressed: _canRedo ? _redo : null,
                 ),
               ],
-              if (_studioAssistantEnabled)
+              if (_studioAssistantEnabled && !_narrow)
                 StudioIconCmd(
                   key: const ValueKey('studio-assistant-toggle'),
                   icon: Icons.auto_awesome_outlined,
                   tooltip: _t(
                     'AI Assistant',
                     'KI-Assistent',
-                    '????? ?????? ?????????',
+                    'مساعد الذكاء الاصطناعي',
                   ),
                   accent: _accent,
                   foreground: _officeTheme.chromeText,
-                  onPressed: _opening
-                      ? null
-                      : _app == SuiteApp.word
-                      ? () => setState(() {
-                          _showAssistant = !_showAssistant;
-                          if (_showAssistant) _findOpen = false;
-                        })
-                      : () => unawaited(_openAssistantTools(!_hasActiveFile)),
+                  onPressed: _opening ? null : _toggleAssistant,
                 ),
-              StudioIconCmd(
-                key: const ValueKey('studio-customize-ribbon'),
-                icon: Icons.tune,
-                tooltip: _t(
-                  'Customize Ribbon',
-                  'Menüband anpassen',
-                  'تخصيص الشريط',
+              if (!_narrow)
+                StudioIconCmd(
+                  key: const ValueKey('studio-customize-ribbon'),
+                  icon: Icons.tune,
+                  tooltip: _t(
+                    'Customize Ribbon',
+                    'Menüband anpassen',
+                    'تخصيص الشريط',
+                  ),
+                  accent: _accent,
+                  foreground: _officeTheme.chromeText,
+                  onPressed: _customizeRibbon,
                 ),
-                accent: _accent,
-                foreground: _officeTheme.chromeText,
-                onPressed: _customizeRibbon,
-              ),
               StudioIconCmd(
                 key: const ValueKey('studio-collapse-ribbon'),
                 icon: _ribbonPreferences.collapsed
@@ -3943,47 +4283,44 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                   !_ribbonPreferences.collapsed,
                 ),
               ),
-              PopupMenuButton<StudioLanguage>(
-                key: const ValueKey('studio-language-dropdown'),
-                tooltip: _strings.languageLabel,
-                initialValue: _language,
-                onSelected: _setLanguage,
-                padding: EdgeInsets.zero,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 4,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.translate,
-                        size: 16,
-                        color: _officeTheme.chromeText,
-                      ),
-                      Icon(
-                        Icons.arrow_drop_down,
-                        size: 16,
-                        color: _officeTheme.chromeText,
-                      ),
-                    ],
-                  ),
-                ),
-                itemBuilder: (_) => [
-                  for (final (language, name) in [
-                    (StudioLanguage.en, 'English'),
-                    (StudioLanguage.de, 'Deutsch'),
-                    (StudioLanguage.ar, 'العربية'),
-                  ])
-                    CheckedPopupMenuItem(
-                      value: language,
-                      checked: _language == language,
-                      child: Text(name),
+              if (!_narrow)
+                PopupMenuButton<StudioLanguage>(
+                  key: const ValueKey('studio-language-dropdown'),
+                  tooltip: _strings.languageLabel,
+                  initialValue: _language,
+                  onSelected: _setLanguage,
+                  padding: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 4,
                     ),
-                ],
-              ),
-              const SizedBox(width: 8),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.translate,
+                          size: 16,
+                          color: _officeTheme.chromeText,
+                        ),
+                        Icon(
+                          Icons.arrow_drop_down,
+                          size: 16,
+                          color: _officeTheme.chromeText,
+                        ),
+                      ],
+                    ),
+                  ),
+                  itemBuilder: (_) => [
+                    for (final (language, name) in _languageNames)
+                      CheckedPopupMenuItem(
+                        value: language,
+                        checked: _language == language,
+                        child: Text(name),
+                      ),
+                  ],
+                ),
+              SizedBox(width: _narrow ? 2 : 8),
             ],
           ),
         ),
@@ -4030,35 +4367,20 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
 
   Widget _ribbon() {
     if (_ribbonPreferences.collapsed) return const SizedBox.shrink();
-    return StudioRibbonStyle(
+    return StudioRibbon(
+      stripKey: ValueKey('ribbon-strip-${_app.name}-${_tab.name}'),
+      accent: _accent,
       compact: _ribbonPreferences.compact,
       showCommandLabels: _ribbonPreferences.showCommandLabels,
       showGroupLabels: _ribbonPreferences.showGroupLabels,
-      child: StudioRibbonSurface(
-        accent: _accent,
-        child: SizedBox(
-          height: StudioRibbonStrip.preferredHeight(
-            context,
-            compact: _ribbonPreferences.compact,
-            showCommandLabels: _ribbonPreferences.showCommandLabels,
-            showGroupLabels: _ribbonPreferences.showGroupLabels,
-          ),
-          child: StudioRibbonStrip(
-            key: ValueKey('ribbon-strip-${_app.name}-${_tab.name}'),
-            groups: _ribbonGroups(),
-            previousTooltip: _t(
-              'Previous commands',
-              'Vorherige Befehle',
-              'الأوامر السابقة',
-            ),
-            nextTooltip: _t(
-              'More commands',
-              'Weitere Befehle',
-              'المزيد من الأوامر',
-            ),
-          ),
-        ),
+      previousTooltip: _t(
+        'Previous commands',
+        'Vorherige Befehle',
+        'الأوامر السابقة',
       ),
+      nextTooltip: _t('More commands', 'Weitere Befehle', 'المزيد من الأوامر'),
+      allTooltip: _t('All commands', 'Alle Befehle', 'كل الأوامر'),
+      groups: _ribbonGroups(),
     );
   }
 
@@ -4081,7 +4403,63 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     ];
     // Corrupt settings or an unavailable contextual group must never leave a
     // blank ribbon. Customize Ribbon stays reachable in the tab strip.
-    return visible.isEmpty ? groups : visible;
+    final shown = visible.isEmpty ? groups : visible;
+    return _narrow && _tab == _RibbonTab.home
+        ? _selectionFirst(
+            shown,
+            ownOrder: !listEquals(
+              [for (final group in shown) group.id],
+              [
+                for (final group in groups)
+                  if (_ribbonPreferences.isVisible(scope, group.id)) group.id,
+              ],
+            ),
+          )
+        : shown;
+  }
+
+  /// A narrow window shows about eight commands at a time. They begin with those
+  /// for what is selected, then come those for text, unless the user has
+  /// arranged the groups in [ownOrder].
+  List<StudioRibbonGroup> _selectionFirst(
+    List<StudioRibbonGroup> groups, {
+    required bool ownOrder,
+  }) {
+    final slideObject = _app == SuiteApp.powerpoint && _slides.selected != null;
+    final first = <String>[
+      'picture-format',
+      'chart-design',
+      if (_app != SuiteApp.word || _word.selectedEquation == null) 'table',
+      ...['structures', 'symbols', 'tools'],
+      if (slideObject) ...['text-font', 'paragraph', 'arrange'],
+      if (_app != SuiteApp.powerpoint && !ownOrder) ...[
+        'font',
+        if (_app == SuiteApp.word) ...['paragraph', 'styles'],
+        if (_app == SuiteApp.excel) ...['alignment', 'cells'],
+      ],
+    ];
+    return <StudioRibbonGroup>[
+      for (final id in first)
+        for (final group in groups)
+          if (group.id == id) _togglesFirst(group),
+      for (final group in groups)
+        if (!first.contains(group.id)) _togglesFirst(group),
+    ];
+  }
+
+  /// The font group with bold and italic before the wide lists of fonts.
+  static StudioRibbonGroup _togglesFirst(StudioRibbonGroup group) {
+    if (group.id != 'font') return group;
+    bool list(Widget child) => child is StudioCombo || child is SizedBox;
+    return StudioRibbonGroup(
+      id: group.id,
+      title: group.title,
+      children: <Widget>[
+        ...group.children.where((child) => !list(child)),
+        const SizedBox(width: 4),
+        ...group.children.where(list),
+      ],
+    );
   }
 
   List<StudioRibbonGroup> _defaultRibbonGroups(_RibbonTab tab) {
@@ -4130,6 +4508,65 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     foreground: _officeTheme.chromeText,
     commands: commands,
   );
+
+  void _removeSheetDuplicates() {
+    final rows = _sheet.removeDuplicatesInSelection();
+    _toast(
+      rows == 0
+          ? _t(
+              'No row repeats another',
+              'Keine Zeile kommt doppelt vor',
+              'لا توجد صفوف مكررة',
+            )
+          : _t(
+              'Rows removed: $rows',
+              'Entfernte Zeilen: $rows',
+              'الصفوف المحذوفة: $rows',
+            ),
+    );
+  }
+
+  StudioCommandMenu _wordCaseMenu() {
+    final label = _t('Change case', 'Groß- und Kleinschreibung', 'حالة الأحرف');
+    return _ribbonMenu('word-case', Icons.text_format, label, <StudioCmd>[
+      for (final (kind, icon, name) in [
+        (
+          OfficeTextCase.sentence,
+          Icons.short_text,
+          _t('Sentence case', 'Satzanfang groß', 'حرف كبير في أول الجملة'),
+        ),
+        (
+          OfficeTextCase.lower,
+          Icons.arrow_downward,
+          _t('lowercase', 'kleinbuchstaben', 'أحرف صغيرة'),
+        ),
+        (
+          OfficeTextCase.upper,
+          Icons.arrow_upward,
+          _t('UPPERCASE', 'GROSSBUCHSTABEN', 'أحرف كبيرة'),
+        ),
+        (
+          OfficeTextCase.words,
+          Icons.title,
+          _t(
+            'Capitalize Each Word',
+            'Jedes Wort Groß',
+            'حرف كبير في أول كل كلمة',
+          ),
+        ),
+      ])
+        StudioCmd(
+          key: ValueKey('word-case-${kind.name}'),
+          icon: icon,
+          label: name,
+          accent: _accent,
+          foreground: _officeTheme.chromeText,
+          onPressed: _wordFullFormat && _word.canChangeTextCase
+              ? () => _word.setTextCase(kind)
+              : null,
+        ),
+    ]);
+  }
 
   Future<void> _openPageLayout({bool showColumns = false}) async {
     if (!_canMutate ||
@@ -4648,7 +5085,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     }
     final PdfOfficeExportResult? result = await studioPdfOfficeDialog(
       context: _themedContext,
-      arabic: _arabic,
+      strings: _strings,
       extension: extension,
       readBytes: _pdf.saveBytes,
     );
@@ -4657,6 +5094,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     }
     final String? error = result.error;
     if (error != null) {
+      final reason = studioErrorText(error, _strings);
       _toast(
         error == 'empty'
             ? (_t(
@@ -4664,7 +5102,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                 StudioStrings.de('This PDF has no pages.'),
                 'الملف بلا صفحات.',
               ))
-            : (_arabic ? 'تعذّر التحويل: $error' : 'Convert failed: $error'),
+            : (_t(
+                'Convert failed: $reason',
+                'Umwandeln fehlgeschlagen: $reason',
+                'تعذّر التحويل: $reason',
+              )),
       );
       return;
     }
@@ -4685,7 +5127,14 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     try {
       await File(path).writeAsBytes(bytes, flush: true);
     } on FileSystemException catch (error) {
-      _toast(_arabic ? 'تعذّر الحفظ: $error' : 'Save failed: $error');
+      final reason = studioErrorText(error, _strings);
+      _toast(
+        _t(
+          'Save failed: $reason',
+          'Speichern fehlgeschlagen: $reason',
+          'تعذّر الحفظ: $reason',
+        ),
+      );
       return;
     }
     if (!mounted) {
@@ -4694,7 +5143,9 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     final List<String> notes = _pdfConvertNotes(result.notes);
     final String saved = StudioFiles.nameOf(path);
     if (notes.isEmpty) {
-      _toast(_arabic ? 'تم التحويل: $saved' : 'Converted $saved');
+      _toast(
+        _t('Converted $saved', 'Umgewandelt: $saved', 'تم التحويل: $saved'),
+      );
       return;
     }
     await showDialog<void>(
@@ -4713,7 +5164,13 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(_arabic ? 'تم التحويل: $saved' : 'Converted $saved'),
+              Text(
+                _t(
+                  'Converted $saved',
+                  'Umgewandelt: $saved',
+                  'تم التحويل: $saved',
+                ),
+              ),
               const SizedBox(height: 12),
               for (final String line in notes.take(12))
                 Padding(
@@ -4742,31 +5199,42 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
 
   String _pdfConvertLine(int? page, String message) {
     final int number = (page ?? 0) + 1;
-    return _arabic ? 'الصفحة $number: $message' : 'Page $number: $message';
+    return _t(
+      'Page $number: $message',
+      'Seite $number: $message',
+      'الصفحة $number: $message',
+    );
   }
 
   String _pdfExportNoteText(PdfOfficeExportNote note) {
     return switch (note.kind) {
-      'noExtractableText' =>
-        _arabic
-            ? 'لا يوجد نص قابل للاستخراج. الصفحات الممسوحة لا تُقرأ.'
-            : 'No extractable text on this page. Scanned pages are not read.',
-      'rotationFlattened' =>
-        _arabic
-            ? 'كُتب النص المدار كسطر أفقي.'
-            : 'Rotated text was written as a horizontal line.',
-      'jpegOnSlide' =>
-        _arabic
-            ? 'صور JPEG تُحفظ في Writer. العروض تضمّن PNG فقط.'
-            : 'JPEG pictures are saved in Writer. Presentations embed PNG only.',
+      'noExtractableText' => _t(
+        'No extractable text on this page. Scanned pages are not read.',
+        'Auf dieser Seite gibt es keinen lesbaren Text. Gescannte Seiten werden nicht gelesen.',
+        'لا يوجد نص قابل للاستخراج. الصفحات الممسوحة لا تُقرأ.',
+      ),
+      'rotationFlattened' => _t(
+        'Rotated text was written as a horizontal line.',
+        'Gedrehter Text wurde als waagerechte Zeile geschrieben.',
+        'كُتب النص المدار كسطر أفقي.',
+      ),
+      'jpegOnSlide' => _t(
+        'JPEG pictures are saved in Writer. Presentations embed PNG only.',
+        'JPEG-Bilder werden in Writer gespeichert. Präsentationen betten nur PNG ein.',
+        'صور JPEG تُحفظ في Writer. العروض تضمّن PNG فقط.',
+      ),
       'imageSkipped' =>
         note.message.startsWith('JPX')
-            ? (_arabic
-                  ? 'صور JPX وJBIG2 لا تُضمَّن.'
-                  : 'JPX and JBIG2 images are not embedded.')
-            : (_arabic
-                  ? 'تُضمَّن صور JPEG وPNG فقط.'
-                  : 'Only JPEG and PNG images are embedded.'),
+            ? (_t(
+                'JPX and JBIG2 images are not embedded.',
+                'JPX- und JBIG2-Bilder werden nicht eingebettet.',
+                'صور JPX وJBIG2 لا تُضمَّن.',
+              ))
+            : (_t(
+                'Only JPEG and PNG images are embedded.',
+                'Nur JPEG- und PNG-Bilder werden eingebettet.',
+                'تُضمَّن صور JPEG وPNG فقط.',
+              )),
       _ => note.message,
     };
   }
@@ -5298,10 +5766,15 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     } catch (error, stack) {
       debugPrint('PDF sample failed: $error\n$stack');
       if (mounted) {
+        final reason = studioErrorText(error, _strings);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              _arabic ? 'تعذّر إنشاء العينة: $error' : 'Sample failed: $error',
+              _t(
+                'Sample failed: $reason',
+                'Beispiel fehlgeschlagen: $reason',
+                'تعذّر إنشاء العينة: $reason',
+              ),
             ),
           ),
         );
@@ -5753,9 +6226,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                       StudioStrings.de('Link open allowed'),
                       'فتح الروابط مسموح',
                     ))
-                  : (_arabic
-                        ? 'الروابط تُبلَّغ فقط دون فتح'
-                        : 'Links reported only'),
+                  : (_t(
+                      'Links reported only',
+                      'Links werden nur gemeldet',
+                      'الروابط تُبلَّغ فقط دون فتح',
+                    )),
             ),
             selected: _pdfPreventLinks,
           ),
@@ -5773,7 +6248,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
         ? ''
         : total == 0
         ? (_t('No matches', StudioStrings.de('No matches'), 'لا نتائج'))
-        : (_arabic ? '$current من $total' : '$current of $total');
+        : (_t(
+            '$current of $total',
+            '$current von $total',
+            '$current من $total',
+          ));
     return Material(
       elevation: 4,
       color: dark ? const Color(0xFF2A2A2A) : Colors.white,
@@ -6079,6 +6558,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                 : null,
             selected: _word.activeRunProps.vertAlign == WmlVertAlign.subscript,
           ),
+          _wordCaseMenu(),
           _icon(
             Icons.format_color_text,
             _t('Text color', StudioStrings.de('Text color'), 'لون النص'),
@@ -6108,7 +6588,10 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           StudioCombo<String>(
             value: activeStyle.id,
             items: paragraphStyles.keys.toList(),
-            labelOf: (String id) => paragraphStyles[id]!.label(arabic: _arabic),
+            labelOf: (String id) => _catalogText(
+              paragraphStyles[id]!.name,
+              paragraphStyles[id]!.nameAr,
+            ),
             width: 168,
             enabled: _wordFullFormat,
             tooltip: _t(
@@ -6255,7 +6738,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           _icon(
             Icons.image_outlined,
             _t('Picture', StudioStrings.de('Picture'), 'صورة'),
-            _canMutate ? () => _insertWordPicture(fromFile: true) : null,
+            _canMutate ? _insertWordPicture : null,
           ),
           _icon(
             Icons.bar_chart,
@@ -6300,7 +6783,8 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
         id: 'table',
         title: _t('Table', StudioStrings.de('Table'), 'جدول'),
         children: <Widget>[
-          ..._wordTableLayoutButtons(),
+          // The dialogs come last where only a few commands are in sight.
+          if (!_narrow) ..._wordTableLayoutButtons(),
           _cmd(
             Icons.keyboard_arrow_up,
             _t('Row above', StudioStrings.de('Row above'), 'صف أعلى'),
@@ -6360,6 +6844,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
             _t('Delete table', StudioStrings.de('Delete table'), 'حذف الجدول'),
             _canMutate ? _word.deleteTable : null,
           ),
+          if (_narrow) ..._wordTableLayoutButtons(),
         ],
       ),
     ];
@@ -6740,7 +7225,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           _cmd(
             Icons.image_outlined,
             _t('Picture', StudioStrings.de('Picture'), 'صورة'),
-            _canMutate ? () => _insertWordPicture(fromFile: true) : null,
+            _canMutate ? _insertWordPicture : null,
           ),
         ],
       ),
@@ -6857,9 +7342,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                     ? () {
                         _word.insertParagraphBreak();
                         _word.insertText(
-                          _arabic
-                              ? 'فقرة يمكن تحريرها مباشرة من لوحة المفاتيح.'
-                              : 'A paragraph you can type into immediately.',
+                          _t(
+                            'A paragraph you can type into immediately.',
+                            'Ein Absatz, in dem Sie sofort schreiben können.',
+                            'فقرة يمكن تحريرها مباشرة من لوحة المفاتيح.',
+                          ),
                         );
                       }
                     : null,
@@ -6896,21 +7383,21 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                 Icons.link,
                 _t('Web link', StudioStrings.de('Web link'), 'رابط ويب'),
                 _canMutate
-                    ? () => _insertWordLink(kind: _WordLinkKind.web)
+                    ? () => _insertWordLink(kind: StudioLinkKind.web)
                     : null,
               ),
               _cmd(
                 Icons.insert_link,
                 _t('Cross-ref', StudioStrings.de('Cross-ref'), 'مرجع داخلي'),
                 _canMutate
-                    ? () => _insertWordLink(kind: _WordLinkKind.bookmark)
+                    ? () => _insertWordLink(kind: StudioLinkKind.bookmark)
                     : null,
               ),
               _cmd(
                 Icons.folder_open,
                 _t('File link', StudioStrings.de('File link'), 'ملف محلي'),
                 _canMutate
-                    ? () => _insertWordLink(kind: _WordLinkKind.file)
+                    ? () => _insertWordLink(kind: StudioLinkKind.file)
                     : null,
               ),
             ],
@@ -7139,7 +7626,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                 if (item.id != 'blank')
                   _cmd(
                     Icons.functions,
-                    item.title(arabic: _arabic),
+                    _catalogText(item.en, item.ar),
                     _canMutate ? () => _insertWordEquation(id: item.id) : null,
                   ),
             ],
@@ -7157,6 +7644,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           ),
         ],
       ),
+      _scriptGroup(),
     ];
   }
 
@@ -7686,7 +8174,10 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
               StudioStrings.de('Print preview'),
               'معاينة طباعة',
             ),
-            () => setState(() => _printPreview = !_printPreview),
+            () => setState(() {
+              _printPreview = !_printPreview;
+              if (_printPreview) _word.wrapToWindow(null);
+            }),
             selected: _printPreview,
           ),
           _cmd(
@@ -7842,36 +8333,54 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     ];
   }
 
+  String get _wordWrapsLabel => _t(
+    'Wrap text to window',
+    'Text an Fenster anpassen',
+    'التفاف النص حسب النافذة',
+  );
+
+  void _toggleWordWraps() => setState(() => _wordWraps = !_wordWraps);
+
   List<StudioRibbonGroup> _wordView() {
     return <StudioRibbonGroup>[
       StudioRibbonGroup(
         id: 'page',
         title: _t('Page', StudioStrings.de('Page'), 'عرض الصفحة'),
         children: <Widget>[
-          _cmd(
-            _wordRulers ? Icons.straighten : Icons.straighten_outlined,
-            _t('Rulers', StudioStrings.de('Rulers'), 'مساطر'),
-            () => setState(() => _wordRulers = !_wordRulers),
-            selected: _wordRulers,
-          ),
-          _cmd(
-            Icons.keyboard_arrow_up,
-            _t(
-              'Previous page',
-              StudioStrings.de('Previous page'),
-              'الصفحة السابقة',
+          // A view as narrow as a phone's shows none.
+          if (!_narrow && !_wordWraps)
+            _cmd(
+              _wordRulers ? Icons.straighten : Icons.straighten_outlined,
+              _t('Rulers', StudioStrings.de('Rulers'), 'مساطر'),
+              () => setState(() => _wordRulers = !_wordRulers),
+              selected: _wordRulers,
             ),
-            _word.visiblePageIndex > 0
-                ? () => _jumpWordPage(_word.visiblePageIndex - 1)
-                : null,
-          ),
           _cmd(
-            Icons.keyboard_arrow_down,
-            _t('Next page', StudioStrings.de('Next page'), 'الصفحة التالية'),
-            _word.visiblePageIndex < _word.pageCount - 1
-                ? () => _jumpWordPage(_word.visiblePageIndex + 1)
-                : null,
+            Icons.wrap_text,
+            _wordWrapsLabel,
+            _toggleWordWraps,
+            selected: _wordWraps,
           ),
+          if (!_wordWraps) ...[
+            _cmd(
+              Icons.keyboard_arrow_up,
+              _t(
+                'Previous page',
+                StudioStrings.de('Previous page'),
+                'الصفحة السابقة',
+              ),
+              _word.visiblePageIndex > 0
+                  ? () => _jumpWordPage(_word.visiblePageIndex - 1)
+                  : null,
+            ),
+            _cmd(
+              Icons.keyboard_arrow_down,
+              _t('Next page', StudioStrings.de('Next page'), 'الصفحة التالية'),
+              _word.visiblePageIndex < _word.pageCount - 1
+                  ? () => _jumpWordPage(_word.visiblePageIndex + 1)
+                  : null,
+            ),
+          ],
           ..._zoomCmds(),
         ],
       ),
@@ -8086,7 +8595,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           _cmd(
             Icons.image_outlined,
             _t('Picture', StudioStrings.de('Picture'), 'صورة'),
-            _canMutate ? () => _insertSheetPicture(fromFile: true) : null,
+            _canMutate ? _insertSheetPicture : null,
           ),
           _cmd(
             Icons.bar_chart,
@@ -8117,7 +8626,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           _cmd(
             Icons.image_outlined,
             _t('Picture', StudioStrings.de('Picture'), 'صورة'),
-            _canMutate ? () => _insertSheetPicture(fromFile: true) : null,
+            _canMutate ? _insertSheetPicture : null,
           ),
           _cmd(
             Icons.bar_chart,
@@ -8147,6 +8656,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                 ? () => _insertSheetChart(OfficeVisualKind.chartLine)
                 : null,
           ),
+          _chartShapes(change: false),
           _cmd(
             Icons.account_tree,
             _t('Process', StudioStrings.de('Process'), 'عملية'),
@@ -8172,6 +8682,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           ),
         ],
       ),
+      _scriptKeyboardGroup(),
     ];
   }
 
@@ -8271,12 +8782,12 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           _cmd(
             Icons.post_add,
             _t('Insert', StudioStrings.de('Insert'), 'ورقة'),
-            _canMutate ? _addSheet : null,
+            _canMutate && _sheet.allowsSheetChanges ? _addSheet : null,
           ),
           _cmd(
             Icons.delete_outline,
             _t('Delete', StudioStrings.de('Delete'), 'حذف'),
-            _canMutate && _sheet.workbook.sheets.length > 1
+            _canMutate && _sheet.canRemoveSheet(_sheet.activeSheetIndex)
                 ? _deleteSheet
                 : null,
           ),
@@ -8307,27 +8818,55 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                 ? () => _insertSheetChart(OfficeVisualKind.chartLine)
                 : null,
           ),
+          _chartShapes(change: false),
         ],
       ),
       StudioRibbonGroup(
         id: 'data',
         title: _t('Data', StudioStrings.de('Data'), 'بيانات'),
         children: <Widget>[
-          _cmd(
+          _ribbonMenu(
+            'sheet-sort',
             Icons.sort_by_alpha,
             _t('Sort', StudioStrings.de('Sort'), 'فرز'),
-            _canMutate ? () => _sheet.sortSelection() : null,
+            <StudioCmd>[
+              for (final ascending in [true, false])
+                StudioCmd(
+                  icon: ascending ? Icons.arrow_downward : Icons.arrow_upward,
+                  label: ascending
+                      ? _t(
+                          'Sort ascending',
+                          'Aufsteigend sortieren',
+                          'فرز تصاعدي',
+                        )
+                      : _t(
+                          'Sort descending',
+                          'Absteigend sortieren',
+                          'فرز تنازلي',
+                        ),
+                  accent: _accent,
+                  foreground: _officeTheme.chromeText,
+                  onPressed: _canMutate
+                      ? () => _sheet.sortSelection(ascending: ascending)
+                      : null,
+                ),
+            ],
+          ),
+          _cmd(
+            Icons.playlist_remove,
+            _t('Remove duplicates', 'Duplikate entfernen', 'إزالة التكرارات'),
+            _canMutate ? _removeSheetDuplicates : null,
           ),
           _cmd(
             Icons.filter_alt,
             _t('Filter', StudioStrings.de('Filter'), 'تصفية'),
             _canMutate ? () => _sheet.filterSelection() : null,
-            selected: _sheet.sheet.autoFilter != null,
+            selected: _sheet.activeFilter != null,
           ),
           _cmd(
             Icons.filter_alt_off,
             _t('Clear', StudioStrings.de('Clear'), 'إلغاء التصفية'),
-            _canMutate && _sheet.sheet.autoFilter != null
+            _canMutate && _sheet.activeFilter != null
                 ? _sheet.clearFilter
                 : null,
           ),
@@ -8367,46 +8906,89 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           _cmd(
             Icons.lock_outline,
             _t('Protect', StudioStrings.de('Protect'), 'حماية'),
-            _canMutate
-                ? () => _sheet.protectSheet(
-                    enabled: !(_sheet.sheet.protection?.enabled ?? false),
-                  )
-                : null,
+            _canMutate ? () => _sheetDialog(showStudioSheetProtection) : null,
             selected: _sheet.sheet.protection?.enabled ?? false,
           ),
           _cmd(
             Icons.table_chart_outlined,
             _t('Table', StudioStrings.de('Table'), 'جدول'),
             _canMutate
-                ? () => _sheet.addTable(
-                    name: 'Table${_sheet.sheet.tables.length + 1}',
-                  )
+                ? () => _sheet.activeTable == null
+                      ? _sheet.addTable(
+                          baseName: _t('Table', 'Tabelle', 'جدول'),
+                        )
+                      : _sheetDialog(showStudioSheetTable)
                 : null,
+            selected: _sheet.activeTable != null,
           ),
           _cmd(
             Icons.checklist,
             _t('Validate', StudioStrings.de('Validate'), 'تحقق'),
-            _canMutate ? _studioSheetValidation : null,
+            _canMutate ? () => _sheetDialog(showStudioSheetValidation) : null,
           ),
           _cmd(
             Icons.pivot_table_chart,
             _t('Pivot', StudioStrings.de('Pivot'), 'محور'),
-            _canMutate ? _studioInsertPivot : null,
+            _canMutate ? () => _sheetDialog(showStudioSheetSummary) : null,
+            selected: _sheet.activePivot != null,
           ),
+          if (_sheet.hasPivots)
+            _cmd(
+              Icons.refresh,
+              _t('Refresh', 'Aktualisieren', 'تحديث'),
+              _canMutate ? _refreshPivots : null,
+            ),
           _cmd(
             Icons.south,
             _t('Fill', StudioStrings.de('Fill'), 'تعبئة'),
             _canMutate ? () => _sheet.fillSeries() : null,
           ),
-          _cmd(
+          _ribbonMenu(
+            'sheet-sparkline',
             Icons.show_chart,
             _t('Sparkline', StudioStrings.de('Sparkline'), 'شرارة'),
-            _canMutate ? () => _sheet.addSparkline() : null,
+            <StudioCmd>[
+              for (final (kind, icon, label) in [
+                (
+                  SmlSparklineKind.line,
+                  Icons.show_chart,
+                  _t('Line', 'Linie', 'خط'),
+                ),
+                (
+                  SmlSparklineKind.column,
+                  Icons.bar_chart,
+                  _t('Columns', 'Säulen', 'أعمدة'),
+                ),
+                (
+                  SmlSparklineKind.winLoss,
+                  Icons.unfold_more,
+                  _t('Gains and losses', 'Gewinn und Verlust', 'ربح وخسارة'),
+                ),
+              ])
+                StudioCmd(
+                  icon: icon,
+                  label: label,
+                  accent: _accent,
+                  foreground: _officeTheme.chromeText,
+                  onPressed: _canMutate
+                      ? () => _sheet.addSparklines(kind)
+                      : null,
+                ),
+              StudioCmd(
+                icon: Icons.delete_outline,
+                label: _t('Remove', 'Entfernen', 'إزالة'),
+                accent: _accent,
+                foreground: _officeTheme.chromeText,
+                onPressed: _canMutate && _sheet.hasSelectedSparklines
+                    ? _sheet.removeSparklines
+                    : null,
+              ),
+            ],
           ),
           _cmd(
             Icons.adjust,
             _t('Goal seek', StudioStrings.de('Goal seek'), 'هدف'),
-            _canMutate ? _studioGoalSeek : null,
+            _canMutate ? () => _sheetDialog(showStudioGoalSeek) : null,
           ),
           _cmd(
             Icons.table_view,
@@ -8908,7 +9490,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           _cmd(
             Icons.image_outlined,
             _t('Picture', StudioStrings.de('Picture'), 'صورة'),
-            _canMutate ? () => _insertSlidePicture(fromFile: true) : null,
+            _canMutate ? _insertSlidePicture : null,
           ),
           _cmd(
             Icons.bar_chart,
@@ -8981,6 +9563,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           ),
         ],
       ),
+      _scriptKeyboardGroup(),
     ];
   }
 
@@ -9052,7 +9635,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
         .toStringAsFixed(3)
         .replaceFirst(RegExp(r'\.?0+$'), '');
     if (_language == StudioLanguage.de) value = value.replaceAll('.', ',');
-    return _arabic ? '$value ث' : '$value s';
+    return _t('$value s', '$value s', '$value ث');
   }
 
   String _advanceTimeLabel(int? milliseconds) => milliseconds == null
@@ -9062,6 +9645,20 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           'Nach ${_secondsLabel(milliseconds)}',
           'بعد ${_secondsLabel(milliseconds)}',
         );
+
+  /// A name from the engine, which knows English and Arabic.
+  String _catalogText(String en, String ar) =>
+      _t(en, studioGermanCatalog[en] ?? en, ar);
+
+  String _transitionLabel(PmlTransitionKind kind) => _catalogText(
+    PmlMotionCatalog.transitionLabel(kind, arabic: false),
+    PmlMotionCatalog.transitionLabel(kind, arabic: true),
+  );
+
+  String _animationLabel(PmlAnimPreset preset) => _catalogText(
+    PmlMotionCatalog.animLabel(preset, arabic: false),
+    PmlMotionCatalog.animLabel(preset, arabic: true),
+  );
 
   List<StudioRibbonGroup> _slideTransitions() {
     final current = _slides.slide.transition;
@@ -9099,7 +9696,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           for (final kind in PmlMotionCatalog.transitions)
             _cmd(
               _transitionIcon(kind),
-              PmlMotionCatalog.transitionLabel(kind, arabic: _arabic),
+              _transitionLabel(kind),
               _canMutate
                   ? () =>
                         _slides.setSlideTransition(current.copyWith(kind: kind))
@@ -9227,7 +9824,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
             for (final preset in group.$4)
               _cmd(
                 group.$3,
-                PmlMotionCatalog.animLabel(preset, arabic: _arabic),
+                _animationLabel(preset),
                 hasShape ? () => _slides.addShapeAnimation(preset) : null,
               ),
           ],
@@ -9244,8 +9841,8 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           _cmd(
             Icons.view_sidebar_outlined,
             _t('Pane', StudioStrings.de('Pane'), 'الجزء'),
-            () => setState(() => _showAnimPane = !_showAnimPane),
-            selected: _showAnimPane,
+            _toggleAnimationPane,
+            selected: _animationPaneShown,
           ),
           _ribbonChoice<PmlAnimTrigger>(
             id: 'slides-animation-trigger',
@@ -9417,8 +10014,8 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
               StudioStrings.de('Animation pane'),
               'جزء الحركة',
             ),
-            () => setState(() => _showAnimPane = !_showAnimPane),
-            selected: _showAnimPane,
+            _toggleAnimationPane,
+            selected: _animationPaneShown,
           ),
         ],
       ),
@@ -9478,6 +10075,13 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
         },
       ),
       _cmd(Icons.search, '$_zoomPercent%', () => _setZoom(1)),
+      if (_app == SuiteApp.word && !_wordWraps)
+        _cmd(
+          Icons.width_normal_outlined,
+          _t('Page width', 'Seitenbreite', 'ملء عرض الصفحة'),
+          _word.fitPageWidth,
+          selected: _word.viewport.fit == ViewportFit.width,
+        ),
       _cmd(
         Icons.zoom_in,
         _t('Zoom in', StudioStrings.de('Zoom in'), 'تكبير'),
@@ -9507,6 +10111,54 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     controller.viewport.setScale(value);
     controller.refresh();
   }
+
+  /// The zoom in the status bar. In a document it changes between the actual
+  /// size and the width of the page, else it returns to the actual size.
+  Widget _zoomStatus() {
+    final fits = _app == SuiteApp.word && !_wordWraps && _zoomPercent == 100;
+    return Tooltip(
+      message: fits
+          ? _t('Page width', 'Seitenbreite', 'ملء عرض الصفحة')
+          : _t('Actual size', 'Originalgröße', 'الحجم الفعلي'),
+      child: InkWell(
+        key: const ValueKey('studio-status-zoom'),
+        onTap: fits ? _word.fitPageWidth : () => _setZoom(1),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Text(
+            '$_zoomPercent%',
+            style: const TextStyle(color: Colors.white, fontSize: 11),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// On a phone the letters of a whole page are small.
+  Widget _wordWrapsStatus() => Tooltip(
+    message: _wordWrapsLabel,
+    child: InkWell(
+      key: const ValueKey('studio-status-wrap'),
+      onTap: _toggleWordWraps,
+      child: Semantics(
+        button: true,
+        toggled: _wordWraps,
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          decoration: BoxDecoration(
+            color: _wordWraps ? Colors.white : null,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Icon(
+            Icons.wrap_text,
+            size: 16,
+            color: _wordWraps ? _appAccent : Colors.white,
+          ),
+        ),
+      ),
+    ),
+  );
 
   void _shortcutZoomIn() {
     if (_app == SuiteApp.pdf) {
@@ -9832,7 +10484,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                     mode: OfficeInteractionMode.viewing,
                     autofocus: false,
                   ),
-                );
+                )..viewport.fit = ViewportFit.narrow;
               });
             },
           );
@@ -10410,36 +11062,45 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
         : _pdfOpenErrorFromText('$error');
     if (kind != null) {
       return switch (kind) {
-        PdfOpenError.encrypted || PdfOpenError.wrongPassword =>
-          _arabic
-              ? 'الملف محمي بكلمة مرور.'
-              : 'This PDF is password-protected.',
-        PdfOpenError.unsupportedFilter =>
-          _arabic
-              ? 'المحرّك لا يفكّ هذا النوع من ضغط مجاري PDF بعد.'
-              : 'This PDF uses a stream filter that is not decoded yet.',
-        PdfOpenError.unsupportedHandler =>
-          _arabic
-              ? 'معالج حماية PDF غير مدعوم.'
-              : 'This PDF uses an unsupported security handler.',
-        PdfOpenError.limit =>
-          _arabic
-              ? 'الملف أكبر من حد الأمان.'
-              : 'The file exceeds the safety limit.',
-        PdfOpenError.badHeader || PdfOpenError.badXref =>
-          _arabic
-              ? 'ملف PDF تالف أو جدول الإسناد غير صالح.'
-              : 'The PDF is damaged or its cross-reference table is invalid.',
+        PdfOpenError.encrypted || PdfOpenError.wrongPassword => _t(
+          'This PDF is password-protected.',
+          'Diese PDF-Datei ist mit einem Passwort geschützt.',
+          'الملف محمي بكلمة مرور.',
+        ),
+        PdfOpenError.unsupportedFilter => _t(
+          'This PDF uses a stream filter that is not decoded yet.',
+          'Diese PDF-Datei nutzt eine Komprimierung, die noch nicht unterstützt wird.',
+          'المحرّك لا يفكّ هذا النوع من ضغط مجاري PDF بعد.',
+        ),
+        PdfOpenError.unsupportedHandler => _t(
+          'This PDF uses an unsupported security handler.',
+          'Diese PDF-Datei nutzt eine nicht unterstützte Verschlüsselung.',
+          'معالج حماية PDF غير مدعوم.',
+        ),
+        PdfOpenError.limit => _t(
+          'The file exceeds the safety limit.',
+          'Die Datei überschreitet die Sicherheitsgrenze.',
+          'الملف أكبر من حد الأمان.',
+        ),
+        PdfOpenError.badHeader || PdfOpenError.badXref => _t(
+          'The PDF is damaged or its cross-reference table is invalid.',
+          'Die PDF-Datei ist beschädigt oder ihre Querverweistabelle ist ungültig.',
+          'ملف PDF تالف أو جدول الإسناد غير صالح.',
+        ),
       };
     }
     if ('$error'.contains('ZipDeflate') || '$error'.contains('Flate')) {
-      return _arabic
-          ? 'تعذر فك ضغط مجرى في ملف PDF.'
-          : 'Could not inflate a stream inside the PDF.';
+      return _t(
+        'Could not inflate a stream inside the PDF.',
+        'Ein Teil der PDF-Datei konnte nicht entpackt werden.',
+        'تعذر فك ضغط مجرى في ملف PDF.',
+      );
     }
-    return _arabic
-        ? 'تعذر فتح الملف. قد يكون الأرشيف تالفاً أو مضغوطاً بطريقة غير مدعومة بعد.'
-        : 'Could not open the file. The archive may be damaged or use an unsupported compression stream.';
+    return _t(
+      'Could not open the file. The archive may be damaged or use an unsupported compression stream.',
+      'Die Datei konnte nicht geöffnet werden. Sie ist möglicherweise beschädigt oder nutzt eine nicht unterstützte Komprimierung.',
+      'تعذر فتح الملف. قد يكون الأرشيف تالفاً أو مضغوطاً بطريقة غير مدعومة بعد.',
+    );
   }
 
   PdfOpenError? _pdfOpenErrorFromText(String text) {
@@ -10493,7 +11154,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     final String name = _openName;
     final String action = name.isEmpty
         ? (_t('Opening', StudioStrings.de('Opening'), 'جاري الفتح'))
-        : (_arabic ? 'جاري فتح $name' : 'Opening $name');
+        : (_t('Opening $name', '$name wird geöffnet', 'جاري فتح $name'));
     final String stage =
         _openDetail ??
         switch (_openStage) {
@@ -11036,11 +11697,27 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     SuiteApp.pdf => const OfficeFontSet(),
   };
 
+  void _refreshPivots() {
+    _sheet.lastValidationError = null;
+    if (_sheet.refreshPivots()) return;
+    if (_sheet.lastValidationError case final message?) {
+      _toast(studioSheetProblem(_language, message));
+    }
+  }
+
   void _bindHostActions(OfficeController controller) {
     controller.onPrintRequested = _printFile;
     controller.onShortcutKeyEvent = (event) =>
         _dispatchConfiguredShortcut(event, document: controller) !=
         KeyEventResult.ignored;
+    if (controller is SheetEditorController) {
+      controller.onInputProblem = (message, {required refused}) {
+        if (!mounted || !identical(controller, _sheetController)) return;
+        // Typing on in a protected cell would pile them up.
+        ScaffoldMessenger.of(context).clearSnackBars();
+        _toast(studioSheetProblem(_language, message));
+      };
+    }
     if (controller is WordEditorController) {
       // Harper remains local and initializes only for an English request.
       // Missing optional native/web artifacts are reported in the review UI.
@@ -11142,10 +11819,12 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           controller.lastValidationError != error.message) {
         rethrow;
       }
-      _toast(
-        _arabic
-            ? 'صحّح الخلية الحالية قبل المتابعة.'
-            : 'Correct the current cell before continuing.',
+      _toastRejected(
+        _t(
+          'Correct the current cell before continuing.',
+          'Korrigieren Sie zuerst die aktuelle Zelle.',
+          'صحّح الخلية الحالية قبل المتابعة.',
+        ),
       );
     }
   }
@@ -11186,9 +11865,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
       await _word.checkDocumentProofing();
     } catch (_) {
       _toast(
-        _arabic
-            ? 'تعذر إكمال تدقيق المستند. حاول مجددًا.'
-            : 'The document check could not finish. Try again.',
+        _t(
+          'The document check could not finish. Try again.',
+          'Die Dokumentprüfung konnte nicht abgeschlossen werden. Versuchen Sie es erneut.',
+          'تعذر إكمال تدقيق المستند. حاول مجددًا.',
+        ),
       );
     }
   }
@@ -11326,10 +12007,13 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     } on Object catch (error) {
       if (!mounted || epoch != _spacyGrammarEpoch) return;
       _spacyGrammarKey = null;
+      final reason = studioErrorText(error, _strings);
       _toast(
-        _arabic
-            ? 'تعذر تشغيل التدقيق النحوي الألماني.'
-            : 'German grammar check unavailable: $error',
+        _t(
+          'German grammar check unavailable: $reason',
+          'Die deutsche Grammatikprüfung ist nicht verfügbar: $reason',
+          'تعذر تشغيل التدقيق النحوي الألماني: $reason',
+        ),
       );
     }
   }
@@ -11362,30 +12046,34 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                 'خصائص المستند',
               ),
             ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                TextField(
-                  controller: title,
-                  decoration: InputDecoration(
-                    labelText: _t(
-                      'Title',
-                      StudioStrings.de('Title'),
-                      'العنوان',
+            content: SizedBox(
+              width: 400,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  TextField(
+                    controller: title,
+                    decoration: InputDecoration(
+                      labelText: _t(
+                        'Title',
+                        StudioStrings.de('Title'),
+                        'العنوان',
+                      ),
                     ),
                   ),
-                ),
-                TextField(
-                  controller: author,
-                  decoration: InputDecoration(
-                    labelText: _t(
-                      'Author',
-                      StudioStrings.de('Author'),
-                      'المؤلف',
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: author,
+                    decoration: InputDecoration(
+                      labelText: _t(
+                        'Author',
+                        StudioStrings.de('Author'),
+                        'المؤلف',
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
             actions: <Widget>[
               TextButton(
@@ -11410,6 +12098,25 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
       title.dispose();
       author.dispose();
     }
+  }
+
+  /// Says what to do about a rejected cell, below why it was rejected.
+  void _toastRejected(String message) {
+    final reason = _sheet.lastValidationError;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (reason != null) Text(studioSheetProblem(_language, reason)),
+              Text(message),
+            ],
+          ),
+        ),
+      );
   }
 
   void _toast(String message) {
@@ -11886,14 +12593,24 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     );
   }
 
-  void _studioSheetValidation() {
-    _sheet.addValidation(
-      SmlDataValidation(
-        range: _sheet.selection.range,
-        kind: SmlValidationKind.list,
-        formula1: _t('Yes,No', StudioStrings.de('Yes,No'), 'نعم,لا'),
-      ),
-    );
+  /// Opens a dialog that changes the sheet, once the cell in work is done.
+  void _sheetDialog(
+    Future<void> Function(
+      BuildContext context, {
+      required SheetEditorController controller,
+      required StudioLanguage language,
+    })
+    show,
+  ) {
+    final sheet = _sheet;
+    _navigateOffice(sheet, () {
+      sheet.commitPendingEdits();
+      unawaited(
+        show(context, controller: sheet, language: _language).then((_) {
+          if (mounted && identical(sheet, _sheet)) _sheetFocus.requestFocus();
+        }),
+      );
+    });
   }
 
   void _studioMergePreview() {
@@ -11905,25 +12622,18 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     _word.previewMailMerge(records, index: next);
   }
 
-  void _studioGoalSeek() {
-    final SmlRange range = _sheet.selection.range;
-    _sheet.goalSeek(
-      target: SmlCellRef(range.maxCol, range.maxRow),
-      changing: SmlCellRef(range.minCol, range.minRow),
-      goal: 10,
-    );
-  }
-
-  void _studioImportCsv() {
-    _sheet.importCsv('Name,Amt\nAda,4\nOmar,6');
-  }
-
-  void _studioInsertPivot() {
-    final SmlRange range = _sheet.selection.range;
-    _sheet.insertPivot(
-      source: range,
-      rowField: 0,
-      dataField: range.maxCol > range.minCol ? 1 : 0,
+  Future<void> _studioImportCsv() async {
+    final file = await StudioFiles.pickTable();
+    if (file == null || !mounted) return;
+    _sheetDialog(
+      (context, {required controller, required language}) =>
+          showStudioCsvImport(
+            context,
+            controller: controller,
+            language: language,
+            bytes: file.bytes,
+            name: file.name,
+          ),
     );
   }
 
@@ -11933,39 +12643,42 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
       rows: rows,
       columns: cols,
       columnWidths: List<double>.filled(cols, cols == 2 ? 180 : 120),
-      cellText: (row, column) => _arabic
-          ? 'خلية ${row + 1}×${column + 1}'
-          : 'Cell ${row + 1}×${column + 1}',
+      cellText: (row, column) => _t(
+        'Cell ${row + 1}×${column + 1}',
+        'Zelle ${row + 1}×${column + 1}',
+        'خلية ${row + 1}×${column + 1}',
+      ),
     );
   }
 
-  Future<Uint8List> _pictureBytes({required bool fromFile}) async {
-    if (fromFile) {
-      final Uint8List? picked = await StudioFiles.pickImage();
-      if (picked != null) {
-        return picked;
-      }
-    }
-    return PngBytes.studioCard();
+  /// Lets the user choose a picture, which is made smaller if it does not fit
+  /// into [width] and [height] in points. Null if they chose none.
+  Future<OfficeVisual?> _pickPicture({
+    required double width,
+    required double height,
+  }) async {
+    final bytes = await StudioFiles.pickImage();
+    if (bytes == null || !mounted) return null;
+    final pixels = ImageFit.readSize(bytes) ?? const ImageSize(400, 300);
+    final (w, h) = (pixels.widthPx * 0.75, pixels.heightPx * 0.75);
+    final scale = [1.0, width / w, height / h].reduce(math.min);
+    return OfficeVisual(
+      kind: OfficeVisualKind.picture,
+      title: _t('Picture', StudioStrings.de('Picture'), 'صورة'),
+      imageBytes: bytes,
+      width: w * scale,
+      height: h * scale,
+    );
   }
 
-  Future<void> _insertWordPicture({bool fromFile = false}) async {
+  Future<void> _insertWordPicture() async {
     if (_word.isEditingComment) {
       await _insertCommentPicture();
       return;
     }
-    final Uint8List bytes = await _pictureBytes(fromFile: fromFile);
-    _insertWordVisualBlock(
-      WmlVisual(
-        visual: OfficeVisual(
-          kind: OfficeVisualKind.picture,
-          title: _t('Picture', StudioStrings.de('Picture'), 'صورة'),
-          imageBytes: bytes,
-          width: 280,
-          height: 160,
-        ),
-      ),
-    );
+    final picture = await _pickPicture(width: 450, height: 500);
+    if (picture == null || !_canMutate) return;
+    _insertWordVisualBlock(WmlVisual(visual: picture));
   }
 
   void _insertWordEquation({String id = 'blank'}) {
@@ -12192,29 +12905,179 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     return points.isEmpty ? OfficeVisual.sampleSeries(arabic: _arabic) : points;
   }
 
-  Future<void> _insertSheetPicture({bool fromFile = false}) async {
-    final Uint8List bytes = await _pictureBytes(fromFile: fromFile);
-    _sheet.sheet.drawings.add(
-      SmlDrawing(
-        visual: OfficeVisual(
-          kind: OfficeVisualKind.picture,
-          title: _t('Picture', StudioStrings.de('Picture'), 'صورة'),
-          imageBytes: bytes,
-          width: 240,
-          height: 140,
+  Future<void> _insertSheetPicture() async {
+    final picture = await _pickPicture(width: 400, height: 300);
+    if (picture == null) return;
+    final at = _sheet.selection.focus;
+    _sheet.addDrawing(SmlDrawing(visual: picture, col: at.col, row: at.row));
+  }
+
+  /// The shapes for a new chart, or for the selected one if [change] is set.
+  Widget _chartShapes({required bool change}) {
+    final visual = change ? _sheet.selectedDrawing?.visual : null;
+    final now = visual == null ? null : SheetChartShape.of(visual);
+    return _ribbonMenu(
+      change ? 'chart-shape' : 'chart-shapes',
+      Icons.insert_chart_outlined,
+      change
+          ? _t('Kind', 'Art', 'النوع')
+          : _t('More charts', 'Weitere Diagramme', 'مخططات أخرى'),
+      <StudioCmd>[
+        for (final (shape, icon, label) in [
+          (
+            SheetChartShape.stackedColumns,
+            Icons.stacked_bar_chart,
+            _t('Stacked columns', 'Gestapelte Säulen', 'أعمدة مكدسة'),
+          ),
+          (
+            SheetChartShape.shareColumns,
+            Icons.percent,
+            _t('Columns of 100 %', 'Säulen zu 100 %', 'أعمدة ١٠٠٪'),
+          ),
+          (
+            SheetChartShape.columnsWithLine,
+            Icons.ssid_chart,
+            _t('Columns and line', 'Säulen und Linie', 'أعمدة وخط'),
+          ),
+          (
+            SheetChartShape.stackedBars,
+            Icons.align_horizontal_left,
+            _t('Stacked bars', 'Gestapelte Balken', 'أشرطة مكدسة'),
+          ),
+          (
+            SheetChartShape.shareBars,
+            Icons.percent,
+            _t('Bars of 100 %', 'Balken zu 100 %', 'أشرطة ١٠٠٪'),
+          ),
+          (
+            SheetChartShape.areas,
+            Icons.area_chart,
+            _t('Areas', 'Flächen', 'مساحات'),
+          ),
+          (
+            SheetChartShape.stackedAreas,
+            Icons.area_chart,
+            _t('Stacked areas', 'Gestapelte Flächen', 'مساحات مكدسة'),
+          ),
+          (
+            SheetChartShape.stackedLines,
+            Icons.stacked_line_chart,
+            _t('Stacked lines', 'Gestapelte Linien', 'خطوط مكدسة'),
+          ),
+          (SheetChartShape.ring, Icons.donut_large, _t('Ring', 'Ring', 'حلقي')),
+          (
+            SheetChartShape.points,
+            Icons.scatter_plot,
+            _t('Points', 'Punkte', 'نقاط'),
+          ),
+          (
+            SheetChartShape.joinedPoints,
+            Icons.polyline,
+            _t('Points with lines', 'Punkte mit Linien', 'نقاط مع خطوط'),
+          ),
+          (
+            SheetChartShape.bubbles,
+            Icons.bubble_chart,
+            _t('Bubbles', 'Blasen', 'فقاعات'),
+          ),
+          (
+            SheetChartShape.radar,
+            Icons.hexagon_outlined,
+            _t('Radar', 'Netz', 'رادار'),
+          ),
+          (
+            SheetChartShape.filledRadar,
+            Icons.hexagon,
+            _t('Filled radar', 'Gefülltes Netz', 'رادار ممتلئ'),
+          ),
+          (
+            SheetChartShape.prices,
+            Icons.candlestick_chart,
+            _t('Prices', 'Kurse', 'أسعار'),
+          ),
+          (
+            SheetChartShape.pricesWithVolumes,
+            Icons.candlestick_chart_outlined,
+            _t('Prices and volumes', 'Kurse und Volumen', 'أسعار وأحجام'),
+          ),
+        ])
+          StudioCmd(
+            icon: icon,
+            label: label,
+            accent: _accent,
+            foreground: _officeTheme.chromeText,
+            selected: now == shape,
+            onPressed:
+                _canMutate && (visual == null || shape.suitsVisual(visual))
+                ? () => change
+                      ? _sheet.changeChartShape(shape)
+                      : _insertSheetShape(shape)
+                : null,
+          ),
+      ],
+    );
+  }
+
+  void _insertSheetShape(SheetChartShape shape) {
+    if (_sheet.insertChart(shape)) return;
+    if (shape == SheetChartShape.prices) {
+      _toast(
+        _t(
+          'Select the highest, lowest and last prices first, after the first '
+              'ones if you like.',
+          'Wählen Sie zuerst Höchst-, Tiefst- und Schlusskurse aus, auf Wunsch '
+              'nach den Eröffnungskursen.',
+          'حدّد أولًا أعلى الأسعار وأدناها وآخرها، وقبلها أولها إن شئت.',
         ),
-        col: (_sheet.selection.focus.col + 2).clamp(0, 20),
-        row: _sheet.selection.focus.row,
+      );
+      return;
+    }
+    if (shape == SheetChartShape.bubbles) {
+      _toast(
+        _t(
+          'Select the places of the bubbles on both axes and then their sizes '
+              'first.',
+          'Wählen Sie zuerst die Orte der Blasen auf beiden Achsen und dahinter '
+              'ihre Größen aus.',
+          'حدّد أولًا مواضع الفقاعات على المحورين ثم أحجامها.',
+        ),
+      );
+      return;
+    }
+    if (shape == SheetChartShape.pricesWithVolumes) {
+      _toast(
+        _t(
+          'Select the volumes and then the highest, lowest and last prices '
+              'first, after the first ones if you like.',
+          'Wählen Sie zuerst die Volumen und dahinter Höchst-, Tiefst- und '
+              'Schlusskurse aus, auf Wunsch nach den Eröffnungskursen.',
+          'حدّد أولًا الأحجام ثم أعلى الأسعار وأدناها وآخرها، وقبلها أولها إن شئت.',
+        ),
+      );
+      return;
+    }
+    _toast(
+      _t(
+        'Select cells with numbers for the chart first.',
+        'Wählen Sie zuerst Zellen mit Zahlen für das Diagramm aus.',
+        'حدّد أولًا خلايا فيها أرقام للمخطط.',
       ),
     );
-    _sheet.selectDrawing(_sheet.sheet.drawings.length - 1);
   }
 
   void _insertSheetChart(OfficeVisualKind kind) {
+    final shape = switch (kind) {
+      OfficeVisualKind.chartColumn => SheetChartShape.columns,
+      OfficeVisualKind.chartBar => SheetChartShape.bars,
+      OfficeVisualKind.chartLine => SheetChartShape.lines,
+      OfficeVisualKind.chartPie => SheetChartShape.pie,
+      _ => null,
+    };
+    if (shape != null && _sheet.insertChart(shape)) return;
     final SmlRange range = _sheet.selection.range;
     final bool linked =
         range.start.col != range.end.col || range.start.row != range.end.row;
-    _sheet.sheet.drawings.add(
+    _sheet.addDrawing(
       SmlDrawing(
         visual: OfficeVisual(
           kind: kind,
@@ -12229,40 +13092,41 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
         sourceToA1: linked ? range.end.a1 : null,
       ),
     );
-    _sheet.selectDrawing(_sheet.sheet.drawings.length - 1);
   }
 
-  Future<void> _insertSlidePicture({bool fromFile = false}) async {
-    final Uint8List bytes = await _pictureBytes(fromFile: fromFile);
-    final PmlSlide slide = _slides.slide;
-    final PmlShape shape = PmlShape(
-      id: _nextShapeId(slide),
-      name: 'Picture',
-      fillColor: 'FFFFFF',
-      transform: const PmlTransform(
-        x: 2200000,
-        y: 1200000,
-        cx: 4700000,
-        cy: 2600000,
-      ),
-      visual: OfficeVisual(
-        kind: OfficeVisualKind.picture,
-        title: _t('Picture', StudioStrings.de('Picture'), 'صورة'),
-        imageBytes: bytes,
+  Future<void> _insertSlidePicture() async {
+    const emu = 12700;
+    final deck = _slides.presentation;
+    final picture = await _pickPicture(
+      width: deck.slideWidth * 0.8 / emu,
+      height: deck.slideHeight * 0.8 / emu,
+    );
+    if (picture == null) return;
+    final cx = (picture.width * emu).round();
+    final cy = (picture.height * emu).round();
+    _slides.addShape(
+      PmlShape(
+        id: 0,
+        name: 'Picture',
+        fillColor: '',
+        transform: PmlTransform(
+          x: (deck.slideWidth - cx) ~/ 2,
+          y: (deck.slideHeight - cy) ~/ 2,
+          cx: cx,
+          cy: cy,
+        ),
+        visual: picture,
       ),
     );
-    slide.shapes.add(shape);
-    _slides.selectShape(shape);
   }
 
   void _insertSlideVisual(OfficeVisualKind kind) {
-    final PmlSlide slide = _slides.slide;
     final bool diagram =
         kind == OfficeVisualKind.diagramProcess ||
         kind == OfficeVisualKind.diagramCycle ||
         kind == OfficeVisualKind.diagramHierarchy;
     final PmlShape shape = PmlShape(
-      id: _nextShapeId(slide),
+      id: 0,
       name: kind.name,
       fillColor: 'FFFFFF',
       transform: const PmlTransform(
@@ -12279,8 +13143,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
             : OfficeVisual.sampleSeries(arabic: _arabic),
       ),
     );
-    slide.shapes.add(shape);
-    _slides.selectShape(shape);
+    _slides.addShape(shape);
   }
 
   Future<void> _openDocumentUri(String raw, {String? displayedText}) async {
@@ -12645,9 +13508,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           ),
           OfficeContextAction(
             id: 'proofing:add',
-            label: _arabic
-                ? 'إضافة إلى الكلمات الشخصية'
-                : 'Add to personal words',
+            label: _t(
+              'Add to personal words',
+              'Zu eigenen Wörtern hinzufügen',
+              'إضافة إلى الكلمات الشخصية',
+            ),
           ),
         ],
       ],
@@ -12750,9 +13615,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     } on Object {
       if (!mounted) return;
       _toast(
-        _arabic
-            ? 'تعذر إكمال تدقيق المستند. حاول مجددًا.'
-            : 'The document check could not finish. Try again.',
+        _t(
+          'The document check could not finish. Try again.',
+          'Die Dokumentprüfung konnte nicht abgeschlossen werden. Versuchen Sie es erneut.',
+          'تعذر إكمال تدقيق المستند. حاول مجددًا.',
+        ),
       );
     }
   }
@@ -12762,17 +13629,9 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     if (id == null || !_canMutate) {
       return;
     }
-    final Uint8List bytes = await _pictureBytes(fromFile: true);
-    _word.insertCommentVisual(
-      id,
-      OfficeVisual(
-        kind: OfficeVisualKind.picture,
-        title: _t('Picture', StudioStrings.de('Picture'), 'صورة'),
-        imageBytes: bytes,
-        width: 180,
-        height: 100,
-      ),
-    );
+    final picture = await _pickPicture(width: 180, height: 180);
+    if (picture == null || !_canMutate) return;
+    _word.insertCommentVisual(id, picture);
   }
 
   String _commentDateLabel(WmlComment comment) {
@@ -12871,9 +13730,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                               StudioStrings.de('No comments'),
                               'لا تعليقات',
                             ))
-                          : (_arabic
-                                ? '${roots.length} محادثة'
-                                : '${roots.length} threads'),
+                          : (_t(
+                              '${roots.length} threads',
+                              '${roots.length} Diskussionen',
+                              '${roots.length} محادثة',
+                            )),
                       style: TextStyle(
                         fontSize: 11,
                         color: _officeTheme.chromeText,
@@ -12897,9 +13758,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                     Padding(
                       padding: const EdgeInsets.all(12),
                       child: Text(
-                        _arabic
-                            ? 'حدّد فقرة أو جزءاً من النص ثم اضغط جديداً لإدراج تعليق.'
-                            : 'Select a paragraph or range, then insert a comment.',
+                        _t(
+                          'Select a paragraph or range, then insert a comment.',
+                          'Markieren Sie einen Absatz oder Text und fügen Sie dann einen Kommentar ein.',
+                          'حدّد فقرة أو جزءاً من النص ثم اضغط جديداً لإدراج تعليق.',
+                        ),
                         style: TextStyle(
                           fontSize: 12,
                           color: _officeTheme.chromeText.withValues(alpha: 0.7),
@@ -12956,7 +13819,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           _word.selectedCommentId != null &&
           WordComment.threadRootId(document, _word.selectedCommentId!) ==
               root.id,
-      arabic: _arabic,
+      strings: _strings,
       dark: dark,
       textColor: _officeTheme.chromeText,
       accent: _accent,
@@ -13199,130 +14062,33 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     );
   }
 
-  Future<void> _insertWordLink({required _WordLinkKind kind}) async {
-    if (!_canMutate) {
-      return;
-    }
-    final List<WmlHeadingRef> headings = WordToc.headings(_word.document);
-    final TextEditingController label = TextEditingController(
-      text: !_word.documentCaret.isCollapsed
-          ? _activeParagraph.text.substring(
-              _word.documentCaret.normalizedRange.startIdx,
-              _word.documentCaret.normalizedRange.endIdx,
-            )
-          : (kind == _WordLinkKind.bookmark && headings.isNotEmpty
-                ? headings.first.text
-                : kind == _WordLinkKind.file
-                ? (_t('Local file', StudioStrings.de('Local file'), 'ملف محلي'))
-                : 'ECMA-376'),
+  Future<void> _insertWordLink({required StudioLinkKind kind}) async {
+    if (!_canMutate) return;
+    final selection = _word.documentCaret.normalizedRange;
+    final link = await showStudioLinkDialog(
+      _themedContext,
+      kind: kind,
+      text: _word.documentCaret.isCollapsed
+          ? ''
+          : _activeParagraph.text.substring(
+              selection.startIdx,
+              selection.endIdx,
+            ),
+      headings: WordToc.headings(_word.document),
+      t: _t,
     );
-    final TextEditingController target = TextEditingController(
-      text: switch (kind) {
-        _WordLinkKind.web => 'https://www.ecma-international.org/',
-        _WordLinkKind.file => '/etc/os-release',
-        _WordLinkKind.bookmark =>
-          headings.isEmpty
-              ? ''
-              : WordLink.headingBookmark(
-                  headings.first.text,
-                  headings.first.level,
-                ),
-      },
-    );
-    final bool? ok = await showDialog<bool>(
-      context: _themedContext,
-      builder: (BuildContext context) {
-        return AlertDialog(
-          title: Text(switch (kind) {
-            _WordLinkKind.web => _t(
-              'Web link',
-              StudioStrings.de('Web link'),
-              'رابط ويب',
-            ),
-            _WordLinkKind.file => _t(
-              'File link',
-              StudioStrings.de('File link'),
-              'رابط ملف',
-            ),
-            _WordLinkKind.bookmark => _t(
-              'Document reference',
-              StudioStrings.de('Document reference'),
-              'مرجع داخل المستند',
-            ),
-          }),
-          content: SizedBox(
-            width: 360,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                TextField(
-                  controller: label,
-                  decoration: InputDecoration(
-                    labelText: _t('Text', StudioStrings.de('Text'), 'النص'),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: target,
-                  decoration: InputDecoration(
-                    labelText: switch (kind) {
-                      _WordLinkKind.web => _t(
-                        'URL',
-                        StudioStrings.de('URL'),
-                        'العنوان',
-                      ),
-                      _WordLinkKind.file => _t(
-                        'Path',
-                        StudioStrings.de('Path'),
-                        'المسار',
-                      ),
-                      _WordLinkKind.bookmark => _t(
-                        'Bookmark / heading',
-                        StudioStrings.de('Bookmark / heading'),
-                        'إشارة مرجعية / عنوان',
-                      ),
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(_t('Cancel', StudioStrings.de('Cancel'), 'إلغاء')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(_t('Insert', StudioStrings.de('Insert'), 'إدراج')),
-            ),
-          ],
-        );
-      },
-    );
-    if (ok != true) {
-      label.dispose();
-      target.dispose();
-      return;
-    }
-    final WmlHyperlink? link = switch (kind) {
-      _WordLinkKind.web => WmlHyperlink(url: target.text.trim()),
-      _WordLinkKind.file => WmlHyperlink(file: target.text.trim()),
-      _WordLinkKind.bookmark => WmlHyperlink.fromTarget(target.text.trim()),
-    };
-    if (link != null) {
-      _word.insertHyperlink(text: label.text.trim(), link: link);
-    }
-    label.dispose();
-    target.dispose();
+    if (link == null || !mounted) return;
+    _word.insertHyperlink(text: link.text, link: link.link);
   }
 
   void _insertQuote() {
     _word.insertParagraphBreak();
     _word.insertText(
-      _arabic
-          ? 'اقتباس: حدد النص ثم طبّق تنسيق التحديد فقط.'
-          : 'Quote: select a range, then apply formatting to that range only.',
+      _t(
+        'Quote: select a range, then apply formatting to that range only.',
+        'Zitat: Markieren Sie Text und formatieren Sie dann nur diesen Bereich.',
+        'اقتباس: حدد النص ثم طبّق تنسيق التحديد فقط.',
+      ),
     );
     final WmlParagraph para = _activeParagraph;
     para.properties.indent = const WmlIndent(left: 36);
@@ -13403,22 +14169,30 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     _sheet.commitCellEdit();
   }
 
-  String _formulaArgs() {
-    final SmlRange range = _sheet.selection.range;
-    if (range.start.col != range.end.col || range.start.row != range.end.row) {
-      return '${range.start.a1}:${range.end.a1}';
-    }
-    final SmlCellRef focus = _sheet.selection.focus;
-    if (focus.col > 0) {
-      return '${SmlCellRef(0, focus.row).a1}:${SmlCellRef(focus.col - 1, focus.row).a1}';
-    }
-    return '${SmlCellRef(1, focus.row).a1}:${SmlCellRef(4, focus.row).a1}';
-  }
-
+  /// Totals know what they are about. Other functions wait for arguments.
   void _insertFormula(String name) {
-    final String formula = '=$name(${_formulaArgs()})';
-    _sheet.beginCellEdit(initial: formula, replace: true);
-    _sheet.commitCellEdit();
+    if (const {
+      'SUM',
+      'AVERAGE',
+      'MIN',
+      'MAX',
+      'COUNT',
+      'COUNTA',
+    }.contains(name)) {
+      _sheet.insertTotals(name);
+      if (_sheet.cellEditor.editing &&
+          !_sheet.cellEditor.formulaBar.endsWith('()')) {
+        _sheet.commitCellEdit();
+      }
+    } else {
+      final call = '=$name()';
+      _sheet.beginCellEdit(
+        initial: call,
+        replace: true,
+        caret: call.length - 1,
+      );
+    }
+    _sheetFocus.requestFocus();
   }
 
   String _fnCategoryLabel(FormulaFnCategory category) {
@@ -13477,6 +14251,74 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
             if (rows.isNotEmpty && !rows.contains(selected)) {
               selected = rows.first;
             }
+            final search = <Widget>[
+              TextField(
+                decoration: InputDecoration(
+                  hintText: _t('Search', StudioStrings.de('Search'), 'بحث'),
+                  isDense: true,
+                ),
+                onChanged: (String value) {
+                  setDialog(() => query = value);
+                },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<FormulaFnCategory?>(
+                key: const ValueKey('studio-function-category'),
+                initialValue: filter,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  isDense: true,
+                  prefixIcon: Icon(Icons.filter_list, size: 18),
+                ),
+                items: [
+                  DropdownMenuItem(
+                    child: Text(_t('All', StudioStrings.de('All'), 'الكل')),
+                  ),
+                  for (final category in FormulaFnCategory.values)
+                    DropdownMenuItem(
+                      value: category,
+                      child: Text(_fnCategoryLabel(category)),
+                    ),
+                ],
+                onChanged: (category) => setDialog(() => filter = category),
+              ),
+              const SizedBox(height: 8),
+            ];
+            Widget row(FormulaFnDoc doc) => ListTile(
+              dense: true,
+              selected: identical(doc, selected),
+              title: Text(doc.name),
+              subtitle: Text(_fnCategoryLabel(doc.category), maxLines: 1),
+              onTap: () => setDialog(() => selected = doc),
+            );
+            final details = <Widget>[
+              Text(
+                selected.name,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                selected.syntax,
+                style: const TextStyle(fontFamily: 'monospace'),
+              ),
+              const SizedBox(height: 12),
+              Text(selected.summary(_arabic)),
+              if (selected.example.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 12),
+                Text(_t('Example', StudioStrings.de('Example'), 'مثال')),
+                Text(selected.example),
+              ],
+              if (selected.aliases.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 12),
+                Text(
+                  '${_t('Aliases', StudioStrings.de('Aliases'), 'أسماء بديلة')}: '
+                  '${selected.aliases.join(', ')}',
+                ),
+              ],
+            ];
             return AlertDialog(
               title: Text(
                 _t(
@@ -13488,111 +14330,43 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
               content: SizedBox(
                 width: 720,
                 height: 440,
-                child: Row(
-                  children: <Widget>[
-                    SizedBox(
-                      width: 280,
-                      child: Column(
-                        children: <Widget>[
-                          TextField(
-                            decoration: InputDecoration(
-                              hintText: _t(
-                                'Search',
-                                StudioStrings.de('Search'),
-                                'بحث',
-                              ),
-                              isDense: true,
+                // On a phone the chosen function opens in the list itself.
+                child: _narrow
+                    ? ListView.builder(
+                        itemCount: rows.length + 1,
+                        itemBuilder: (context, i) {
+                          if (i == 0) return Column(children: search);
+                          final doc = rows[i - 1];
+                          if (!identical(doc, selected)) return row(doc);
+                          return Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: details,
                             ),
-                            onChanged: (String value) {
-                              setDialog(() => query = value);
-                            },
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 4,
-                            runSpacing: 4,
-                            children: <Widget>[
-                              ChoiceChip(
-                                label: Text(
-                                  _t('All', StudioStrings.de('All'), 'الكل'),
-                                ),
-                                selected: filter == null,
-                                onSelected: (_) =>
-                                    setDialog(() => filter = null),
-                              ),
-                              for (final FormulaFnCategory category
-                                  in FormulaFnCategory.values)
-                                ChoiceChip(
-                                  label: Text(_fnCategoryLabel(category)),
-                                  selected: filter == category,
-                                  onSelected: (_) =>
-                                      setDialog(() => filter = category),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Expanded(
-                            child: ListView.builder(
-                              itemCount: rows.length,
-                              itemBuilder: (BuildContext context, int i) {
-                                final FormulaFnDoc doc = rows[i];
-                                return ListTile(
-                                  dense: true,
-                                  selected: identical(doc, selected),
-                                  title: Text(doc.name),
-                                  subtitle: Text(
-                                    _fnCategoryLabel(doc.category),
-                                    maxLines: 1,
+                          );
+                        },
+                      )
+                    : Row(
+                        children: [
+                          SizedBox(
+                            width: 280,
+                            child: Column(
+                              children: [
+                                ...search,
+                                Expanded(
+                                  child: ListView.builder(
+                                    itemCount: rows.length,
+                                    itemBuilder: (_, i) => row(rows[i]),
                                   ),
-                                  onTap: () => setDialog(() => selected = doc),
-                                );
-                              },
+                                ),
+                              ],
                             ),
                           ),
+                          const VerticalDivider(width: 16),
+                          Expanded(child: ListView(children: details)),
                         ],
                       ),
-                    ),
-                    const VerticalDivider(width: 16),
-                    Expanded(
-                      child: ListView(
-                        children: <Widget>[
-                          Text(
-                            selected.name,
-                            style: const TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            selected.syntax,
-                            style: const TextStyle(fontFamily: 'monospace'),
-                          ),
-                          const SizedBox(height: 12),
-                          Text(selected.summary(_arabic)),
-                          if (selected.example.isNotEmpty) ...<Widget>[
-                            const SizedBox(height: 12),
-                            Text(
-                              _t(
-                                'Example',
-                                StudioStrings.de('Example'),
-                                'مثال',
-                              ),
-                            ),
-                            Text(selected.example),
-                          ],
-                          if (selected.aliases.isNotEmpty) ...<Widget>[
-                            const SizedBox(height: 12),
-                            Text(
-                              '${_t('Aliases', StudioStrings.de('Aliases'), 'أسماء بديلة')}: '
-                              '${selected.aliases.join(', ')}',
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
               ),
               actions: <Widget>[
                 TextButton(
@@ -13628,7 +14402,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     final String yes = _t('Yes', StudioStrings.de('Yes'), 'نعم');
     final String no = _t('No', StudioStrings.de('No'), 'لا');
     _sheet.beginCellEdit(initial: '=IF($probe>0,"$yes","$no")', replace: true);
-    _sheet.commitCellEdit();
+    _sheetFocus.requestFocus();
   }
 
   void _toggleWordFormattingMarks() {
@@ -13705,68 +14479,32 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     _slides.setActiveSlide(0);
   }
 
-  int _nextSlideId() {
-    var maxId = 255;
-    for (final PmlSlide slide in _slides.presentation.slides) {
-      if (slide.id > maxId) {
-        maxId = slide.id;
-      }
-    }
-    return maxId + 1;
-  }
-
-  int _nextShapeId(PmlSlide slide) {
-    var maxId = 1;
-    for (final PmlShape shape in slide.shapes) {
-      if (shape.id > maxId) {
-        maxId = shape.id;
-      }
-    }
-    return maxId + 1;
-  }
-
   void _addSlide() {
-    _slides.presentation.slides.add(
-      PmlSlide(
-        id: _nextSlideId(),
-        shapes: <PmlShape>[
-          PmlShape(
-            id: 2,
-            name: 'Title',
-            text: _t('New slide', StudioStrings.de('New slide'), 'شريحة جديدة'),
-            fillColor: '2B579A',
-            transform: const PmlTransform(
-              x: 800000,
-              y: 1800000,
-              cx: 7500000,
-              cy: 1200000,
-            ),
+    _slides.addSlide(
+      shapes: [
+        PmlShape(
+          id: 2,
+          name: 'Title',
+          text: _t('New slide', StudioStrings.de('New slide'), 'شريحة جديدة'),
+          fillColor: '2B579A',
+          transform: const PmlTransform(
+            x: 800000,
+            y: 1800000,
+            cx: 7500000,
+            cy: 1200000,
           ),
-        ],
-      ),
+        ),
+      ],
     );
-    _slides.setActiveSlide(_slides.presentation.slides.length - 1);
   }
 
-  void _duplicateSlide() {
-    final PmlSlide src = _slides.slide;
-    _slides.presentation.slides.add(src.copy(id: _nextSlideId()));
-    _slides.setActiveSlide(_slides.presentation.slides.length - 1);
-  }
+  void _duplicateSlide() => _slides.duplicateSlide(_slides.activeSlideIndex);
 
-  void _deleteSlide() {
-    if (_slides.presentation.slides.length <= 1) {
-      return;
-    }
-    final int index = _slides.activeSlideIndex;
-    _slides.presentation.slides.removeAt(index);
-    _slides.setActiveSlide(index - 1);
-  }
+  void _deleteSlide() => _slides.deleteSlide(_slides.activeSlideIndex);
 
   void _addCardShape() {
-    final PmlSlide slide = _slides.slide;
     final PmlShape shape = PmlShape(
-      id: _nextShapeId(slide),
+      id: 0,
       name: 'Card',
       text: _t('New card', StudioStrings.de('New card'), 'بطاقة جديدة'),
       fillColor: '217346',
@@ -13777,14 +14515,12 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
         cy: 1600000,
       ),
     );
-    slide.shapes.add(shape);
-    _slides.selectShape(shape);
+    _slides.addShape(shape);
   }
 
   void _addTitleShape() {
-    final PmlSlide slide = _slides.slide;
     final PmlShape shape = PmlShape(
-      id: _nextShapeId(slide),
+      id: 0,
       name: 'Title',
       text: _t('Slide title', StudioStrings.de('Slide title'), 'عنوان الشريحة'),
       fillColor: 'B7472A',
@@ -13795,14 +14531,12 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
         cy: 900000,
       ),
     );
-    slide.shapes.add(shape);
-    _slides.selectShape(shape);
+    _slides.addShape(shape);
   }
 
   void _addAccentShape() {
-    final PmlSlide slide = _slides.slide;
     final PmlShape shape = PmlShape(
-      id: _nextShapeId(slide),
+      id: 0,
       name: 'Accent',
       text: _t('Accent shape', StudioStrings.de('Accent shape'), 'شكل تمييز'),
       fillColor: '7030A0',
@@ -13813,8 +14547,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
         cy: 1400000,
       ),
     );
-    slide.shapes.add(shape);
-    _slides.selectShape(shape);
+    _slides.addShape(shape);
   }
 
   static const List<String> _shapeFills = <String>[
@@ -13882,7 +14615,8 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     child: _app == SuiteApp.powerpoint && _slides.isPresenting
         ? ColoredBox(
             color: const Color(0xFF000000),
-            child: Row(
+            child: Flex(
+              direction: _narrow ? Axis.vertical : Axis.horizontal,
               children: <Widget>[
                 Expanded(
                   child: QudsSlideEditor(
@@ -13891,7 +14625,10 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                     config: _config,
                   ),
                 ),
-                SizedBox(width: 260, child: _presenterPane()),
+                if (_narrow)
+                  Expanded(child: _presenterPane())
+                else
+                  SizedBox(width: 260, child: _presenterPane()),
               ],
             ),
           )
@@ -13934,6 +14671,14 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
               _showComments &&
               !assistantVisible &&
               constraints.maxWidth < 1040;
+          final visualPane =
+              _selectedOfficeVisual != null &&
+              !assistantVisible &&
+              !(_app == SuiteApp.powerpoint && _slides.isPresenting);
+          final animationPane =
+              _app == SuiteApp.powerpoint &&
+              _animationPaneShown &&
+              !_slides.isPresenting;
           final stage = Row(
             children: <Widget>[
               if (constraints.maxWidth >= 700 &&
@@ -13948,14 +14693,9 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                   !commentsBelow &&
                   !assistantVisible)
                 _wordCommentsPane(dark),
-              if (_selectedOfficeVisual != null &&
-                  !assistantVisible &&
-                  !(_app == SuiteApp.powerpoint && _slides.isPresenting))
+              if (visualPane && !_narrow)
                 _visualPane(dark, math.min(260, constraints.maxWidth * 0.4)),
-              if (_app == SuiteApp.powerpoint &&
-                  _showAnimPane &&
-                  !_slides.isPresenting)
-                _animationPane(dark),
+              if (animationPane && !_narrow) _animationPane(dark),
               if (assistantVisible && !assistantOverlay)
                 SizedBox(width: 400, child: _assistantPane()),
             ],
@@ -13974,14 +14714,24 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
               ],
             );
           }
-          if (!commentsBelow) return stage;
+          // Beside the page there is no room on a phone.
+          final below = commentsBelow
+              ? _wordCommentsPane(dark, expanded: true)
+              : !_narrow
+              ? null
+              : visualPane
+              ? _visualPane(dark, constraints.maxWidth)
+              : animationPane
+              ? _animationPane(dark)
+              : null;
+          if (below == null) return stage;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               Expanded(child: stage),
               SizedBox(
                 height: math.min(340, constraints.maxHeight * 0.45),
-                child: _wordCommentsPane(dark, expanded: true),
+                child: below,
               ),
             ],
           );
@@ -14224,6 +14974,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                         ? _wordDesktopDropTarget
                         : null,
                     onViewportChanged: _wordViewportChanged,
+                    wrapsToWindow: _wordWraps && !_printPreview,
                     onImageDropRejected: () => _toast(
                       _t(
                         'Some images could not be imported. Use a supported image up to 12 MB.',
@@ -14282,9 +15033,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                           : '?');
                   if (_pdfPreventLinks && action.uri != null) {
                     _toast(
-                      _arabic
-                          ? 'رابط بدون فتح: $target'
-                          : 'Link blocked: $target',
+                      _t(
+                        'Link blocked: $target',
+                        'Link blockiert: $target',
+                        'رابط بدون فتح: $target',
+                      ),
                     );
                   }
                 },
@@ -14300,7 +15053,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                 right: _arabic ? null : 0,
                 child: StudioFindPane(
                   controller: _active,
-                  arabic: _arabic,
+                  strings: _strings,
                   accent: _accent,
                   replaceMode: _findReplace,
                   onReplaceMode: (bool value) {
@@ -14552,9 +15305,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               Text(
-                _arabic
-                    ? 'معاينة طباعة · ${pages.length} صفحة'
-                    : 'Print preview · ${pages.length} pages',
+                _t(
+                  'Print preview · ${pages.length} pages',
+                  'Druckvorschau · ${pages.length} Seiten',
+                  'معاينة طباعة · ${pages.length} صفحة',
+                ),
                 style: const TextStyle(color: Colors.white, fontSize: 12),
               ),
               IconButton(
@@ -14687,86 +15442,25 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     );
   }
 
-  Widget _excelSheetTabs(bool dark) {
-    return Material(
-      color: dark ? const Color(0xFF252525) : const Color(0xFFEEEEEE),
-      child: SizedBox(
-        height: 28,
-        child: ListView(
-          scrollDirection: Axis.horizontal,
-          children: <Widget>[
-            for (int i = 0; i < _sheet.workbook.sheets.length; i++)
-              InkWell(
-                onTap: () =>
-                    _navigateOffice(_sheet, () => _sheet.setActiveSheet(i)),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: i == _sheet.activeSheetIndex
-                        ? (dark ? const Color(0xFF1E1E1E) : Colors.white)
-                        : Colors.transparent,
-                    border: Border(
-                      top: BorderSide(
-                        color: i == _sheet.activeSheetIndex
-                            ? _accent
-                            : Colors.transparent,
-                        width: 2,
-                      ),
-                    ),
-                  ),
-                  child: Text(
-                    _sheet.workbook.sheets[i].name,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: i == _sheet.activeSheetIndex
-                          ? _accent
-                          : _officeTheme.chromeText,
-                      fontWeight: i == _sheet.activeSheetIndex
-                          ? FontWeight.w600
-                          : FontWeight.w400,
-                    ),
-                  ),
-                ),
-              ),
-            InkWell(
-              onTap: _canMutate ? _addSheet : null,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: Icon(Icons.add, size: 16, color: _accent),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget _excelSheetTabs(bool dark) => StudioSheetTabs(
+    controller: _sheet,
+    strings: _strings,
+    accent: _accent,
+    foreground: _officeTheme.chromeText,
+    dark: dark,
+    enabled: _canMutate,
+    run: (operation) => _navigateOffice(_sheet, operation),
+  );
 
-  void _addSheet() {
-    _navigateOffice(_sheet, () {
-      _sheet.commitPendingEdits();
-      _sheet.workbook.sheets.add(
-        SmlWorksheet(
-          name: 'Sheet${_sheet.workbook.sheets.length + 1}',
-          sheetId: _sheet.workbook.sheets.length + 1,
-        ),
-      );
-      _sheet.setActiveSheet(_sheet.workbook.sheets.length - 1);
-    });
-  }
+  void _addSheet() => _navigateOffice(
+    _sheet,
+    () => _sheet.addSheet(baseName: _t('Sheet', 'Tabelle', 'ورقة')),
+  );
 
-  void _deleteSheet() {
-    if (_sheet.workbook.sheets.length <= 1) {
-      return;
-    }
-    _navigateOffice(_sheet, () {
-      _sheet.commitPendingEdits();
-      final int index = _sheet.activeSheetIndex;
-      _sheet.workbook.sheets.removeAt(index);
-      _sheet.setActiveSheet(index - 1);
-      _resetSheetSelection();
-    });
-  }
+  void _deleteSheet() => _navigateOffice(
+    _sheet,
+    () => _sheet.deleteSheet(_sheet.activeSheetIndex),
+  );
 
   OfficeVisual? get _selectedOfficeVisual {
     return switch (_app) {
@@ -14787,6 +15481,14 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
         _slides.mutateSelectedShapeVisual(edit);
       case SuiteApp.pdf:
         break;
+    }
+  }
+
+  void _setChartKind(OfficeVisualKind kind, SheetChartShape shape) {
+    if (_app == SuiteApp.excel) {
+      _sheet.changeChartShape(shape);
+    } else {
+      _mutateVisual((visual) => visual.kind = kind);
     }
   }
 
@@ -15003,42 +15705,47 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
             Icons.bar_chart,
             _t('Column', StudioStrings.de('Column'), 'أعمدة'),
             _canMutate
-                ? () => _mutateVisual(
-                    (OfficeVisual v) => v.kind = OfficeVisualKind.chartColumn,
+                ? () => _setChartKind(
+                    OfficeVisualKind.chartColumn,
+                    SheetChartShape.columns,
                   )
                 : null,
-            selected: visual.kind == OfficeVisualKind.chartColumn,
+            selected: SheetChartShape.of(visual) == SheetChartShape.columns,
           ),
           _cmd(
             Icons.stacked_bar_chart,
             _t('Bar', StudioStrings.de('Bar'), 'شريطي'),
             _canMutate
-                ? () => _mutateVisual(
-                    (OfficeVisual v) => v.kind = OfficeVisualKind.chartBar,
+                ? () => _setChartKind(
+                    OfficeVisualKind.chartBar,
+                    SheetChartShape.bars,
                   )
                 : null,
-            selected: visual.kind == OfficeVisualKind.chartBar,
+            selected: SheetChartShape.of(visual) == SheetChartShape.bars,
           ),
           _cmd(
             Icons.pie_chart,
             _t('Pie', StudioStrings.de('Pie'), 'دائري'),
             _canMutate
-                ? () => _mutateVisual(
-                    (OfficeVisual v) => v.kind = OfficeVisualKind.chartPie,
+                ? () => _setChartKind(
+                    OfficeVisualKind.chartPie,
+                    SheetChartShape.pie,
                   )
                 : null,
-            selected: visual.kind == OfficeVisualKind.chartPie,
+            selected: SheetChartShape.of(visual) == SheetChartShape.pie,
           ),
           _cmd(
             Icons.show_chart,
             _t('Line', StudioStrings.de('Line'), 'خطي'),
             _canMutate
-                ? () => _mutateVisual(
-                    (OfficeVisual v) => v.kind = OfficeVisualKind.chartLine,
+                ? () => _setChartKind(
+                    OfficeVisualKind.chartLine,
+                    SheetChartShape.lines,
                   )
                 : null,
-            selected: visual.kind == OfficeVisualKind.chartLine,
+            selected: SheetChartShape.of(visual) == SheetChartShape.lines,
           ),
+          if (_app == SuiteApp.excel) _chartShapes(change: true),
           _cmd(
             Icons.title,
             _t('Title', StudioStrings.de('Title'), 'عنوان'),
@@ -15526,6 +16233,16 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
     );
   }
 
+  bool get _animationPaneShown => _narrow ? _showNarrowAnimPane : _showAnimPane;
+
+  void _toggleAnimationPane() => setState(() {
+    if (_narrow) {
+      _showNarrowAnimPane = !_showNarrowAnimPane;
+    } else {
+      _showAnimPane = !_showAnimPane;
+    }
+  });
+
   Widget _animationPane(bool dark) {
     final List<PmlShapeAnimation> anims = _slides.slide.animations;
     var clickNo = 0;
@@ -15548,9 +16265,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
               child: Text(
                 anims.isEmpty
-                    ? (_arabic
-                          ? 'حدد شكلاً ثم اختر حركة من الشريط.'
-                          : 'Select a shape, then add an effect.')
+                    ? _t(
+                        'Select a shape, then add an effect.',
+                        'Form auswählen, dann einen Effekt hinzufügen.',
+                        'حدد شكلاً ثم اختر حركة من الشريط.',
+                      )
                     : '${anims.length} ${_t('effects', StudioStrings.de('effects'), 'حركة')}',
                 style: TextStyle(
                   fontSize: 11,
@@ -15598,7 +16317,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                       ),
                     ),
                     title: Text(
-                      PmlMotionCatalog.animLabel(anim.preset, arabic: _arabic),
+                      _animationLabel(anim.preset),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -15676,7 +16395,8 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
         : _slides.presentation.slides[next].notes;
     return ColoredBox(
       color: const Color(0xFF1A1A1A),
-      child: Padding(
+      // Long notes and low windows need more room than there is.
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -15845,9 +16565,11 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
                   decoration: InputDecoration(
                     isDense: true,
                     border: InputBorder.none,
-                    hintText: _arabic
-                        ? 'اكتب ملاحظات المتحدث…'
-                        : 'Type speaker notes…',
+                    hintText: _t(
+                      'Type speaker notes…',
+                      'Sprechernotizen eingeben…',
+                      'اكتب ملاحظات المتحدث…',
+                    ),
                   ),
                   onChanged: _slides.setSpeakerNotes,
                 ),
@@ -15998,18 +16720,26 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           accent: _accent,
         ),
         for (int i = 0; i < _sheet.workbook.sheets.length; i++)
-          ListTile(
-            dense: true,
-            leading: Icon(Icons.table_chart_outlined, color: _accent, size: 18),
-            selected: i == _sheet.activeSheetIndex,
-            selectedTileColor: _accent.withValues(alpha: 0.12),
-            title: Text(_sheet.workbook.sheets[i].name),
-            subtitle: Text(
-              studioCells(_language, _sheet.workbook.sheets[i].allCells.length),
+          if (!_sheet.workbook.sheets[i].hidden)
+            ListTile(
+              dense: true,
+              leading: Icon(
+                Icons.table_chart_outlined,
+                color: _accent,
+                size: 18,
+              ),
+              selected: i == _sheet.activeSheetIndex,
+              selectedTileColor: _accent.withValues(alpha: 0.12),
+              title: Text(_sheet.workbook.sheets[i].name),
+              subtitle: Text(
+                studioCells(
+                  _language,
+                  _sheet.workbook.sheets[i].allCells.length,
+                ),
+              ),
+              onTap: () =>
+                  _navigateOffice(_sheet, () => _sheet.setActiveSheet(i)),
             ),
-            onTap: () =>
-                _navigateOffice(_sheet, () => _sheet.setActiveSheet(i)),
-          ),
         const Divider(height: 1),
         Padding(
           padding: const EdgeInsets.all(12),
@@ -16891,7 +17621,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
       _wordFooterDocument = _word.document;
       _wordFooterRevision = _word.contentRevision;
       return _wordFooterCounts = (
-        words: _word.documentStats.words,
+        words: OfficeTextStats.ofWord(_word.document).words,
         paragraphs: _word.document.paragraphs.length,
         comments: WordComment.roots(_word.document).length,
       );
@@ -16922,9 +17652,10 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
 
   String _statusDetail() => switch (_app) {
     SuiteApp.word =>
-      '${_t('Page', StudioStrings.de('Page'), 'صفحة')} ${_word.visiblePageIndex + 1}'
-          ' ${_t('of', StudioStrings.de('of'), 'من')} ${_word.pageCount}'
-          ' · ${_t('Paragraph', StudioStrings.de('Paragraph'), 'فقرة')} ${_word.documentCaret.paragraphIndex + 1}'
+      // Text wrapped to the window is not on the pages of the document.
+      '${_wordWraps && !_word.isEditingHeaderFooter ? '' : '${_t('Page', StudioStrings.de('Page'), 'صفحة')} ${_word.visiblePageIndex + 1}'
+                    ' ${_t('of', StudioStrings.de('of'), 'من')} ${_word.pageCount} · '}'
+          '${_t('Paragraph', StudioStrings.de('Paragraph'), 'فقرة')} ${_word.documentCaret.paragraphIndex + 1}'
           ' · ${studioParagraphs(_language, _wordCounts.paragraphs)}'
           ' · ${studioWords(_language, _wordCounts.words)}'
           '${_word.selectedVisual != null ? ' · ${_word.selectedVisual!.visual.title}' : ''}'
@@ -16932,6 +17663,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           '${_word.isDirty ? ' · •' : ''}',
     SuiteApp.excel =>
       '${_sheet.sheet.name}!${_sheet.selectionAddress}'
+          '${_sheetSummary()}'
           '${_sheet.cellEditor.editing ? (_t(' · editing cell', StudioStrings.de(' · editing cell'), ' · تحرير الخلية')) : ''}'
           ' · ${studioSheets(_language, _sheet.workbook.sheets.length)}'
           '${_sheet.selectedDrawing != null ? ' · ${_sheet.selectedDrawing!.visual.title}' : ''}'
@@ -16940,7 +17672,7 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
       '${_t('Slide', StudioStrings.de('Slide'), 'شريحة')} ${_slides.activeSlideIndex + 1}'
           '/${_slides.presentation.slides.length}'
           '${_slides.isPresenting ? (_t(' · slideshow · Esc to exit', StudioStrings.de(' · slideshow · Esc to exit'), ' · عرض الشرائح · Esc للخروج')) : ''}'
-          '${!_slides.slide.transition.isNone ? ' · ${PmlMotionCatalog.transitionLabel(_slides.slide.transition.kind, arabic: _arabic)}' : ''}'
+          '${!_slides.slide.transition.isNone ? ' · ${_transitionLabel(_slides.slide.transition.kind)}' : ''}'
           '${_slides.slide.animations.isNotEmpty ? ' · ${_slides.slide.animations.length} ${_t('fx', StudioStrings.de('fx'), 'حركة')}' : ''}'
           '${_slides.selected != null ? ' · ${_slides.selected!.name}' : ''}'
           '${_slides.editingText ? (_t(' · editing text', StudioStrings.de(' · editing text'), ' · تحرير النص')) : ''}'
@@ -16956,100 +17688,131 @@ class _SuiteWorkspaceState extends State<SuiteWorkspace> {
           '${_pdf.isDirty ? ' · •' : ''}',
   };
 
+  /// The note of the selected cell, or the sum, average and count of several.
+  String _sheetSummary() {
+    final prompt = _sheet.validationAt(_sheet.activeCell);
+    if (prompt != null &&
+        prompt.prompt.isNotEmpty &&
+        prompt.showInputMessage != false &&
+        _sheet.selection.range.isSingleCell) {
+      return ' · ${prompt.prompt}';
+    }
+    final summary = _sheet.selectionSummary;
+    if (summary == null || summary.filled < 2) return '';
+    final (:filled, :numbers, :sum) = summary;
+    return [
+      if (numbers > 0) ...[
+        '${_t('Sum', StudioStrings.de('Sum'), 'المجموع')}: ${_sheet.formatLikeActiveCell(sum)}',
+        '${_t('Average', StudioStrings.de('Average'), 'المتوسط')}: ${_sheet.formatLikeActiveCell(sum / numbers)}',
+      ],
+      '${_t('Count', StudioStrings.de('Count'), 'العدد')}: $filled',
+    ].map((part) => ' · $part').join();
+  }
+
   Widget _statusBar() {
+    final bool touch = _usesTouchChrome;
+    final EdgeInsets safe = touch
+        ? MediaQuery.paddingOf(context)
+        : EdgeInsets.zero;
     return Material(
       color: _appAccent,
-      child: SizedBox(
-        height:
-            (_savePhase == _SavePhase.saving || _opening ? 34 : 26) +
-            _extraChromeTextHeight(11),
-        child: Column(
-          children: <Widget>[
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Row(
-                  children: <Widget>[
-                    Expanded(
-                      // The detail text gets the larger share: loose Flexible
-                      // siblings never return their unused space to it.
-                      flex: 5,
-                      child: _ThrottledStatusText(
-                        listenable: _app == SuiteApp.pdf
-                            ? _pdfStatusRevision
-                            : _wordStatusChanges,
-                        label: () => _opening
-                            ? _openStatusLabel
-                            : (_isSaving
-                                  ? _saveStatusLabel
-                                  : '$_modeLabel · ${_statusDetail()}'),
-                      ),
-                    ),
-                    if (_app == SuiteApp.word)
-                      Flexible(flex: 4, child: _reviewStrip()),
-                    InkWell(
-                      onTap: () => _setZoom(_viewScale - 0.1),
-                      child: const Icon(
-                        Icons.remove,
-                        size: 14,
-                        color: Colors.white,
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      child: Text(
-                        '$_zoomPercent%',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: safe.bottom),
+        child: SizedBox(
+          height:
+              (_savePhase == _SavePhase.saving || _opening ? 34 : 26) +
+              _extraChromeTextHeight(11) +
+              (touch ? 4 : 0),
+          child: Column(
+            children: <Widget>[
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    left: 12 + safe.left,
+                    right: 12 + safe.right,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        // The detail text gets the larger share: loose Flexible
+                        // siblings never return their unused space to it.
+                        flex: 5,
+                        child: _ThrottledStatusText(
+                          listenable: _app == SuiteApp.pdf
+                              ? _pdfStatusRevision
+                              : _wordStatusChanges,
+                          label: () => _opening
+                              ? _openStatusLabel
+                              : (_isSaving
+                                    ? _saveStatusLabel
+                                    : '$_modeLabel · ${_statusDetail()}'),
                         ),
                       ),
-                    ),
-                    InkWell(
-                      onTap: () => _setZoom(_viewScale + 0.1),
-                      child: const Icon(
-                        Icons.add,
-                        size: 14,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Flexible(
-                      child: Text(
-                        _app == SuiteApp.pdf
-                            ? _t(
-                                'PDF document',
-                                StudioStrings.de('PDF document'),
-                                'مستند PDF',
-                              )
-                            : _app == SuiteApp.word
-                            ? _t('Document', 'Dokument', 'مستند')
-                            : _app == SuiteApp.excel
-                            ? _t('Spreadsheet', 'Tabelle', 'جدول بيانات')
-                            : _t('Presentation', 'Präsentation', 'عرض تقديمي'),
-                        style: const TextStyle(
+                      if (_scriptKeyboard.usesHardwareKeys &&
+                          _app != SuiteApp.pdf)
+                        _scriptKeyboardStatus(),
+                      if (_app == SuiteApp.word)
+                        Flexible(flex: 4, child: _reviewStrip()),
+                      if (_app == SuiteApp.word && _narrow) _wordWrapsStatus(),
+                      InkWell(
+                        onTap: () => _setZoom(_viewScale - 0.1),
+                        child: const Icon(
+                          Icons.remove,
+                          size: 14,
                           color: Colors.white,
-                          fontSize: 11,
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
-                    ),
-                  ],
+                      _zoomStatus(),
+                      InkWell(
+                        onTap: () => _setZoom(_viewScale + 0.1),
+                        child: const Icon(
+                          Icons.add,
+                          size: 14,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Flexible(
+                        child: Text(
+                          _app == SuiteApp.pdf
+                              ? _t(
+                                  'PDF document',
+                                  StudioStrings.de('PDF document'),
+                                  'مستند PDF',
+                                )
+                              : _app == SuiteApp.word
+                              ? _t('Document', 'Dokument', 'مستند')
+                              : _app == SuiteApp.excel
+                              ? _t('Spreadsheet', 'Tabelle', 'جدول بيانات')
+                              : _t(
+                                  'Presentation',
+                                  'Präsentation',
+                                  'عرض تقديمي',
+                                ),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            if (_savePhase == _SavePhase.saving || _opening)
-              LinearProgressIndicator(
-                value: (_opening ? _openProgress : _saveProgress).clamp(
-                  0.0,
-                  1.0,
+              if (_savePhase == _SavePhase.saving || _opening)
+                LinearProgressIndicator(
+                  value: (_opening ? _openProgress : _saveProgress).clamp(
+                    0.0,
+                    1.0,
+                  ),
+                  minHeight: 4,
+                  backgroundColor: const Color(0x33FFFFFF),
+                  color: Colors.white,
                 ),
-                minHeight: 4,
-                backgroundColor: const Color(0x33FFFFFF),
-                color: Colors.white,
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -17073,7 +17836,7 @@ class _CommentReplyComposer extends StatefulWidget {
     required this.draft,
     required this.proofing,
     required this.isCurrent,
-    required this.arabic,
+    required this.strings,
     required this.dark,
     required this.textColor,
     required this.accent,
@@ -17083,7 +17846,7 @@ class _CommentReplyComposer extends StatefulWidget {
   final _CommentReplyDraft draft;
   final WordProofingSession proofing;
   final bool Function() isCurrent;
-  final bool arabic;
+  final StudioStrings strings;
   final bool dark;
   final Color textColor;
   final Color accent;
@@ -17120,6 +17883,9 @@ class _CommentReplyComposerState extends State<_CommentReplyComposer> {
 
   List<OfficeProofingFinding> get _findings =>
       _result?.report.findings ?? const <OfficeProofingFinding>[];
+
+  String _t(String en, String de, String ar) =>
+      widget.strings.choose(en, de, ar);
 
   @override
   void initState() {
@@ -17318,48 +18084,70 @@ class _CommentReplyComposerState extends State<_CommentReplyComposer> {
 
   String get _checkStatus {
     if (!widget.proofing.enabled) {
-      return widget.arabic
-          ? 'تدقيق الرد متوقف مؤقتًا.'
-          : 'Reply checking paused.';
+      return _t(
+        'Reply checking paused.',
+        'Die Prüfung der Antwort ist angehalten.',
+        'تدقيق الرد متوقف مؤقتًا.',
+      );
     }
     if (_composing) {
-      return widget.arabic
-          ? 'أكمل الكتابة لتدقيق الرد.'
-          : 'Finish typing to check this reply.';
+      return _t(
+        'Finish typing to check this reply.',
+        'Schreiben Sie zu Ende, um diese Antwort zu prüfen.',
+        'أكمل الكتابة لتدقيق الرد.',
+      );
     }
     if (_checkTimer != null) {
-      return widget.arabic ? 'بانتظار توقف الكتابة…' : 'Waiting for a pause…';
+      return _t(
+        'Waiting for a pause…',
+        'Wartet auf eine Schreibpause…',
+        'بانتظار توقف الكتابة…',
+      );
     }
     if (_checking) {
-      return widget.arabic ? 'جارٍ تدقيق الرد…' : 'Checking reply…';
+      return _t('Checking reply…', 'Antwort wird geprüft…', 'جارٍ تدقيق الرد…');
     }
     if (_pendingCheck) {
-      return widget.arabic ? 'بانتظار تدقيق الرد…' : 'Waiting to check reply…';
+      return _t(
+        'Waiting to check reply…',
+        'Antwort wartet auf die Prüfung…',
+        'بانتظار تدقيق الرد…',
+      );
     }
     if (_checkError) {
-      return widget.arabic
-          ? 'تعذر إكمال تدقيق الرد. حاول مجددًا.'
-          : 'The reply check could not finish. Try again.';
+      return _t(
+        'The reply check could not finish. Try again.',
+        'Die Antwort konnte nicht vollständig geprüft werden. Versuchen Sie es erneut.',
+        'تعذر إكمال تدقيق الرد. حاول مجددًا.',
+      );
     }
     final report = _result?.report;
     if (report == null) {
-      return widget.arabic
-          ? 'لم يُدقّق الرد بعد.'
-          : 'Reply has not been checked.';
+      return _t(
+        'Reply has not been checked.',
+        'Die Antwort wurde noch nicht geprüft.',
+        'لم يُدقّق الرد بعد.',
+      );
     }
     if (!report.complete) {
-      return widget.arabic
-          ? '${_findings.length} اقتراحات؛ تدقيق الرد غير مكتمل.'
-          : '${_findings.length} suggestions; reply check incomplete.';
+      return _t(
+        '${_findings.length} suggestions; reply check incomplete.',
+        '${_findings.length} Vorschläge; Prüfung der Antwort unvollständig.',
+        '${_findings.length} اقتراحات؛ تدقيق الرد غير مكتمل.',
+      );
     }
     if (_findings.isEmpty) {
-      return widget.arabic
-          ? 'لم يُعثر على أخطاء في الرد.'
-          : 'No issues found in this reply.';
+      return _t(
+        'No issues found in this reply.',
+        'In dieser Antwort wurden keine Fehler gefunden.',
+        'لم يُعثر على أخطاء في الرد.',
+      );
     }
-    return widget.arabic
-        ? '${_findings.length} اقتراحات في الرد.'
-        : '${_findings.length} ${_findings.length == 1 ? 'suggestion' : 'suggestions'} in reply.';
+    return _t(
+      '${_findings.length} ${_findings.length == 1 ? 'suggestion' : 'suggestions'} in reply.',
+      '${_findings.length} ${_findings.length == 1 ? 'Vorschlag' : 'Vorschläge'} in dieser Antwort.',
+      '${_findings.length} اقتراحات في الرد.',
+    );
   }
 
   Widget _proofingStatus() {
@@ -17370,9 +18158,11 @@ class _CommentReplyComposerState extends State<_CommentReplyComposer> {
         : findings[_findingIndex.clamp(0, findings.length - 1)];
     final overLimit = _text.text.length > WordProofingSession.maxDraftLength;
     final problems = overLimit
-        ? (widget.arabic
-              ? 'يتجاوز هذا الرد حد التدقيق المباشر (${WordProofingSession.maxDraftLength}). يمكن تدقيقه بعد النشر.'
-              : 'This reply exceeds the live checking limit (${WordProofingSession.maxDraftLength}). Check it after posting.')
+        ? (_t(
+            'This reply exceeds the live checking limit (${WordProofingSession.maxDraftLength}). Check it after posting.',
+            'Diese Antwort ist für die Prüfung beim Schreiben zu lang (höchstens ${WordProofingSession.maxDraftLength} Zeichen). Prüfen Sie sie nach dem Senden.',
+            'يتجاوز هذا الرد حد التدقيق المباشر (${WordProofingSession.maxDraftLength}). يمكن تدقيقه بعد النشر.',
+          ))
         : result?.report.results
               .where(
                 (provider) => provider.status != OfficeProofingStatus.success,
@@ -17401,7 +18191,7 @@ class _CommentReplyComposerState extends State<_CommentReplyComposer> {
               ),
               if (_checkError || (result != null && !result.report.complete))
                 IconButton(
-                  tooltip: widget.arabic ? 'تدقيق الرد' : 'Check reply',
+                  tooltip: _t('Check reply', 'Antwort prüfen', 'تدقيق الرد'),
                   onPressed: _canCheck ? _checkDraft : null,
                   visualDensity: VisualDensity.compact,
                   icon: const Icon(Icons.refresh, size: 16),
@@ -17452,9 +18242,11 @@ class _CommentReplyComposerState extends State<_CommentReplyComposer> {
                           key: ValueKey<String>(
                             'studio-comment-draft-previous-${widget.draft.root.id}',
                           ),
-                          tooltip: widget.arabic
-                              ? 'الاقتراح السابق'
-                              : 'Previous reply suggestion',
+                          tooltip: _t(
+                            'Previous reply suggestion',
+                            'Vorheriger Vorschlag',
+                            'الاقتراح السابق',
+                          ),
                           onPressed: () => _stepFinding(-1),
                           visualDensity: VisualDensity.compact,
                           icon: const Icon(Icons.chevron_left, size: 16),
@@ -17470,9 +18262,11 @@ class _CommentReplyComposerState extends State<_CommentReplyComposer> {
                           key: ValueKey<String>(
                             'studio-comment-draft-next-${widget.draft.root.id}',
                           ),
-                          tooltip: widget.arabic
-                              ? 'الاقتراح التالي'
-                              : 'Next reply suggestion',
+                          tooltip: _t(
+                            'Next reply suggestion',
+                            'Nächster Vorschlag',
+                            'الاقتراح التالي',
+                          ),
                           onPressed: () => _stepFinding(1),
                           visualDensity: VisualDensity.compact,
                           icon: const Icon(Icons.chevron_right, size: 16),
@@ -17494,13 +18288,13 @@ class _CommentReplyComposerState extends State<_CommentReplyComposer> {
                             'studio-comment-draft-replace-${widget.draft.root.id}-$index',
                           ),
                           tooltip: finding.replacements[index].isEmpty
-                              ? (widget.arabic ? 'حذف' : 'Delete')
+                              ? (_t('Delete', 'Löschen', 'حذف'))
                               : finding.replacements[index],
                           label: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 170),
                             child: Text(
                               finding.replacements[index].isEmpty
-                                  ? (widget.arabic ? 'حذف' : 'Delete')
+                                  ? (_t('Delete', 'Löschen', 'حذف'))
                                   : finding.replacements[index],
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
@@ -17567,9 +18361,11 @@ class _CommentReplyComposerState extends State<_CommentReplyComposer> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Text(
-            widget.arabic
-                ? 'رد على ${widget.draft.root.author}'
-                : 'Reply to ${widget.draft.root.author}',
+            _t(
+              'Reply to ${widget.draft.root.author}',
+              'Antwort an ${widget.draft.root.author}',
+              'رد على ${widget.draft.root.author}',
+            ),
             style: TextStyle(fontSize: 11, color: widget.textColor),
           ),
           const SizedBox(height: 4),
@@ -17589,7 +18385,11 @@ class _CommentReplyComposerState extends State<_CommentReplyComposer> {
                   style: TextStyle(fontSize: 12, color: widget.textColor),
                   decoration: InputDecoration(
                     isDense: true,
-                    hintText: widget.arabic ? 'كتابة رد…' : 'Write a reply…',
+                    hintText: _t(
+                      'Write a reply…',
+                      'Antwort schreiben…',
+                      'كتابة رد…',
+                    ),
                     filled: true,
                     fillColor: widget.dark
                         ? const Color(0xFF1E1E1E)
@@ -17602,9 +18402,11 @@ class _CommentReplyComposerState extends State<_CommentReplyComposer> {
                 key: ValueKey<String>(
                   'studio-comment-post-${widget.draft.root.id}',
                 ),
-                tooltip: widget.arabic
-                    ? 'نشر الرد (Ctrl+Enter)'
-                    : 'Post reply (Ctrl+Enter)',
+                tooltip: _t(
+                  'Post reply (Ctrl+Enter)',
+                  'Antwort senden (Strg+Eingabe)',
+                  'نشر الرد (Ctrl+Enter)',
+                ),
                 onPressed: _text.text.trim().isEmpty ? null : _post,
                 icon: Icon(Icons.send, size: 16, color: widget.accent),
               ),
@@ -17761,6 +18563,11 @@ class _ShortcutRecorderDialog extends StatefulWidget {
 class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog> {
   String? _notice;
 
+  String _text(String text) => StudioStrings.of(context).productivity(text);
+
+  String _filled(String text, List<Object> values) =>
+      StudioStrings.of(context).filled(text, values);
+
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.handled;
     final key = event.logicalKey;
@@ -17781,7 +18588,9 @@ class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog> {
       meta: meta,
     );
     if (StudioShortcutBinding.tryParse(candidate.encode()) == null) {
-      setState(() => _notice = 'Use a modifier (Ctrl, Alt, Shift or Command).');
+      setState(
+        () => _notice = _text('Use a modifier (Ctrl, Alt, Shift or Command).'),
+      );
       return KeyEventResult.handled;
     }
     final problem = widget.validate(candidate);
@@ -17805,7 +18614,7 @@ class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text('Record shortcut: ${widget.action.label}'),
+    title: Text(_filled('Record shortcut: {}', [_text(widget.action.label)])),
     content: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 460),
       child: Focus(
@@ -17815,11 +18624,16 @@ class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Current: ${widget.current?.label ?? 'Not assigned'}'),
+            Text(
+              _filled('Current: {}', [
+                widget.current?.label ?? _text('Not assigned'),
+              ]),
+            ),
             const SizedBox(height: 12),
-            const Text(
-              'Press the new key combination now. Escape cancels. Function keys '
-              'may be used without a modifier.',
+            Text(
+              _text(
+                'Press the new key combination now. Escape cancels. Function keys may be used without a modifier.',
+              ),
             ),
             if (_notice != null) ...[
               const SizedBox(height: 12),
@@ -17835,7 +18649,7 @@ class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
+        child: Text(_text('Cancel')),
       ),
     ],
   );

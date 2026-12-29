@@ -46,6 +46,7 @@ ThemeData studioMaterialTheme(
       ),
     ),
     dialogTheme: DialogThemeData(
+      insetPadding: base.dialogTheme.insetPadding,
       backgroundColor: scheme.surface,
       titleTextStyle: text.headlineSmall,
       contentTextStyle: text.bodyMedium,

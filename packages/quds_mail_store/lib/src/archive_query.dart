@@ -1,3 +1,6 @@
+import 'package:quds_office_engine/quds_office_engine.dart'
+    show withoutOptionalMarks;
+
 /// A bounded query language for the local mail archive.
 ///
 /// A word, a quoted phrase, or a word ending in `*` is a search term. Terms
@@ -427,6 +430,7 @@ final class _QueryParser {
         token.offset,
       );
     }
+    value = withoutOptionalMarks(value);
     final quoted = '"${value.replaceAll('"', '""')}"${prefix ? '*' : ''}';
     return _Term(field == null ? quoted : '$field : $quoted');
   }

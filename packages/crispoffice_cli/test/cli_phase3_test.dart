@@ -51,9 +51,8 @@ final class _FakeMailAndSubmitProvider
   @override
   Future<MailResult<MailCapabilities>> capabilities(
     MailOperationLease lease,
-  ) async => MailSuccess(
-    MailCapabilities({MailCapability.mail, MailCapability.send}),
-  );
+  ) async =>
+      MailSuccess(MailCapabilities({MailCapability.mail, MailCapability.send}));
 
   @override
   Future<MailResult<List<MailMailbox>>> listMailboxes(
@@ -121,7 +120,9 @@ final class _FakeMailAndSubmitProvider
           content: MailBytes(Uint8List.fromList(utf8.encode(_ics))),
         ),
       ],
-      raw: MailBytes(Uint8List.fromList(utf8.encode('Subject: Project Sync\r\n\r\nHi'))),
+      raw: MailBytes(
+        Uint8List.fromList(utf8.encode('Subject: Project Sync\r\n\r\nHi')),
+      ),
     ),
   );
 
@@ -169,9 +170,7 @@ final class _FakeTasksClient implements CliTasksClient {
   final List<RemoteTask> tasks = [];
 
   @override
-  Future<List<TaskList>> lists() async => [
-    TaskList(id: listId, name: 'Work'),
-  ];
+  Future<List<TaskList>> lists() async => [TaskList(id: listId, name: 'Work')];
 
   @override
   Future<List<RemoteTask>> listTasks(TaskListId list) async =>
@@ -203,10 +202,7 @@ final class _FakeTasksClient implements CliTasksClient {
     final old = tasks[idx];
     final updated = RemoteTask(
       id: old.id,
-      fields: TaskFields(
-        title: old.fields.title,
-        status: TaskStatus.completed,
-      ),
+      fields: TaskFields(title: old.fields.title, status: TaskStatus.completed),
       revision: 'rev-2',
     );
     tasks[idx] = updated;
@@ -305,243 +301,271 @@ _seedAccountStore() async {
 }
 
 void main() {
-  test('Task 17: CLI mail send, mail reply --all, and mail rsvp (.ics iTIP)', () async {
-    final seeded = await _seedAccountStore();
-    final store = seeded.store;
-    final mailAcct = MailAccountId(
-      seeded.jmap.id,
-      profile: MailProfileId('jmap', hostId: 'api.fastmail.com'),
-    );
-    final fake = _FakeMailAndSubmitProvider(mailAcct);
-
-    CliMailConnection connectMail(
-      Account a, {
-      String? refreshToken,
-      Future<void> Function(String)? saveRefreshToken,
-    }) {
-      final session = MailAccountSession(mailAcct);
-      return (provider: fake, session: session, close: session.dispose);
-    }
-
-    CliSubmissionConnection connectSub(
-      Account a, {
-      String? refreshToken,
-      Future<void> Function(String)? saveRefreshToken,
-      String? smtpHostOverride,
-      int? smtpPortOverride,
-      bool? smtpStartTlsOverride,
-    }) {
-      final session = MailAccountSession(mailAcct);
-      return (
-        provider: fake,
-        session: session,
-        sender: 'me@example.com',
-        close: session.dispose,
+  test(
+    'Task 17: CLI mail send, mail reply --all, and mail rsvp (.ics iTIP)',
+    () async {
+      final seeded = await _seedAccountStore();
+      final store = seeded.store;
+      final mailAcct = MailAccountId(
+        seeded.jmap.id,
+        profile: MailProfileId('jmap', hostId: 'api.fastmail.com'),
       );
-    }
+      final fake = _FakeMailAndSubmitProvider(mailAcct);
 
-    // 1. mail send
-    final out1 = StringBuffer();
-    final code1 = await runCrispOffice(
-      [
-        '--json',
-        'mail',
-        'send',
-        '--account',
-        seeded.jmap.id,
-        '--to',
-        'alice@example.com',
-        '--subject',
-        'Hello CLI',
-        '--body',
-        'Test body',
-      ],
-      output: out1,
-      openStore: () => store,
-      connectMail: connectMail,
-      connectSubmission: connectSub,
-    );
-    expect(code1, 0);
-    expect(jsonDecode(out1.toString())['outcome'], 'accepted');
-    expect(fake.submitted, hasLength(1));
-    expect(
-      utf8.decode(fake.submitted.last.wire.bytes),
-      contains('Subject: Hello CLI'),
-    );
+      CliMailConnection connectMail(
+        Account a, {
+        String? refreshToken,
+        Future<void> Function(String)? saveRefreshToken,
+      }) {
+        final session = MailAccountSession(mailAcct);
+        return (provider: fake, session: session, close: session.dispose);
+      }
 
-    // 2. mail reply --all
-    final out2 = StringBuffer();
-    final code2 = await runCrispOffice(
-      [
-        '--json',
-        'mail',
-        'reply',
-        '--account',
-        seeded.jmap.id,
-        '--all',
-        '--body',
-        'Count me in!',
-        'm-1',
-      ],
-      output: out2,
-      openStore: () => store,
-      connectMail: connectMail,
-      connectSubmission: connectSub,
-    );
-    expect(code2, 0);
-    final replyWire = utf8.decode(fake.submitted.last.wire.bytes);
-    expect(replyWire, contains('Subject: Re: Project Sync'));
-    expect(replyWire, contains('In-Reply-To: <orig-1@example.com>'));
-    expect(fake.submitted.last.envelope.recipients, contains('team@example.com'));
+      CliSubmissionConnection connectSub(
+        Account a, {
+        String? refreshToken,
+        Future<void> Function(String)? saveRefreshToken,
+        String? smtpHostOverride,
+        int? smtpPortOverride,
+        bool? smtpStartTlsOverride,
+      }) {
+        final session = MailAccountSession(mailAcct);
+        return (
+          provider: fake,
+          session: session,
+          sender: 'me@example.com',
+          close: session.dispose,
+        );
+      }
 
-    // 3. mail rsvp (.ics iTIP)
-    final out3 = StringBuffer();
-    final code3 = await runCrispOffice(
-      [
-        '--json',
-        'mail',
-        'rsvp',
-        '--account',
-        seeded.jmap.id,
-        '--response',
-        'accept',
-        'm-1',
-      ],
-      output: out3,
-      openStore: () => store,
-      connectMail: connectMail,
-      connectSubmission: connectSub,
-    );
-    expect(code3, 0);
-    final rsvpJson = jsonDecode(out3.toString()) as Map<String, Object?>;
-    expect(rsvpJson['mode'], 'itip');
-    expect(rsvpJson['organizer'], 'bob@example.com');
-    final rsvpWire = utf8.decode(fake.submitted.last.wire.bytes);
-    expect(rsvpWire, contains('METHOD:REPLY'));
-    expect(rsvpWire, contains('PARTSTAT=ACCEPTED'));
-  });
-
-  test('Task 18: CLI tasks (lists/add/list/done/delete) and notes CRUD', () async {
-    final seeded = await _seedAccountStore();
-    final store = seeded.store;
-    final taskAcct = TaskAccountId(seeded.ews.id, provider: 'ews');
-    final mailAcct = MailAccountId(
-      seeded.ews.id,
-      profile: MailProfileId('ews', hostId: 'mail.example.com'),
-    );
-    final fakeTasks = _FakeTasksClient(taskAcct);
-    final fakeNotes = _FakeNotesProvider(taskAcct);
-
-    CliTasksClient connectTasks(
-      Account a, {
-      String? refreshToken,
-      Future<void> Function(String)? saveRefreshToken,
-    }) => fakeTasks;
-
-    CliNotesConnection connectNotes(Account a) {
-      final session = MailAccountSession(mailAcct);
-      return (provider: fakeNotes, session: session, close: session.dispose);
-    }
-
-    // Tasks CRUD
-    final tOut = StringBuffer();
-    expect(
-      await runCrispOffice(
+      // 1. mail send
+      final out1 = StringBuffer();
+      final code1 = await runCrispOffice(
         [
           '--json',
-          'tasks',
-          'add',
+          'mail',
+          'send',
           '--account',
-          seeded.ews.id,
-          '--title',
-          'Ship Phase 3',
-          '--due',
-          '2026-12-31',
-        ],
-        output: tOut,
-        openStore: () => store,
-        connectTasks: connectTasks,
-      ),
-      0,
-    );
-    final createdTask = jsonDecode(tOut.toString()) as Map<String, Object?>;
-    expect(createdTask['title'], 'Ship Phase 3');
-
-    final doneOut = StringBuffer();
-    expect(
-      await runCrispOffice(
-        ['--json', 'tasks', 'done', '--account', seeded.ews.id, createdTask['id'] as String],
-        output: doneOut,
-        openStore: () => store,
-        connectTasks: connectTasks,
-      ),
-      0,
-    );
-    expect(jsonDecode(doneOut.toString())['status'], 'completed');
-
-    expect(
-      await runCrispOffice(
-        ['tasks', 'delete', '--account', seeded.ews.id, createdTask['id'] as String],
-        output: StringBuffer(),
-        openStore: () => store,
-        connectTasks: connectTasks,
-      ),
-      0,
-    );
-    expect(fakeTasks.tasks, isEmpty);
-
-    // Notes CRUD
-    final nOut = StringBuffer();
-    expect(
-      await runCrispOffice(
-        [
-          '--json',
-          'notes',
-          'add',
-          '--account',
-          seeded.ews.id,
+          seeded.jmap.id,
+          '--to',
+          'alice@example.com',
           '--subject',
-          'Idea',
+          'Hello CLI',
           '--body',
-          'Details',
+          'Test body',
         ],
-        output: nOut,
+        output: out1,
         openStore: () => store,
-        connectNotes: connectNotes,
-      ),
-      0,
-    );
-    final createdNote = jsonDecode(nOut.toString()) as Map<String, Object?>;
-    final readOut = StringBuffer();
-    expect(
-      await runCrispOffice(
+        connectMail: connectMail,
+        connectSubmission: connectSub,
+      );
+      expect(code1, 0);
+      expect(jsonDecode(out1.toString())['outcome'], 'accepted');
+      expect(fake.submitted, hasLength(1));
+      expect(
+        utf8.decode(fake.submitted.last.wire.bytes),
+        contains('Subject: Hello CLI'),
+      );
+
+      // 2. mail reply --all
+      final out2 = StringBuffer();
+      final code2 = await runCrispOffice(
         [
           '--json',
-          'notes',
-          'read',
+          'mail',
+          'reply',
           '--account',
-          seeded.ews.id,
-          createdNote['id'] as String,
+          seeded.jmap.id,
+          '--all',
+          '--body',
+          'Count me in!',
+          'm-1',
         ],
-        output: readOut,
+        output: out2,
         openStore: () => store,
-        connectNotes: connectNotes,
-      ),
-      0,
-    );
-    expect(jsonDecode(readOut.toString())['body'], 'Details');
+        connectMail: connectMail,
+        connectSubmission: connectSub,
+      );
+      expect(code2, 0);
+      final replyWire = utf8.decode(fake.submitted.last.wire.bytes);
+      expect(replyWire, contains('Subject: Re: Project Sync'));
+      expect(replyWire, contains('In-Reply-To: <orig-1@example.com>'));
+      expect(
+        fake.submitted.last.envelope.recipients,
+        contains('team@example.com'),
+      );
 
-    expect(
-      await runCrispOffice(
-        ['notes', 'delete', '--account', seeded.ews.id, createdNote['id'] as String],
-        output: StringBuffer(),
+      // 3. mail rsvp (.ics iTIP)
+      final out3 = StringBuffer();
+      final code3 = await runCrispOffice(
+        [
+          '--json',
+          'mail',
+          'rsvp',
+          '--account',
+          seeded.jmap.id,
+          '--response',
+          'accept',
+          'm-1',
+        ],
+        output: out3,
         openStore: () => store,
-        connectNotes: connectNotes,
-      ),
-      0,
-    );
-    expect(fakeNotes.notes, isEmpty);
-  });
+        connectMail: connectMail,
+        connectSubmission: connectSub,
+      );
+      expect(code3, 0);
+      final rsvpJson = jsonDecode(out3.toString()) as Map<String, Object?>;
+      expect(rsvpJson['mode'], 'itip');
+      expect(rsvpJson['organizer'], 'bob@example.com');
+      final rsvpWire = utf8.decode(fake.submitted.last.wire.bytes);
+      expect(rsvpWire, contains('METHOD:REPLY'));
+      expect(rsvpWire, contains('PARTSTAT=ACCEPTED'));
+    },
+  );
+
+  test(
+    'Task 18: CLI tasks (lists/add/list/done/delete) and notes CRUD',
+    () async {
+      final seeded = await _seedAccountStore();
+      final store = seeded.store;
+      final taskAcct = TaskAccountId(seeded.ews.id, provider: 'ews');
+      final mailAcct = MailAccountId(
+        seeded.ews.id,
+        profile: MailProfileId('ews', hostId: 'mail.example.com'),
+      );
+      final fakeTasks = _FakeTasksClient(taskAcct);
+      final fakeNotes = _FakeNotesProvider(taskAcct);
+
+      CliTasksClient connectTasks(
+        Account a, {
+        String? refreshToken,
+        Future<void> Function(String)? saveRefreshToken,
+      }) => fakeTasks;
+
+      CliNotesConnection connectNotes(Account a) {
+        final session = MailAccountSession(mailAcct);
+        return (provider: fakeNotes, session: session, close: session.dispose);
+      }
+
+      // Tasks CRUD
+      final tOut = StringBuffer();
+      expect(
+        await runCrispOffice(
+          [
+            '--json',
+            'tasks',
+            'add',
+            '--account',
+            seeded.ews.id,
+            '--title',
+            'Ship Phase 3',
+            '--due',
+            '2026-12-31',
+          ],
+          output: tOut,
+          openStore: () => store,
+          connectTasks: connectTasks,
+        ),
+        0,
+      );
+      final createdTask = jsonDecode(tOut.toString()) as Map<String, Object?>;
+      expect(createdTask['title'], 'Ship Phase 3');
+
+      final doneOut = StringBuffer();
+      expect(
+        await runCrispOffice(
+          [
+            '--json',
+            'tasks',
+            'done',
+            '--account',
+            seeded.ews.id,
+            createdTask['id'] as String,
+          ],
+          output: doneOut,
+          openStore: () => store,
+          connectTasks: connectTasks,
+        ),
+        0,
+      );
+      expect(jsonDecode(doneOut.toString())['status'], 'completed');
+
+      expect(
+        await runCrispOffice(
+          [
+            'tasks',
+            'delete',
+            '--account',
+            seeded.ews.id,
+            createdTask['id'] as String,
+          ],
+          output: StringBuffer(),
+          openStore: () => store,
+          connectTasks: connectTasks,
+        ),
+        0,
+      );
+      expect(fakeTasks.tasks, isEmpty);
+
+      // Notes CRUD
+      final nOut = StringBuffer();
+      expect(
+        await runCrispOffice(
+          [
+            '--json',
+            'notes',
+            'add',
+            '--account',
+            seeded.ews.id,
+            '--subject',
+            'Idea',
+            '--body',
+            'Details',
+          ],
+          output: nOut,
+          openStore: () => store,
+          connectNotes: connectNotes,
+        ),
+        0,
+      );
+      final createdNote = jsonDecode(nOut.toString()) as Map<String, Object?>;
+      final readOut = StringBuffer();
+      expect(
+        await runCrispOffice(
+          [
+            '--json',
+            'notes',
+            'read',
+            '--account',
+            seeded.ews.id,
+            createdNote['id'] as String,
+          ],
+          output: readOut,
+          openStore: () => store,
+          connectNotes: connectNotes,
+        ),
+        0,
+      );
+      expect(jsonDecode(readOut.toString())['body'], 'Details');
+
+      expect(
+        await runCrispOffice(
+          [
+            'notes',
+            'delete',
+            '--account',
+            seeded.ews.id,
+            createdNote['id'] as String,
+          ],
+          output: StringBuffer(),
+          openStore: () => store,
+          connectNotes: connectNotes,
+        ),
+        0,
+      );
+      expect(fakeNotes.notes, isEmpty);
+    },
+  );
 
   test(
     'Task 19: CLI mail keys generate + mail send --sign/--encrypt + mail read --verify/--decrypt',
@@ -637,6 +661,79 @@ void main() {
       );
       final sentWire = fake.submitted.single.wire.bytes;
       expect(latin1.decode(sentWire), isNot(contains('Secret CLI note')));
+
+      expect(latin1.decode(sentWire), contains('Message-ID: '));
+
+      // What cannot be protected is not sent at all.
+      Future<int> send(List<String> options) => runCrispOffice(
+        [
+          'mail',
+          'send',
+          '--account',
+          seeded.jmap.id,
+          '--subject',
+          'Encrypted',
+          '--body',
+          'Secret CLI note',
+          ...options,
+        ],
+        output: StringBuffer(),
+        errors: StringBuffer(),
+        openStore: () => store,
+        connectSubmission:
+            (
+              a, {
+              refreshToken,
+              saveRefreshToken,
+              smtpHostOverride,
+              smtpPortOverride,
+              smtpStartTlsOverride,
+            }) {
+              final session = MailAccountSession(mailAcct);
+              return (
+                provider: fake,
+                session: session,
+                sender: 'me@example.com',
+                close: session.dispose,
+              );
+            },
+      );
+      for (final options in [
+        ['--to', 'me@example.com', '--cc', 'other@example.com'],
+        ['--to', 'me@example.com', '--bcc', 'other@example.com'],
+        ['--to', 'other@example.com'],
+        ['--to', 'e@example.com'],
+      ]) {
+        expect(await send([...options, '--encrypt', 'smime']), isNot(0));
+      }
+      expect(
+        await send([
+          '--to',
+          'me@example.com',
+          '--from',
+          'other@example.com',
+          '--sign',
+          'smime',
+        ]),
+        isNot(0),
+      );
+      expect(fake.submitted, hasLength(1));
+      expect(
+        await send([
+          '--to',
+          'me@example.com',
+          '--cc',
+          'other@example.com',
+          '--bcc',
+          'hidden@example.com',
+          '--sign',
+          'smime',
+        ]),
+        0,
+      );
+      final signed = latin1.decode(fake.submitted.last.wire.bytes);
+      expect(signed, contains('Cc: other@example.com\r\n'));
+      expect(signed, isNot(contains('hidden@example.com')));
 
       // Verify & decrypt via mail read --verify --decrypt on a provider returning that raw wire
       final readOut = StringBuffer();
@@ -735,11 +832,7 @@ void main() {
         MailTlsMode? sieveTlsOverride,
       }) {
         final session = MailAccountSession(cliMailAccountId(a));
-        return (
-          provider: fakeRules,
-          session: session,
-          close: session.dispose,
-        );
+        return (provider: fakeRules, session: session, close: session.dispose);
       }
 
       final createOut = StringBuffer();

@@ -370,6 +370,12 @@ abstract final class StudioShortcutCatalog {
       macShift: false,
     ),
     StudioShortcutAction(
+      id: 'view.scriptKeyboard',
+      label: 'Keyboard for other scripts',
+      key: LogicalKeyboardKey.keyK,
+      shift: true,
+    ),
+    StudioShortcutAction(
       id: 'insert.pageBreak',
       label: 'Page break',
       key: LogicalKeyboardKey.enter,

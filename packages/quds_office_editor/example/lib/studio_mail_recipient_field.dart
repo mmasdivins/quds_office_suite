@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_store/quds_mail_store.dart';
+import 'package:quds_office_engine/quds_office_engine.dart' show OfficeFind;
 
 import 'studio_mail_recipients.dart';
 
@@ -103,7 +104,7 @@ final class StudioMailRecipientToken {
     return address != query &&
         !used.contains(StudioMailRecipients.identityKey(mailbox.address)) &&
         (address.contains(query) ||
-            (mailbox.displayName?.toLowerCase().contains(query) ?? false));
+            OfficeFind.contains(mailbox.displayName ?? '', query));
   }
 
   /// Whether the name or address has a word starting with the typed text.

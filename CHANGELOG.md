@@ -5,6 +5,125 @@ This repository is a Dart workspace. Each published package keeps its own change
 - [`packages/quds_office_engine/CHANGELOG.md`](packages/quds_office_engine/CHANGELOG.md)
 - [`packages/quds_office_editor/CHANGELOG.md`](packages/quds_office_editor/CHANGELOG.md)
 
+## Unreleased — Signed and encrypted mail
+
+- Fix messages that left Studio **unencrypted or unsigned although the option
+  was on**: when they were put in the Outbox, sent again from it, or sent
+  through it by an Exchange, Microsoft 365, Gmail or JMAP account. A message is
+  now protected once, before it is stored, and every attempt sends exactly that.
+- Refuse a message that cannot be protected, say why, and keep the draft. Before,
+  another identity's key could sign it, and a key for a longer address could be
+  taken for the recipient's.
+- Encrypt for one recipient only. Everybody else got a message that nobody but
+  the first recipient could read.
+- Keep hidden recipients (Bcc) out of the headers, and keep Cc, Message-ID, the
+  thread, the formatting and the attachments of a protected message.
+- Keep the choice to sign or encrypt in a saved draft, and do not copy such a
+  draft in readable form to the mailbox's Drafts folder.
+- `crispoffice mail send --sign/--encrypt` follows the same rules.
+- Move Sign and Encrypt to the composer's tools, in all three languages. As
+  buttons beside Send they did not fit a phone.
+
+## Unreleased — Studio in German and Arabic
+
+- Show the buttons and dates of all dialogs in the language chosen in Studio,
+  and Arabic dialogs from right to left.
+- Start in the language of the device until another one is chosen.
+- Name the cause of a failed download or save in plain words.
+- Show everything about Zotero in German and Arabic.
+- Show the thesaurus, the dialog for spelling and grammar, and the state of a
+  check in German and Arabic.
+- Choose between the spellings when Latin letters become Arabic. The Studio remembers the choice on this device, for the keyboard too, until you let it forget.
+- Checking Greek accents word by word shows the words first that are wrong most often, and offers their other readings, for 10,000 words. For a word that the rules do not know it offers the forms that are possible.
+- If no reading fits when you check marks word by word, the pencil lets you set them yourself, letter by letter. Readings of words that the rules do not know are remembered; "Forget my readings" deletes them.
+- Find and replace find Hebrew, Greek, Arabic and Syriac words however they are marked: `שלום` finds `שָׁלוֹם`. "Match points and accents exactly" turns this off. The searches in Notes, Tasks, Contacts and Calendar do the same. "Whole words only" knows the letters of all languages, so `r` is no longer found in `für`, and the list of matches shows the text around each match.
+- Sorting follows the dictionary in tables, sheets, notes, contacts, mail folders and lists of mail: `Österreich` no longer comes after `Zypern`, nor `ἀρχή` after `ὥρα`. A sheet with numbers, words and blank cells in one column is sorted in this order, and equal rows keep theirs.
+- Formulas compare words: `="Ö"<"P"` gave `#VALUE!`, and `="a"="A"` was false. Text comes after numbers.
+- Find in a PDF: Hebrew and Greek words are found however they are marked, `über` finds `ÜBER`, and `finden` a word that is printed with a ligature. The filters for tracked changes and for the outline, form fields and layers of a PDF ignore marks, too.
+- The searches in Mail and its archive, and mail rules, find Hebrew, Greek and Arabic words however they are marked: `محمد` finds `مُحَمَّد`. Before, the index cut such words into single letters.
+- "Find wrong marks" (Insert > Scripts > Add marks) finds Hebrew points, Greek accents and Arabic vowel signs that cannot be right, such as a dagesh in ח, a circumflex on ε or tanwin after the article, says why and offers corrections.
+- Checking marks word by word begins with the words that are probably wrong. A dropdown shows all uncertain words, or all.
+- A name or another word that the rules do not know needs one choice when you check marks word by word: it goes to all places of the word, which you can still open and set one by one.
+- Checking Hebrew points word by word offers other readings, too, for 29,000 words that are sometimes pointed wrongly.
+- Hebrew points and Greek accents by the rules of Niqqud Noto 2.007 and Polytonic Gentium 6.106: `לשון הכתוב`, `על מנת`, `οὔ` before punctuation, `ἆρ’`.
+- Greek that has accents in part: labels of diagrams stay bare, and `του` after a word gets its accent where it needs one.
+- Check the words before Hebrew points, Greek accents or Arabic vowel signs are added by rules, the uncertain ones first.
+- Show the problems of a report in German and Arabic, also with the names and values in them.
+- Show the menu of the text completely in German and Arabic.
+- Show the report designer and Report Studio in German, and in Arabic what was
+  still English there.
+- Complete only the bare words of a Greek edition that has accents in part.
+- Translate search and replace, the messages for files that do not open, PDF
+  conversion, comment replies, style and animation names, the list of
+  shortcuts, text analysis, dictionaries, font packs and live access.
+
+## Unreleased — Writing in Arabic, Hebrew, Greek and related scripts
+
+- Add a keyboard to Studio (Insert > Scripts > Keyboard, Ctrl/Cmd+Shift+K) for
+  Arabic, Persian, Urdu, Ottoman Turkish, Hebrew, Biblical Hebrew, Ancient
+  Greek (dead keys or Beta Code), Syriac and Coptic. It can be tapped or put on
+  the computer's own keys, and has palettes for vowels, accents, cantillation,
+  punctuation and transliteration. It types into documents, sheets, slides and
+  text fields, and into messages, notes, tasks, events and contacts: there it
+  opens with the button in the title bar or in the message's own tools, and
+  dialogs move up to make room for it.
+- Give the keyboard one slim row of icons: a globe with a menu for the layout,
+  one for the computer's keys, and a sign for each palette. The space bar names
+  the layout. On phones the keys no longer show the letters of a US keyboard.
+- Fix the palette of Arabic vowel signs, which showed empty circles.
+- Choose the category in the function guide, the group of PDF templates and the
+  category of notes from a menu instead of rows of buttons.
+- Fix Home and End in Arabic and Hebrew lines, and place spaces at the end of a
+  line on the side where the paragraph ends.
+
+## Unreleased — Documents on a phone
+
+- Wrap the text of a document to the window with View > Wrap text to window, or
+  the button in the status bar on a phone. The letters have their real size
+  there, larger ones after zooming in, and nothing has to be moved sideways. The
+  document keeps its pages for saving, printing and export.
+- Write messages in the whole window of a phone: Send stands at the top, the
+  tools in one row above the keyboard, and the addresses and the subject fold
+  into one line while the text is written. Before, the keyboard left the text
+  one line or none. Letters follow the size set in the system.
+- Dialogs are 56 pixels wider on a phone.
+- Quoted messages say `2026-11-19 08:15 UTC` instead of
+  `2026-11-19T08:15:00.000Z`.
+
+## Unreleased — Clearer dialogs
+
+- Link dialogs start empty, not with a sample address or `/etc/os-release`. A
+  web address may be typed without `https://`, and a reference is chosen from a
+  menu of the document's headings.
+- Page Layout shows A4 as 210 × 297 mm, not 210.002 × 297 mm. Sizes are kept
+  exactly.
+- Document review has its comparison options in one menu. On a phone they took
+  three rows, and the hint below them was out of sight.
+- Local text analysis folds in the source, checksums and licences of the German
+  model, as for the other languages.
+- Thesaurus and Text analysis are no larger than what they have to say.
+
+## Unreleased — PDF files on Linux
+
+- Archive and redact PDF files on Linux again. Studio refused both because the
+  private folder for the work was made readable for others.
+- Type Arabic in Latin letters, as it sounds: `mar7aba` and a space give مرحبا,
+  with other spellings to choose from. Escape takes it back.
+- Add vowel points to Hebrew, accents to Ancient Greek and vowel signs to Arabic
+  text by rules, on this device, and remove them by kind. Hebrew can also get
+  dagesh and the dots of shin and sin alone. Convert Beta Code to
+  Greek and Latin letters to Arabic. Each is one undo step and keeps the
+  formatting. The results need checking.
+- Add vowel signs to Arabic, points to modern Hebrew and accents to Greek with a
+  language model. For Arabic and Hebrew it is right more often than the rules. It
+  is downloaded once when the user agrees, listed in Downloads, and runs on this
+  device, also in browsers.
+- List the words where that model is not sure, each with up to three readings to
+  choose from, before anything enters the text.
+- Offer the fonts Tashkeel Kitab, which shows vowel signs, and Poetry Kitab,
+  which names the metre of a verse. What they add is not part of the text and
+  not in exported PDF files. See the [guide](docs/scripts.md).
+
 ## Unreleased — Studio assistant tools
 
 - Add reviewed BYOK tools for the current editor, native file workspaces,

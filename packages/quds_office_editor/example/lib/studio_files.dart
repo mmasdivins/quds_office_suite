@@ -63,6 +63,22 @@ abstract final class StudioFiles {
     return bytes;
   }
 
+  /// A text file whose lines are the rows of a table.
+  static Future<({Uint8List bytes, String name})?> pickTable() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['csv', 'tsv', 'txt'],
+      withData: true,
+    );
+    final file = result?.files.firstOrNull;
+    if (file == null) return null;
+    var bytes = file.bytes;
+    if (bytes == null && file.path != null && !kIsWeb) {
+      bytes = await File(file.path!).readAsBytes();
+    }
+    return bytes == null ? null : (bytes: bytes, name: file.name);
+  }
+
   static Future<PickedOfficeFile?> open() async {
     final FilePickerResult? result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
@@ -315,7 +331,56 @@ abstract final class StudioFiles {
   ///
   /// [arabic] overrides the Noto fallback. Word export passes the registered
   /// Tajawal or Cairo face so those bytes are embedded instead of Noto.
+  ///
+  /// Characters neither face can draw bring in the bundled faces for Hebrew,
+  /// Syriac, Coptic, the wider Arabic alphabet and the signs of text editions.
   static OfficeFontSet exportFontSetCovering(
+    Iterable<String> texts, {
+    SfntFont? arabic,
+  }) {
+    final fonts = _latinArabicFonts(texts, arabic: arabic);
+    return OfficeFontSet(
+      primary: fonts.primary,
+      fallbacks: <SfntFont>[
+        ...fonts.fallbacks,
+        ..._scriptFonts(texts, <SfntFont>[?fonts.primary, ...fonts.fallbacks]),
+      ],
+    );
+  }
+
+  /// Bundled files that cover the scripts Latin and Arabic text faces omit,
+  /// in the order they are tried.
+  static const List<String> _scriptFiles = <String>[
+    'NotoNaskhArabic-Regular.ttf',
+    'NotoSerifHebrew-Regular.ttf',
+    'NotoSansSyriac-Regular.ttf',
+    'NotoSansCoptic-Regular.ttf',
+    'OfficeEditorialSigns-Regular.ttf',
+  ];
+
+  static List<SfntFont> _scriptFonts(
+    Iterable<String> texts,
+    List<SfntFont> fonts,
+  ) {
+    final missing = <int>{
+      for (final text in texts)
+        for (final cp in text.runes)
+          if (cp > 0x7f && !Uax9Bidi.isInvisibleFormat(cp)) cp,
+    }..removeWhere((cp) => fonts.any((font) => font.glyphIdFor(cp) != 0));
+    final added = <SfntFont>[];
+    for (final file in _scriptFiles) {
+      if (missing.isEmpty) break;
+      final font = bundledFont(file);
+      if (font == null || !missing.any((cp) => font.glyphIdFor(cp) != 0)) {
+        continue;
+      }
+      missing.removeWhere((cp) => font.glyphIdFor(cp) != 0);
+      added.add(font);
+    }
+    return added;
+  }
+
+  static OfficeFontSet _latinArabicFonts(
     Iterable<String> texts, {
     SfntFont? arabic,
   }) {
@@ -525,7 +590,9 @@ abstract final class StudioFiles {
 
   static Future<void> installBundledAssets() async {
     await _installAsset('LiberationSans-Regular.ttf');
-    await _installAsset('NotoNaskhArabic-Regular.ttf');
+    for (final file in _scriptFiles) {
+      await _installAsset(file);
+    }
   }
 
   /// Parsed package font, from the asset cache or a file next to the package.

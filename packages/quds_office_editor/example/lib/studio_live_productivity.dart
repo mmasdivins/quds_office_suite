@@ -8,6 +8,7 @@ import 'package:quds_office_engine/quds_productivity_automation.dart';
 import 'package:quds_office_engine/quds_productivity_live.dart';
 
 import 'studio_assistant_tools.dart';
+import 'studio_strings.dart';
 
 const studioLiveProductivityLabel = 'Live MCP access';
 
@@ -65,6 +66,11 @@ final class _StudioLiveProductivityButtonState
   ProductivityProposals? _proposals;
   bool _opening = false;
 
+  String _text(String text) => StudioStrings.of(context).productivity(text);
+
+  String _filled(String text, List<Object> values) =>
+      StudioStrings.of(context).filled(text, values);
+
   @override
   void didUpdateWidget(StudioLiveProductivityButton oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -115,7 +121,11 @@ final class _StudioLiveProductivityButtonState
         builder: (context) => StatefulBuilder(
           builder: (context, update) => AlertDialog(
             title: Text(
-              assistant ? 'Share with AI Assistant' : 'Grant live read access',
+              _text(
+                assistant
+                    ? 'Share with AI Assistant'
+                    : 'Grant live read access',
+              ),
             ),
             scrollable: true,
             content: Column(
@@ -123,16 +133,16 @@ final class _StudioLiveProductivityButtonState
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Share display fields from $scope for up to 10 minutes. '
-                  '${assistant ? 'You choose which tool results are sent to the configured model.' : 'The MCP client can copy the returned data.'}',
+                  '${_filled('Share display fields from {} for up to 10 minutes.', [scope])} '
+                  '${_text(assistant ? 'You choose which tool results are sent to the configured model.' : 'The MCP client can copy the returned data.')}',
                 ),
                 if ((widget.reviewProposal != null ||
                     widget.captureActions != null))
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Allow suggestions for review'),
-                    subtitle: const Text(
-                      'Suggestions wait here for you to review.',
+                    title: Text(_text('Allow suggestions for review')),
+                    subtitle: Text(
+                      _text('Suggestions wait here for you to review.'),
                     ),
                     value: allowProposals,
                     onChanged: (value) =>
@@ -141,11 +151,11 @@ final class _StudioLiveProductivityButtonState
                 if (widget.captureFolder != null)
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Browse the selected folder on the server',
+                    title: Text(
+                      _text('Browse the selected folder on the server'),
                     ),
-                    subtitle: const Text(
-                      'Includes older messages outside this view.',
+                    subtitle: Text(
+                      _text('Includes older messages outside this view.'),
                     ),
                     value: browseFolder,
                     onChanged: (value) =>
@@ -154,8 +164,8 @@ final class _StudioLiveProductivityButtonState
                 if (browseFolder)
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Include plain text from browsed messages',
+                    title: Text(
+                      _text('Include plain text from browsed messages'),
                     ),
                     value: browseText,
                     onChanged: (value) =>
@@ -164,11 +174,13 @@ final class _StudioLiveProductivityButtonState
                 if (mailbox != null && mailbox.subjects.isNotEmpty)
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Include plain text from loaded messages',
+                    title: Text(
+                      _text('Include plain text from loaded messages'),
                     ),
                     subtitle: Text(
-                      '${mailbox.subjects.length} messages currently loaded in this folder.',
+                      _filled('{} messages currently loaded in this folder.', [
+                        mailbox.subjects.length,
+                      ]),
                     ),
                     value: includeMailboxText,
                     onChanged: (value) =>
@@ -178,8 +190,8 @@ final class _StudioLiveProductivityButtonState
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
                     value: includeText,
-                    title: const Text(
-                      'Include plain text from this open email',
+                    title: Text(
+                      _text('Include plain text from this open email'),
                     ),
                     subtitle: Text(message!.envelope.subject),
                     onChanged: (value) =>
@@ -190,11 +202,11 @@ final class _StudioLiveProductivityButtonState
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
-                child: const Text('Cancel'),
+                child: Text(_text('Cancel')),
               ),
               FilledButton(
                 onPressed: () => Navigator.pop(context, true),
-                child: const Text('Grant read access'),
+                child: Text(_text('Grant read access')),
               ),
             ],
           ),
@@ -252,8 +264,8 @@ final class _StudioLiveProductivityButtonState
     } on Object {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          const SnackBar(
-            content: Text('Live MCP access could not be started.'),
+          SnackBar(
+            content: Text(_text('Live MCP access could not be started.')),
           ),
         );
       }
@@ -302,7 +314,8 @@ final class _StudioLiveProductivityButtonState
           .cast<Map<String, Object?>>();
       await showStudioAssistantTools(
         context,
-        title: 'AI Assistant · ${widget.scope}',
+        title: _filled('AI Assistant · {}', [widget.scope]),
+        language: StudioStrings.of(context).language,
         tools: StudioAssistantTools(
           descriptors: descriptors,
           isCurrent: current,
@@ -330,26 +343,24 @@ final class _StudioLiveProductivityButtonState
     final action = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Live MCP access'),
+        title: Text(_text(studioLiveProductivityLabel)),
         content: Text(
-          'Copy the grant into the CRISPOFFICE_MCP_GRANT environment setting '
-          'of your trusted local productivity MCP client. The grant expires '
-          'after 10 minutes and is withdrawn when you leave this scope.\n\n'
-          'Successful reads so far: ${grant.successfulReads}',
+          '${_text('Copy the grant into the CRISPOFFICE_MCP_GRANT environment setting of your trusted local productivity MCP client. The grant expires after 10 minutes and is withdrawn when you leave this scope.')}\n\n'
+          '${_filled('Successful reads so far: {}', [grant.successfulReads])}',
         ),
         actions: [
           if (_proposals?.pending != null)
             TextButton(
               onPressed: () => Navigator.pop(context, 'review'),
-              child: const Text('Review suggestion'),
+              child: Text(_text('Review suggestion')),
             ),
           TextButton(
             onPressed: () => Navigator.pop(context, 'revoke'),
-            child: const Text('Revoke access'),
+            child: Text(_text('Revoke access')),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Done'),
+            child: Text(_text('Done')),
           ),
           FilledButton(
             onPressed: () async {
@@ -359,7 +370,7 @@ final class _StudioLiveProductivityButtonState
               );
               if (context.mounted) Navigator.pop(context);
             },
-            child: const Text('Copy grant'),
+            child: Text(_text('Copy grant')),
           ),
         ],
       ),
@@ -385,14 +396,15 @@ final class _StudioLiveProductivityButtonState
     final review = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Review suggestion'),
+        title: Text(_text('Review suggestion')),
         scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Scope: ${widget.scope}'),
-            if (approval != null) Text('Destination: ${approval.destination}'),
+            Text(_filled('Scope: {}', [widget.scope])),
+            if (approval != null)
+              Text(_filled('Destination: {}', [approval.destination])),
             Text(pending.title),
             if (pending.start case final start?)
               Text(
@@ -404,21 +416,21 @@ final class _StudioLiveProductivityButtonState
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Back'),
+            child: Text(_text('Back')),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, 'dismiss'),
-            child: const Text('Dismiss suggestion'),
+            child: Text(_text('Dismiss suggestion')),
           ),
           if (approval != null)
             FilledButton.tonal(
               onPressed: () => Navigator.pop(context, 'apply'),
-              child: Text(approval.label),
+              child: Text(_text(approval.label)),
             ),
           if (action == null && widget.reviewProposal != null)
             FilledButton(
               onPressed: () => Navigator.pop(context, 'editor'),
-              child: const Text('Open in editor'),
+              child: Text(_text('Open in editor')),
             ),
         ],
       ),
@@ -431,14 +443,16 @@ final class _StudioLiveProductivityButtonState
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(
-            content: Text(switch (proposals.status['status']) {
-              'saved' => 'Approved change saved.',
-              'sent' => 'The mail provider accepted the message.',
-              'queued' => 'Change recorded locally.',
-              'rejected' => 'Suggestion could not be saved in this scope.',
-              _ =>
-                'Save outcome could not be confirmed. Refresh before you retry.',
-            }),
+            content: Text(
+              _text(switch (proposals.status['status']) {
+                'saved' => 'Approved change saved.',
+                'sent' => 'The mail provider accepted the message.',
+                'queued' => 'Change recorded locally.',
+                'rejected' => 'Suggestion could not be saved in this scope.',
+                _ =>
+                  'Save outcome could not be confirmed. Refresh before you retry.',
+              }),
+            ),
           ),
         );
       }
@@ -460,16 +474,18 @@ final class _StudioLiveProductivityButtonState
       mainAxisSize: MainAxisSize.min,
       children: [
         IconButton(
-          tooltip: 'AI Assistant',
+          tooltip: _text('AI Assistant'),
           icon: const Icon(Icons.auto_awesome_outlined),
           onPressed: _opening || !enabled
               ? null
               : () => _manage(assistant: true),
         ),
         IconButton(
-          tooltip: restricted
-              ? 'Live MCP access is disabled by your device administrator'
-              : studioLiveProductivityLabel,
+          tooltip: _text(
+            restricted
+                ? 'Live MCP access is disabled by your device administrator'
+                : studioLiveProductivityLabel,
+          ),
           icon: Icon(active ? Icons.lock_open_outlined : Icons.lock_outline),
           onPressed: restricted || _opening || (!active && !enabled)
               ? null

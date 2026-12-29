@@ -41,6 +41,7 @@ extension _StudioSettingsPersistence on _SuiteWorkspaceState {
       StudioSettingKeys.look: _look.name,
       StudioSettingKeys.lengthUnit: _lengthUnit.name,
       StudioSettingKeys.wordRulers: _wordRulers,
+      StudioSettingKeys.wordWrapsToWindow: _wordWraps,
       StudioSettingKeys.sheetGridlines: _sheetGridlines,
       StudioSettingKeys.sheetHeaders: _sheetHeaders,
       StudioSettingKeys.slideHandles: _slideHandles,
@@ -66,6 +67,10 @@ extension _StudioSettingsPersistence on _SuiteWorkspaceState {
           ArabicGrammarReading.contextual,
       StudioSettingKeys.personalWords: _personalWords(),
       StudioSettingKeys.shortcuts: _shortcutOverrides,
+      StudioSettingKeys.scriptKeyboard: _scriptKeyboard.layoutId,
+      StudioSettingKeys.reviewMarks: _reviewMarks,
+      StudioSettingKeys.arabicSpellings: _scriptKeyboard.learned,
+      StudioSettingKeys.markReadings: _scriptKeyboard.readings,
     });
   }
 
@@ -82,18 +87,29 @@ extension _StudioSettingsPersistence on _SuiteWorkspaceState {
     }
     if (!mounted) return;
     final previousLanguage = _language;
-    _language = stored.choiceOf(
-      StudioSettingKeys.language,
-      StudioLanguage.values,
-      _language,
-    );
+    // Without stored settings, the language of the device stays.
+    _language = switch (binding.store.source) {
+      StudioSettingsSource.none ||
+      StudioSettingsSource.unavailable ||
+      StudioSettingsSource.corrupt => _language,
+      _ => stored.choiceOf(
+        StudioSettingKeys.language,
+        StudioLanguage.values,
+        _language,
+      ),
+    };
     _look = stored.choiceOf(StudioSettingKeys.look, SuiteLook.values, _look);
     _lengthUnit = stored.choiceOf(
       StudioSettingKeys.lengthUnit,
       OfficeLengthUnit.values,
       _lengthUnit,
     );
+    _scriptKeyboard.layoutId = stored.choice(StudioSettingKeys.scriptKeyboard);
+    _reviewMarks = stored.flag(StudioSettingKeys.reviewMarks);
+    _scriptKeyboard.learned = stored.arabicSpellings;
+    _scriptKeyboard.readings = stored.markReadings;
     _wordRulers = stored.flag(StudioSettingKeys.wordRulers);
+    _wordWraps = stored.flag(StudioSettingKeys.wordWrapsToWindow);
     _sheetGridlines = stored.flag(StudioSettingKeys.sheetGridlines);
     _sheetHeaders = stored.flag(StudioSettingKeys.sheetHeaders);
     _slideHandles = stored.flag(StudioSettingKeys.slideHandles);

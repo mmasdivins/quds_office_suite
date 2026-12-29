@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
 import 'package:quds_office_studio/main.dart';
+import 'package:quds_office_studio/studio_strings.dart';
 
 final class _StatusProvider extends OfficeProofingProvider {
   _StatusProvider({
@@ -67,9 +68,18 @@ Future<WordEditorController> _studio(
     ..proofingLanguage = 'en-US';
   controller.refresh();
   await tester.pump();
-  for (final tooltip in ['Language', 'Sprache'].take(languageSteps)) {
-    await tester.tap(find.byTooltip(tooltip));
+  if (languageSteps > 0) {
+    await tester.tap(find.byKey(const ValueKey('studio-language-dropdown')));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(
+      find.widgetWithText(
+        CheckedPopupMenuItem<StudioLanguage>,
+        ['Deutsch', 'العربية'][languageSteps - 1],
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
   }
   controller.proofing.enabled = true;
   await tester.pump();

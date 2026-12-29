@@ -35,11 +35,13 @@ import 'word_drawing_io.dart';
 import 'word_footnote_separator_io.dart';
 import 'word_frame_io.dart';
 import 'word_numbering_io.dart';
+import 'word_object_io.dart';
 import 'word_opaque_io.dart';
 import 'word_property_io.dart';
 import 'word_section_io.dart';
 import 'word_settings_io.dart';
 import 'word_table_property_io.dart';
+import 'word_watermark_io.dart';
 
 /// Writes a [WmlDocument] back to a `.docx` OPC package.
 class WordSerializer {
@@ -69,6 +71,9 @@ class WordSerializer {
   String _mainPartUri = '/word/document.xml';
   String _activePartUri = '/word/document.xml';
   final Set<int> _openComments = <int>{};
+
+  /// The comments that go on in the paragraph after this one.
+  final _commentsAfter = Map<WmlParagraph, List<int>>.identity();
   Map<WmlSection, _HeaderFooterIds> _headerFooterIds =
       <WmlSection, _HeaderFooterIds>{};
   final _paragraphRevisions = Map<WmlParagraph, List<WmlRevision>>.identity();
@@ -163,6 +168,10 @@ class WordSerializer {
     _activePartUri = _mainPartUri;
     _docPrId = 1;
     _openComments.clear();
+    _commentsAfter.clear();
+    for (final section in document.sections) {
+      _joinComments(section.blocks);
+    }
     _paragraphRevisions.clear();
     for (final revision in document.revisions) {
       final paragraph = revision.targetParagraph!;
@@ -388,7 +397,14 @@ class WordSerializer {
         _writeFrame(w, block, imageIds);
       case WmlVisual():
         final String? rId = imageIds[block.visual];
-        if (rId != null) {
+        final object = WordObjectIo.contentOf(block.visual, _package!);
+        if (object != null) {
+          w.writeStartElement('p', prefix: 'w');
+          w.writeStartElement('r', prefix: 'w');
+          WordOpaqueIo.write(w, object, _package!, _activePartUri);
+          w.writeEndElement();
+          w.writeEndElement();
+        } else if (rId != null) {
           if (block.visual.isChart) {
             WordDrawingIo.writeChart(
               w,
@@ -556,7 +572,41 @@ class WordSerializer {
         return inline.commentIds;
       }
     }
-    return const <int>[];
+    return _commentsAfter[paragraph] ?? const <int>[];
+  }
+
+  /// Finds the comments that have text in neighbors among [blocks]. Empty
+  /// paragraphs between them belong to it.
+  void _joinComments(List<WmlBlock> blocks) {
+    WmlParagraph? last;
+    var between = <WmlParagraph>[];
+    for (final block in blocks) {
+      if (block is! WmlParagraph) {
+        last = null;
+        between = [];
+        WordTree.childLists(block).forEach(_joinComments);
+        continue;
+      }
+      final runs = block.inlines.whereType<WmlRun>();
+      if (runs.isEmpty) {
+        between.add(block);
+        continue;
+      }
+      if (last != null) {
+        final ends = last.inlines.whereType<WmlRun>().last.commentIds;
+        final both = [
+          for (final id in runs.first.commentIds)
+            if (ends.contains(id)) id,
+        ];
+        if (both.isNotEmpty) {
+          for (final paragraph in [last, ...between]) {
+            _commentsAfter[paragraph] = both;
+          }
+        }
+      }
+      last = block;
+      between = [];
+    }
   }
 
   void _openCommentStarts(XmlWriter w, List<int> ids) {
@@ -996,7 +1046,10 @@ class WordSerializer {
       i++;
     }
     _closeTrackedRuns(w, openRevisions);
-    _closeCommentsNotIn(w, const <int>[]);
+    _closeCommentsNotIn(
+      w,
+      _peekCommentIds(paragraph, paragraph.inlines.length),
+    );
     if (nativeTocBoundary
         ? paragraph.properties.fieldEnd
         : field != null && field.trim().isNotEmpty) {
@@ -1225,7 +1278,12 @@ class WordSerializer {
     final String? pictureId = picture == null
         ? null
         : _inlineImageIds[picture.visual];
-    if (picture != null && pictureId != null) {
+    final object = picture == null
+        ? null
+        : WordObjectIo.contentOf(picture.visual, _package!);
+    if (object != null) {
+      WordOpaqueIo.write(w, object, _package!, _activePartUri);
+    } else if (picture != null && pictureId != null) {
       WordDrawingIo.writeInlineDrawing(
         w,
         relationshipId: pictureId,
@@ -2313,7 +2371,8 @@ class WordSerializer {
     _hfPart = 1;
     final Map<WmlSection, _HeaderFooterIds> map =
         <WmlSection, _HeaderFooterIds>{};
-    final String watermark = document.watermark;
+    bool needed(int section, String story) =>
+        WordWatermarkIo.needsStory(document, section, story);
     for (int i = 0; i < document.sections.length; i++) {
       final WmlSection section = document.sections[i];
       map[section] = _HeaderFooterIds(
@@ -2322,7 +2381,7 @@ class WordSerializer {
           section.header,
           visuals: section.headerVisuals,
           header: true,
-          watermark: i == 0 ? watermark : '',
+          evenIfEmpty: needed(i, 'header'),
           preserved: section.preservedStories['header'],
         ),
         footer: _writeHfPart(
@@ -2337,6 +2396,7 @@ class WordSerializer {
           section.firstHeader,
           visuals: section.firstHeaderVisuals,
           header: true,
+          evenIfEmpty: needed(i, 'firstHeader'),
           preserved: section.preservedStories['firstHeader'],
         ),
         firstFooter: _writeHfPart(
@@ -2351,6 +2411,7 @@ class WordSerializer {
           section.evenHeader,
           visuals: section.evenHeaderVisuals,
           header: true,
+          evenIfEmpty: needed(i, 'evenHeader'),
           preserved: section.preservedStories['evenHeader'],
         ),
         evenFooter: _writeHfPart(
@@ -2363,6 +2424,16 @@ class WordSerializer {
       );
     }
     _dropStaleHeadersFooters(package, map.values);
+    final RelationshipCollection rels = package.relationshipsFor(_mainPartUri);
+    WordWatermarkIo.sync(document, package, <String>[
+      for (final _HeaderFooterIds ids in map.values)
+        for (final String? id in <String?>[
+          ids.header,
+          ids.firstHeader,
+          ids.evenHeader,
+        ])
+          if (id != null) rels.resolve(rels.byId(id)!),
+    ]);
     return map;
   }
 
@@ -2425,7 +2496,7 @@ class WordSerializer {
     List<WmlParagraph> story, {
     required List<WmlVisual> visuals,
     required bool header,
-    String watermark = '',
+    bool evenIfEmpty = false,
     WmlOpaqueBlock? preserved,
   }) {
     if (preserved != null && story.isEmpty && visuals.isEmpty) {
@@ -2448,7 +2519,7 @@ class WordSerializer {
         header ? RelationshipTypes.header : RelationshipTypes.footer,
       );
     }
-    if (story.isEmpty && visuals.isEmpty && watermark.isEmpty) {
+    if (story.isEmpty && visuals.isEmpty && !evenIfEmpty) {
       return null;
     }
     final int n = _hfPart++;
@@ -2476,18 +2547,11 @@ class WordSerializer {
     w.writeNamespace('a', OfficeNamespaces.a);
     w.writeNamespace('pic', OfficeNamespaces.pic);
     w.writeNamespace('c', OfficeNamespaces.c);
-    if (watermark.isNotEmpty) {
-      w.writeNamespace('v', OfficeNamespaces.v);
-      w.writeNamespace('o', OfficeNamespaces.o);
-    }
     for (final WmlParagraph paragraph in story) {
       _writeParagraph(w, paragraph);
     }
     for (final WmlVisual visual in visuals) {
       _writeBlock(w, visual, imageIds);
-    }
-    if (watermark.isNotEmpty) {
-      _writeVmlWatermark(w, watermark);
     }
     w.writeEndElement();
     _activePartUri = previousPart;
@@ -2556,29 +2620,6 @@ class WordSerializer {
 
   void _syncWatermark(WmlDocument document, OpcPackage package) {
     package.deletePart('/word/watermark.xml');
-  }
-
-  void _writeVmlWatermark(XmlWriter w, String text) {
-    w.writeStartElement('p', prefix: 'w');
-    w.writeStartElement('r', prefix: 'w');
-    w.writeStartElement('pict', prefix: 'w');
-    w.writeStartElement('shape', prefix: 'v');
-    w.writeAttribute('id', 'PowerPlusWaterMarkObject');
-    w.writeAttribute(
-      'style',
-      'position:absolute;margin-left:0;margin-top:0;width:528pt;height:132pt;rotation:315;z-index:-251658752;mso-position-horizontal:center;mso-position-vertical:center',
-    );
-    w.writeAttribute('fillcolor', 'silver');
-    w.writeAttribute('stroked', 'f');
-    w.writeStartElement('textpath', prefix: 'v');
-    w.writeAttribute('on', 't');
-    w.writeAttribute('string', text);
-    w.writeAttribute('style', 'font-family:Calibri;font-size:1pt');
-    w.writeEndElement();
-    w.writeEndElement();
-    w.writeEndElement();
-    w.writeEndElement();
-    w.writeEndElement();
   }
 
   void _syncNumbering(OpcPackage package) {

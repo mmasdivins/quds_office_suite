@@ -159,7 +159,7 @@ void main() {
       expect(text(), contains('New York University Abu Dhabi'));
       expect(text(), contains('github.com/CAMeL-Lab/camel_morph'));
       expect(text(), contains('11.6 MB'));
-      expect(text(), contains('database fc9d9109ddb5'));
+      expect(text(), contains('proofing.cmorph fc9d9109ddb5'));
       expect(
         find.descendant(
           of: section,
@@ -207,7 +207,7 @@ void main() {
     await tester.tap(find.text('Cancel'));
     host.installGate!.complete();
     await tester.pumpAndSettle();
-    expect(find.textContaining('Download cancelled.'), findsOneWidget);
+    expect(find.text('The download was cancelled.'), findsOneWidget);
     expect(find.byKey(const ValueKey('arabic-morph-install')), findsOneWidget);
   });
 

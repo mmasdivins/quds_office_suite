@@ -44,7 +44,7 @@ class _PdfLayersDialogState extends State<_PdfLayersDialog> {
     final result = <_LayerRow>[];
     bool include(PdfLayerOrderEntry entry, int depth, bool parentMatches) {
       final label = labels[entry.objectId] ?? entry.label;
-      final matches = parentMatches || label.toLowerCase().contains(_query);
+      final matches = parentMatches || OfficeFind.contains(label, _query);
       final insertion = result.length;
       var hasMatchingChild = false;
       if (_query.isNotEmpty || !_collapsed.contains(entry)) {
@@ -251,8 +251,7 @@ class _PdfLayersDialogState extends State<_PdfLayersDialog> {
                       'البحث عن الطبقات',
                     ),
                   ),
-                  onChanged: (value) =>
-                      setState(() => _query = value.trim().toLowerCase()),
+                  onChanged: (value) => setState(() => _query = value.trim()),
                 ),
               Expanded(
                 child: rows.isEmpty

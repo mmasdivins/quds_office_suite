@@ -1,5 +1,7 @@
 import 'dart:ui';
 
+import 'report_designer_german.dart';
+
 /// User-interface language of the report designer.
 ///
 /// Labels are authored in English; [t] looks up the translation and falls
@@ -27,10 +29,17 @@ class ReportDesignerStrings {
     _arabic,
   );
 
+  /// German.
+  static const ReportDesignerStrings german = ReportDesignerStrings._(
+    'de',
+    reportDesignerGerman,
+  );
+
   /// Languages with a translation.
   static const List<ReportDesignerStrings> all = <ReportDesignerStrings>[
     english,
     arabic,
+    german,
   ];
 
   /// Strings for [locale]; English when the language has no translation.
@@ -43,10 +52,13 @@ class ReportDesignerStrings {
     return english;
   }
 
-  /// ISO 639-1 code (`en`, `ar`).
+  /// ISO 639-1 code (`en`, `ar`, `de`).
   final String languageCode;
 
   final Map<String, String> _table;
+
+  /// The English texts that this language translates; none for English.
+  Iterable<String> get translated => _table.keys;
 
   /// Locale of this language.
   Locale get locale => Locale(languageCode);
@@ -60,20 +72,84 @@ class ReportDesignerStrings {
   /// Translation of the English label [english].
   String t(String english) => _table[english] ?? english;
 
+  static final RegExp _slot = RegExp(r'\{(\d)(?::([tme]))?\}');
+
+  /// The messages with values in them, as patterns.
+  static final List<(RegExp, String)> _messages = <(RegExp, String)>[
+    for (final String key in _arabic.keys)
+      if (_slot.hasMatch(key))
+        (
+          RegExp(
+            '^${key.splitMapJoin(_slot, onMatch: (_) => '(.+?)', onNonMatch: RegExp.escape)}\$',
+            dotAll: true,
+          ),
+          key,
+        ),
+  ];
+
+  /// Translation of a message that may have values in it, such as
+  /// `Page 2 of 5`. Parts joined with `  ·  ` are translated one by one.
+  String message(String english) {
+    if (_table.isEmpty) {
+      return english;
+    }
+    const String joint = '  ·  ';
+    if (english.contains(joint)) {
+      return english.split(joint).map(message).join(joint);
+    }
+    final String? whole = _table[english];
+    if (whole != null) {
+      return whole;
+    }
+    for (final (RegExp pattern, String key) in _messages) {
+      final RegExpMatch? m = pattern.firstMatch(english);
+      final String? text = m == null ? null : _table[key];
+      if (m == null || text == null) {
+        continue;
+      }
+      final Map<String, String> values = <String, String>{};
+      var group = 0;
+      for (final RegExpMatch slot in _slot.allMatches(key)) {
+        final String value = m[++group]!;
+        values[slot[1]!] = switch (slot[2]) {
+          't' => option(value),
+          'm' => message(value),
+          'e' => element(value),
+          _ => value,
+        };
+      }
+      return text.replaceAllMapped(_slot, (Match s) => values[s[1]!]!);
+    }
+    return english;
+  }
+
+  static final RegExp _named = RegExp(
+    r'^([A-Z][A-Za-z ]*)( ".*")$',
+    dotAll: true,
+  );
+
+  /// The name of an element with its kind, such as `Text "title"`.
+  String element(String name) {
+    final RegExpMatch? m = _named.firstMatch(name);
+    return m == null ? t(name) : '${t(m[1]!)}${m[2]}';
+  }
+
   static final RegExp _sourceTail = RegExp(r'^(.*?) in "(.*)"(?: at (\d+))?$');
 
   /// Translation of a diagnostic message ([ReportDiagnostic.summary]),
-  /// including parser messages that end with `in "source" at N`. Messages
-  /// with values in them (`Unknown function X()`) stay in English.
+  /// including parser messages that end with `in "source" at N`.
   String diagnostic(String summary) {
     final String? whole = _table[summary];
     if (whole != null) {
       return whole;
     }
     final RegExpMatch? m = _sourceTail.firstMatch(summary);
-    final String? head = m == null ? null : _table[m.group(1)!];
-    if (m == null || head == null) {
-      return summary;
+    if (m == null || _table.isEmpty) {
+      return message(summary);
+    }
+    final String head = message(m.group(1)!);
+    if (head == m.group(1)) {
+      return message(summary);
     }
     final String? at = m.group(3);
     return '$head ${t('in')} "${m.group(2)}"'
@@ -86,6 +162,9 @@ class ReportDesignerStrings {
     final _Plural? p = _plurals[noun];
     if (p == null) {
       return '$n $noun';
+    }
+    if (languageCode == 'de') {
+      return '$n ${n == 1 ? p.german : p.germans}';
     }
     if (!isRtl) {
       return '$n ${n == 1 ? noun : p.english}';
@@ -128,40 +207,136 @@ class ReportDesignerStrings {
   }
 
   static const Map<String, _Plural> _plurals = <String, _Plural>{
-    'element': _Plural('elements', 'عنصر', 'واحد', 'عنصران', 'عناصر', 'عنصر'),
+    'element': _Plural(
+      'elements',
+      'Element',
+      'Elemente',
+      'عنصر',
+      'واحد',
+      'عنصران',
+      'عناصر',
+      'عنصر',
+    ),
     'variable': _Plural(
       'variables',
+      'Variable',
+      'Variablen',
       'متغير',
       'واحد',
       'متغيران',
       'متغيرات',
       'متغير',
     ),
-    'image': _Plural('images', 'صورة', 'واحدة', 'صورتان', 'صور', 'صورة'),
-    'family': _Plural('families', 'خط', 'واحد', 'خطان', 'خطوط', 'خطًا'),
-    'font': _Plural('fonts', 'خط', 'واحد', 'خطان', 'خطوط', 'خطًا'),
-    'band': _Plural('bands', 'شريط', 'واحد', 'شريطان', 'أشرطة', 'شريطًا'),
+    'image': _Plural(
+      'images',
+      'Bild',
+      'Bilder',
+      'صورة',
+      'واحدة',
+      'صورتان',
+      'صور',
+      'صورة',
+    ),
+    'family': _Plural(
+      'families',
+      'Familie',
+      'Familien',
+      'خط',
+      'واحد',
+      'خطان',
+      'خطوط',
+      'خطًا',
+    ),
+    'font': _Plural(
+      'fonts',
+      'Schrift',
+      'Schriften',
+      'خط',
+      'واحد',
+      'خطان',
+      'خطوط',
+      'خطًا',
+    ),
+    'band': _Plural(
+      'bands',
+      'Bereich',
+      'Bereiche',
+      'شريط',
+      'واحد',
+      'شريطان',
+      'أشرطة',
+      'شريطًا',
+    ),
     'problem': _Plural(
       'problems',
+      'Problem',
+      'Probleme',
       'مشكلة',
       'واحدة',
       'مشكلتان',
       'مشاكل',
       'مشكلة',
     ),
-    'error': _Plural('errors', 'خطأ', 'واحد', 'خطآن', 'أخطاء', 'خطأ'),
+    'error': _Plural(
+      'errors',
+      'Fehler',
+      'Fehler',
+      'خطأ',
+      'واحد',
+      'خطآن',
+      'أخطاء',
+      'خطأ',
+    ),
     'warning': _Plural(
       'warnings',
+      'Warnung',
+      'Warnungen',
       'تحذير',
       'واحد',
       'تحذيران',
       'تحذيرات',
       'تحذيرًا',
     ),
-    'row': _Plural('rows', 'صف', 'واحد', 'صفان', 'صفوف', 'صفًا'),
-    'column': _Plural('columns', 'عمود', 'واحد', 'عمودان', 'أعمدة', 'عمودًا'),
-    'field': _Plural('fields', 'حقل', 'واحد', 'حقلان', 'حقول', 'حقلًا'),
-    'value': _Plural('values', 'قيمة', 'واحدة', 'قيمتان', 'قيم', 'قيمة'),
+    'row': _Plural(
+      'rows',
+      'Zeile',
+      'Zeilen',
+      'صف',
+      'واحد',
+      'صفان',
+      'صفوف',
+      'صفًا',
+    ),
+    'column': _Plural(
+      'columns',
+      'Spalte',
+      'Spalten',
+      'عمود',
+      'واحد',
+      'عمودان',
+      'أعمدة',
+      'عمودًا',
+    ),
+    'field': _Plural(
+      'fields',
+      'Feld',
+      'Felder',
+      'حقل',
+      'واحد',
+      'حقلان',
+      'حقول',
+      'حقلًا',
+    ),
+    'value': _Plural(
+      'values',
+      'Wert',
+      'Werte',
+      'قيمة',
+      'واحدة',
+      'قيمتان',
+      'قيم',
+      'قيمة',
+    ),
   };
 
   static const Map<String, String> _arabic = <String, String>{
@@ -762,9 +937,6 @@ class ReportDesignerStrings {
     'calculated': 'محسوب',
     'read-only': 'للقراءة فقط',
     'host data (read-only)': 'بيانات التطبيق (للقراءة فقط)',
-    'Loaded': 'تم تحميل',
-    'Exporting': 'جارٍ تصدير',
-    'Exported': 'تم تصدير',
     'Export failed': 'فشل التصدير',
     'Print': 'طباعة',
     'Print with preview data (Ctrl+P)': 'طباعة ببيانات المعاينة (Ctrl+P)',
@@ -797,12 +969,218 @@ class ReportDesignerStrings {
     'Decrease': 'إنقاص',
     'Pick a color': 'اختر لونًا',
     'Suggestions': 'اقتراحات',
+    // Labels added with the German texts.
+    'Margin': 'هامش',
+    'Horizontal bar': 'أشرطة أفقية',
+    'Stacked bar': 'أعمدة مكدسة',
+    'Avg': 'المتوسط',
+    'First': 'الأول',
+    'Last': 'الأخير',
+    'Top margin': 'الهامش العلوي',
+    'Bottom margin': 'الهامش السفلي',
+    'Left margin': 'الهامش الأيسر',
+    'Right margin': 'الهامش الأيمن',
+    'name=#RRGGBB': 'الاسم=#RRGGBB',
+    '+ New table': '+ جدول جديد',
+    'No embedded images': 'لا توجد صور مضمّنة',
+    'Section': 'قسم',
+    'Another detail table, with its own data set.':
+        'جدول تفاصيل آخر بمجموعة بيانات خاصة به.',
+    'Crosstab': 'جدول تقاطعي',
+    'Rows by one field, columns by another, with a total.':
+        'صفوف بحسب حقل وأعمدة بحسب حقل آخر، مع إجمالي.',
+    'Subreport': 'تقرير فرعي',
+    'A child template stored in the same report file.':
+        'قالب فرعي محفوظ في ملف التقرير نفسه.',
+    'Row field': 'حقل الصفوف',
+    'Column field': 'حقل الأعمدة',
+    'Value field': 'حقل القيم',
+    'Max columns': 'أقصى عدد للأعمدة',
+    'Template': 'القالب',
+    'Bold Italic': 'عريض مائل',
+    'No bands yet. Right-click the page to add a band.':
+        'لا توجد أشرطة بعد. انقر الصفحة بالزر الأيمن لإضافة شريط.',
+    'Report designer canvas': 'لوحة تصميم التقرير',
+    'Report preview': 'معاينة التقرير',
+    // Bundled templates.
+    'Sales': 'المبيعات',
+    'Finance': 'المالية',
+    'Inventory': 'المخزون',
+    'Analytics': 'التحليلات',
+    'Human resources': 'الموارد البشرية',
+    'Sales order': 'أمر بيع',
+    'VAT sales invoice': 'فاتورة مبيعات ضريبية',
+    'Commercial invoice': 'فاتورة تجارية',
+    'Product catalog': 'كتالوج المنتجات',
+    'Customer account statement': 'كشف حساب عميل',
+    'Receipt voucher': 'سند قبض',
+    'Inventory status': 'تقرير حالة المخزون',
+    'Sales performance dashboard': 'لوحة أداء المبيعات',
+    'Chart gallery': 'معرض المخططات',
+    'Certificate of appreciation': 'شهادة شكر وتقدير',
+    'Class certificates': 'شهادات صف دراسي',
+    'Sales order that asks for the customer, purchase order, and delivery date, then prints a rich confirmation, an italic note, an EAN-13 code, a nested delivery schedule, the item table, and a branch crosstab.':
+        'أمر بيع يسأل عن العميل ورقم أمر الشراء وتاريخ التسليم، ثم يطبع تأكيدًا منسقًا وملاحظة مائلة ورمز EAN-13 وجدول تسليم متداخلًا وجدول الأصناف وجدولًا تقاطعيًا للفروع.',
+    'Tax invoice with logo, seller and customer blocks, QR code, item table, discount and VAT totals, amount in words, stamp and signature.':
+        'فاتورة ضريبية بشعار وبيانات البائع والعميل ورمز QR وجدول الأصناف وإجماليات الخصم والضريبة والمبلغ كتابةً والختم والتوقيع.',
+    'Modern invoice with logo, bill-to / ship-to, Code 128 invoice barcode, tax and shipping totals, and payment details.':
+        'فاتورة حديثة بشعار وعنواني الفوترة والشحن وباركود Code 128 وإجماليات الضريبة والشحن وبيانات الدفع.',
+    'Price list with a product photo per row (saved in the report), grouped by category, with stock status and terms.':
+        'قائمة أسعار بصورة لكل منتج (محفوظة في التقرير)، مجمّعة حسب الفئة، مع حالة المخزون والشروط.',
+    'Debit / credit / running balance table with totals, balance summary cards, closing balance in words, and a balance trend chart.':
+        'جدول مدين ودائن ورصيد جارٍ مع الإجماليات وبطاقات ملخص الرصيد والرصيد الختامي كتابةً ومخطط لاتجاه الرصيد.',
+    'A5 landscape receipt voucher: logo, amount box, received-from, amount in words, payment method, stamp, and three signatures.':
+        'سند قبض A5 أفقي: شعار وخانة المبلغ والمستلم منه والمبلغ كتابةً وطريقة الدفع والختم وثلاثة توقيعات.',
+    'Stock KPIs, top items by value, value share by category, then items grouped by category with reorder status and subtotals.':
+        'مؤشرات المخزون وأعلى الأصناف قيمةً وحصة كل فئة، ثم الأصناف مجمّعة حسب الفئة مع حالة إعادة الطلب والمجاميع الفرعية.',
+    'KPI cards, revenue-vs-target bars, category donut, orders trend, region ranking, then order details grouped by region.':
+        'بطاقات مؤشرات وأعمدة الإيراد مقابل الهدف وحلقة الفئات واتجاه الطلبات وترتيب المناطق، ثم تفاصيل الطلبات مجمّعة حسب المنطقة.',
+    'Every chart type, then a world shape map colored from a separate countries table (ISO code and revenue).':
+        'كل أنواع المخططات، ثم خريطة عالم ملوّنة من جدول دول منفصل (رمز ISO والإيراد).',
+    'A4 landscape certificate with logo, gold seal, stamp, and signature saved in the report.':
+        'شهادة A4 أفقية بشعار وختم ذهبي وختم وتوقيع محفوظة في التقرير.',
+    'One A4 landscape certificate per row of the students table. Preview and PDF export print a page for every student.':
+        'شهادة A4 أفقية لكل صف في جدول الطلاب. تطبع المعاينة وتصدير PDF صفحة لكل طالب.',
+    // Messages with values: {0} stays as it is, {0:t} is a word to translate,
+    // {0:m} another message and {0:e} the name of an element.
+    'Loaded "{0}"': 'تم تحميل "{0}"',
+    'Exporting {0}…': 'جارٍ تصدير {0}…',
+    'Exported {0} ({1})': 'تم تصدير {0} ({1})',
+    'Page {0} of {1}': 'الصفحة {0} من {1}',
+    '{0} warning: {1:m}': '{0} تحذير: {1:m}',
+    '{0} warnings: {1:m}': 'التحذيرات {0}: {1:m}',
+    'Delete row {0}': 'حذف الصف {0}',
+    'Rename column "{0}"': 'إعادة تسمية العمود "{0}"',
+    'Fonts unavailable: {0:m}': 'الخطوط غير متاحة: {0:m}',
+    'Could not load {0}: {1:m}': 'تعذّر تحميل {0}: {1:m}',
+    'Could not embed {0}: {1:m}': 'تعذّر تضمين {0}: {1:m}',
+    'Embedded {0}': 'تم تضمين {0}',
+    '{0} has no regular or bold TrueType face':
+        'لا يحتوي {0} على وجه TrueType عادي أو عريض',
+    'Invalid JSON: {0}': 'JSON غير صالح: {0}',
+    'Imported 1 row into {0}': 'تم استيراد صف واحد إلى {0}',
+    'Imported {0} rows into {1}': 'تم استيراد الصفوف إلى {1}: {0}',
+    'Another variable is already named "{0}"': 'يوجد متغير آخر باسم "{0}"',
+    'Another element is already named "{0}"': 'يوجد عنصر آخر باسم "{0}"',
+    'A {0:t} named "{1}" already exists': 'الاسم "{1}" مستخدم بالفعل ({0:t})',
+    '"{0}" already exists': '"{0}" موجود بالفعل',
+    '"{0}" is calculated: edit its formula instead':
+        '"{0}" محسوب: عدّل صيغته بدلًا من ذلك',
+    '"{0}" clashes with "{1}": a name cannot be both a variable and a folder':
+        '"{0}" يتعارض مع "{1}": لا يمكن أن يكون الاسم متغيرًا ومجلدًا معًا',
+    '"{0}" is not a valid name: use letters, digits and _, and dots for folders (stats.sum)':
+        '"{0}" ليس اسمًا صالحًا: استخدم الحروف والأرقام و_ والنقاط للمجلدات (stats.sum)',
+    '"{0}" is not a valid name: start with a letter or _, then use letters, digits or _':
+        '"{0}" ليس اسمًا صالحًا: ابدأ بحرف أو _ ثم استخدم الحروف أو الأرقام أو _',
+    '"{0}" is not a valid {1:t} name: start with a letter or _, then use letters, digits or _':
+        '"{0}" ليس اسمًا صالحًا ({1:t}): ابدأ بحرف أو _ ثم استخدم الحروف أو الأرقام أو _',
+    '"{0}" is not a valid {1:t} name: use letters, digits or _, with dots between levels (customer.name)':
+        '"{0}" ليس اسمًا صالحًا ({1:t}): استخدم الحروف أو الأرقام أو _ مع نقاط بين المستويات (customer.name)',
+    '"{0}" is not a valid {1:t}': '"{0}" ليس قيمة صالحة ({1:t})',
+    // Problems of a report, its files and its fonts.
+    'Unknown function {0}()': 'دالة غير معروفة {0}()',
+    '{0}() needs an argument': 'تحتاج {0}() إلى وسيط',
+    '{0}() takes one argument': 'تأخذ {0}() وسيطًا واحدًا',
+    '{0}() expects {1} argument(s), got {2}':
+        'عدد الوسائط المتوقع في {0}() هو {1} والموجود {2}',
+    'Unexpected character "{0}"': 'رمز غير متوقع "{0}"',
+    'Unexpected "{0}"': '"{0}" غير متوقع هنا',
+    'Expected "{0}" but found "end"': 'يُتوقع "{0}" في النهاية',
+    'Expected "{0}" but found "{1}"': 'يُتوقع "{0}" لكن وُجد "{1}"',
+    'Element name "{0}" is used more than once':
+        'اسم العنصر "{0}" مستخدم أكثر من مرة',
+    'No element named "{0}"': 'لا يوجد عنصر باسم "{0}"',
+    'No font registered: only WinAnsi Latin text is drawn (Helvetica)':
+        'لا خط مسجّل: لا يُرسم إلا النص اللاتيني (WinAnsi) بخط Helvetica',
+    'Malformed XML: {0}': 'XML غير سليم: {0}',
+    'Invalid boolean {0}="{1}"': 'قيمة منطقية غير صالحة: {0}="{1}"',
+    'Invalid length {0}="{1}"': 'طول غير صالح: {0}="{1}"',
+    'Invalid number {0}="{1}"': 'رقم غير صالح: {0}="{1}"',
+    'Invalid color {0}="{1}"': 'لون غير صالح: {0}="{1}"',
+    'Invalid {0}="{1}" (expected {2})':
+        'قيمة غير صالحة: {0}="{1}" (المتاح: {2})',
+    'Unknown pageSize="{0}"': 'حجم صفحة غير معروف pageSize="{0}"',
+    'Unknown variable type "{0}" (using text)':
+        'نوع متغير غير معروف "{0}" (يُعامل كنص)',
+    'Unknown data type "{0}" (using text)':
+        'نوع بيانات غير معروف "{0}" (يُعامل كنص)',
+    '"{0}" and "{1}" clash: a name cannot be both a variable and a folder':
+        '"{0}" و"{1}" متعارضان: لا يمكن أن يكون الاسم متغيرًا ومجلدًا معًا',
+    'Variable names are letters, digits and _, optionally grouped with dots (stats.sum)':
+        'تتكون أسماء المتغيرات من حروف وأرقام و_ ويمكن تجميعها بنقاط (stats.sum)',
+    'Ignored outside a data section': 'لا أثر له خارج قسم بيانات',
+    'Section has no Detail band': 'لا يحتوي القسم على شريط تفاصيل',
+    'Subreport needs a template name': 'يحتاج التقرير الفرعي إلى اسم قالب',
+    'Duplicate {0:t} band': 'شريط مكرر: {0:t}',
+    'Unknown element <{0}>': 'عنصر غير معروف <{0}>',
+    'Unknown element type "{0}"': 'نوع عنصر غير معروف "{0}"',
+    'Unknown attribute "{0}" kept as-is':
+        'أُبقيت السمة غير المعروفة "{0}" كما هي',
+    'RowTemplate has {0} cells for {1} columns':
+        'عدد خلايا قالب الصف {0} وعدد الأعمدة {1}',
+    'Unknown color "{0}" (not a palette name or #hex)':
+        'لون غير معروف "{0}" (ليس اسمًا في اللوحة ولا #hex)',
+    'Variable {0}: {1:m}': 'المتغير {0}: {1:m}',
+    'Crosstab kept {0} of {1} columns': 'يعرض الجدول المتقاطع {0} من {1} أعمدة',
+    'Missing subreport "{0}"': 'التقرير الفرعي "{0}" مفقود',
+    'Subreport "{0}" refers to itself': 'التقرير الفرعي "{0}" يشير إلى نفسه',
+    'Subreport "{0}" has errors': 'في التقرير الفرعي "{0}" أخطاء',
+    'Subreport "{0}" is taller than one page':
+        'التقرير الفرعي "{0}" أطول من صفحة',
+    'Subreport "{0}" failed: {1:m}': 'تعذّر التقرير الفرعي "{0}": {1:m}',
+    'Image {0:e}: unsupported format (PNG/JPEG only)':
+        '{0:e}: تنسيق صورة غير مدعوم (PNG وJPEG فقط)',
+    'Image {0:e}: source "{1}" not found': '{0:e}: الصورة "{1}" غير موجودة',
+    'Barcode {0:e}: {1:m}': '{0:e}: {1:m}',
+    'Chart {0:e} was scaled to the page ({1} pt)':
+        '{0:e}: صُغّر ليلائم الصفحة ({1} pt)',
+    'Cannot spell {0}': 'تتعذّر كتابة {0} بالكلمات',
+    'Unknown currency "{0}"': 'عملة غير معروفة "{0}"',
+    'Amount {0} is out of range': 'المبلغ {0} خارج النطاق',
+    'Invalid length "{0}"': 'طول غير صالح "{0}"',
+    'Unknown length unit "{0}" in "{1}"': 'وحدة طول غير معروفة "{0}" في "{1}"',
+    'Font file is truncated': 'ملف الخط غير مكتمل',
+    'Font collections (.ttc) are not supported; use a single .ttf':
+        'مجموعات الخطوط (.ttc) غير مدعومة؛ استخدم ملف .ttf واحدًا',
+    'CFF/OpenType outlines (.otf) cannot be embedded; use a TrueType .ttf':
+        'لا يمكن تضمين خطوط CFF/OpenType (.otf)؛ استخدم خط TrueType (.ttf)',
+    'Font has no TrueType outlines (glyf); use a TrueType .ttf':
+        'لا يحتوي الخط على حدود TrueType (glyf)؛ استخدم خط TrueType (.ttf)',
+    'Not a TrueType font': 'ليس خط TrueType',
+    'Damaged font table directory': 'دليل جداول الخط تالف',
+    'The font license forbids embedding (restricted fsType)':
+        'ترخيص الخط يمنع التضمين (fsType)',
+    'Font has no name table': 'لا يحتوي الخط على جدول أسماء',
+    'Font has no family name': 'لا يحتوي الخط على اسم عائلة',
+    'JSON data must be an object': 'يجب أن تكون بيانات JSON كائنًا',
+    'Empty data path': 'مسار البيانات فارغ',
+    'Unterminated quoted CSV cell': 'خلية CSV بعلامة اقتباس غير مغلقة',
+    'CSV has no header row': 'لا يحتوي CSV على صف عناوين',
+    'Not a .qrep package or UTF-8 XML': 'ليس حزمة .qrep ولا XML بترميز UTF-8',
+    'Damaged .qrep archive: {0}': 'أرشيف .qrep تالف: {0}',
+    'Missing {0}': '{0} مفقود',
+    '{0} exceeds {1} MB': '{0} يتجاوز {1} ميغابايت',
+    '{0} is not UTF-8': '{0} ليس بترميز UTF-8',
+    '{0} is not PNG or JPEG': '{0} ليس PNG ولا JPEG',
+    '{0} is not a shape layer': '{0} ليس طبقة أشكال',
+    'Not a shape layer': 'ليست طبقة أشكال',
+    'Truncated shape layer': 'طبقة الأشكال غير مكتملة',
+    'Unknown shape layer version {0}': 'إصدار غير معروف لطبقة الأشكال: {0}',
+    'Not a shapefile': 'ليس ملف Shapefile',
+    'The shapefile has no polygons': 'لا يحتوي ملف Shapefile على مضلعات',
+    'Invalid GeoJSON: {0}': 'GeoJSON غير صالح: {0}',
+    'GeoJSON must be an object': 'يجب أن يكون GeoJSON كائنًا',
+    'The GeoJSON has no polygons': 'لا يحتوي GeoJSON على مضلعات',
+    'The .dbf file is too small': 'ملف .dbf صغير جدًا',
+    'Expected a JSON object': 'يُتوقع كائن JSON',
   };
 }
 
 class _Plural {
   const _Plural(
     this.english,
+    this.german,
+    this.germans,
     this.one,
     this.oneSuffix,
     this.two,
@@ -811,6 +1189,8 @@ class _Plural {
   );
 
   final String english;
+  final String german;
+  final String germans;
   final String one;
   final String oneSuffix;
   final String two;

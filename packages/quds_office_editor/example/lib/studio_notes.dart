@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_transport/quds_mail_transport.dart';
+import 'package:quds_office_engine/quds_office_engine.dart'
+    show OfficeFind, compareOfficeText;
 import 'package:quds_tasks_core/quds_tasks_core.dart';
 
 import 'credentials/secure_storage_macos_keychain.dart';
@@ -115,6 +117,9 @@ class _StudioNotesPageState extends State<StudioNotesPage> {
   TaskListId? _selectedNotebookId;
   List<EwsNote> _notes = const [];
   String? _selectedNoteId;
+
+  /// On a phone, whether the selected note is shown in place of the list.
+  bool _noteOpen = false;
   String? _selectedCategory;
   bool _busy = false;
   String? _error;
@@ -364,7 +369,7 @@ class _StudioNotesPageState extends State<StudioNotesPage> {
             if (am != null && bm != null) return bm.compareTo(am);
             if (bm != null) return 1;
             if (am != null) return -1;
-            return a.subject.toLowerCase().compareTo(b.subject.toLowerCase());
+            return compareOfficeText(a.subject, b.subject);
           });
         setState(() {
           _notes = sorted;
@@ -409,6 +414,7 @@ class _StudioNotesPageState extends State<StudioNotesPage> {
       case TaskSuccess(:final value):
         if (value != null && value.isNotEmpty) {
           _selectedNoteId = value;
+          _noteOpen = true;
         }
         await _loadNotes();
     }
@@ -488,19 +494,20 @@ class _StudioNotesPageState extends State<StudioNotesPage> {
       return;
     }
     if (_selectedNoteId == note.id) _selectedNoteId = null;
+    _noteOpen = false;
     await _loadNotes();
   }
 
   List<EwsNote> get _visibleNotes {
-    final query = _search.text.trim().toLowerCase();
+    final query = _search.text.trim();
     return [
       for (final note in _notes)
         if ((_selectedCategory == null ||
                 note.categories.contains(_selectedCategory)) &&
             (query.isEmpty ||
-                note.subject.toLowerCase().contains(query) ||
-                note.body.toLowerCase().contains(query) ||
-                note.categories.any((c) => c.toLowerCase().contains(query))))
+                OfficeFind.contains(note.subject, query) ||
+                OfficeFind.contains(note.body, query) ||
+                note.categories.any((c) => OfficeFind.contains(c, query))))
           note,
     ];
   }
@@ -512,12 +519,33 @@ class _StudioNotesPageState extends State<StudioNotesPage> {
     return cats;
   }
 
+  /// Which notes are listed. The icon is filled while a category is chosen.
+  Widget _categoryMenu(Iterable<String> categories) => MenuAnchor(
+    menuChildren: [
+      for (final category in [null, ...categories])
+        MenuItemButton(
+          leadingIcon: Icon(
+            Icons.check,
+            size: 18,
+            color: category == _selectedCategory ? null : Colors.transparent,
+          ),
+          onPressed: () => setState(() => _selectedCategory = category),
+          child: Text(category ?? _strings.notesAllCategories),
+        ),
+    ],
+    builder: (context, menu, _) => IconButton(
+      key: const ValueKey('studio-notes-category'),
+      tooltip: _selectedCategory ?? _strings.notesAllCategories,
+      isSelected: _selectedCategory != null,
+      icon: const Icon(Icons.label_outline, size: 18),
+      selectedIcon: const Icon(Icons.label, size: 18),
+      onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final visible = _visibleNotes;
-    final selected = _selectedNote;
-    final categories = _allCategories;
 
     return Column(
       children: [
@@ -551,53 +579,70 @@ class _StudioNotesPageState extends State<StudioNotesPage> {
                 label: Text(_strings.notesRefresh),
               ),
               if (_accounts.length > 1)
-                DropdownButton<TaskAccountId>(
-                  value: _selectedAccountId,
-                  underline: const SizedBox.shrink(),
-                  items: [
-                    for (final acc in _accounts)
-                      DropdownMenuItem(value: acc.id, child: Text(acc.label)),
-                  ],
-                  onChanged: _busy
-                      ? null
-                      : (next) {
-                          if (next == null || next == _selectedAccountId) {
-                            return;
-                          }
-                          setState(() {
-                            _selectedAccountId = next;
-                            _notebooks = const [];
-                            _selectedNotebookId = null;
-                            _notes = const [];
-                            _selectedNoteId = null;
-                            _selectedCategory = null;
-                          });
-                          unawaited(_loadNotebooks());
-                        },
+                IntrinsicWidth(
+                  child: DropdownButton<TaskAccountId>(
+                    isExpanded: true,
+                    value: _selectedAccountId,
+                    underline: const SizedBox.shrink(),
+                    items: [
+                      for (final acc in _accounts)
+                        DropdownMenuItem(
+                          value: acc.id,
+                          child: Text(
+                            acc.label,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: _busy
+                        ? null
+                        : (next) {
+                            if (next == null || next == _selectedAccountId) {
+                              return;
+                            }
+                            setState(() {
+                              _selectedAccountId = next;
+                              _notebooks = const [];
+                              _selectedNotebookId = null;
+                              _notes = const [];
+                              _selectedNoteId = null;
+                              _noteOpen = false;
+                              _selectedCategory = null;
+                            });
+                            unawaited(_loadNotebooks());
+                          },
+                  ),
                 ),
               if (_notebooks.length > 1)
-                DropdownButton<TaskListId>(
-                  key: const ValueKey('studio-notes-notebook-picker'),
-                  value: _selectedNotebookId,
-                  underline: const SizedBox.shrink(),
-                  items: [
-                    for (final nb in _notebooks)
-                      DropdownMenuItem(value: nb.id, child: Text(nb.name)),
-                  ],
-                  onChanged: _busy
-                      ? null
-                      : (next) {
-                          if (next == null || next == _selectedNotebookId) {
-                            return;
-                          }
-                          setState(() {
-                            _selectedNotebookId = next;
-                            _notes = const [];
-                            _selectedNoteId = null;
-                            _selectedCategory = null;
-                          });
-                          unawaited(_loadNotes());
-                        },
+                IntrinsicWidth(
+                  child: DropdownButton<TaskListId>(
+                    isExpanded: true,
+                    key: const ValueKey('studio-notes-notebook-picker'),
+                    value: _selectedNotebookId,
+                    underline: const SizedBox.shrink(),
+                    items: [
+                      for (final nb in _notebooks)
+                        DropdownMenuItem(
+                          value: nb.id,
+                          child: Text(nb.name, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged: _busy
+                        ? null
+                        : (next) {
+                            if (next == null || next == _selectedNotebookId) {
+                              return;
+                            }
+                            setState(() {
+                              _selectedNotebookId = next;
+                              _notes = const [];
+                              _selectedNoteId = null;
+                              _noteOpen = false;
+                              _selectedCategory = null;
+                            });
+                            unawaited(_loadNotes());
+                          },
+                  ),
                 ),
               if (_busy)
                 const SizedBox(
@@ -640,206 +685,201 @@ class _StudioNotesPageState extends State<StudioNotesPage> {
                     ),
                   ),
                 )
-              : Row(
-                  children: [
-                    SizedBox(
-                      width: 300,
-                      child: Material(
-                        color: scheme.surface,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            border: Border(
-                              right: BorderSide(color: scheme.outlineVariant),
-                            ),
-                          ),
-                          child: Column(
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.all(10),
-                                child: TextField(
-                                  key: const ValueKey('studio-notes-search'),
-                                  controller: _search,
-                                  decoration: InputDecoration(
-                                    prefixIcon: const Icon(
-                                      Icons.search,
-                                      size: 18,
-                                    ),
-                                    hintText: _strings.notesSearchHint,
-                                    isDense: true,
-                                    border: const OutlineInputBorder(),
-                                  ),
-                                  onChanged: (_) => setState(() {}),
-                                ),
-                              ),
-                              if (categories.isNotEmpty)
-                                SizedBox(
-                                  height: 38,
-                                  child: ListView(
-                                    scrollDirection: Axis.horizontal,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                    ),
-                                    children: [
-                                      for (final cat in categories)
-                                        Padding(
-                                          padding: const EdgeInsets.only(
-                                            right: 6,
-                                          ),
-                                          child: FilterChip(
-                                            label: Text(cat),
-                                            selected: _selectedCategory == cat,
-                                            onSelected: (on) => setState(
-                                              () => _selectedCategory = on
-                                                  ? cat
-                                                  : null,
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              Expanded(
-                                child: visible.isEmpty
-                                    ? Center(
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(16),
-                                          child: Text(
-                                            _strings.notesEmpty,
-                                            textAlign: TextAlign.center,
-                                            style: TextStyle(
-                                              color: scheme.onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ),
-                                      )
-                                    : ListView.separated(
-                                        itemCount: visible.length,
-                                        separatorBuilder: (_, _) =>
-                                            const Divider(height: 1),
-                                        itemBuilder: (_, index) {
-                                          final note = visible[index];
-                                          final isSelected =
-                                              note.id == _selectedNoteId;
-                                          return ListTile(
-                                            key: ValueKey(
-                                              'studio-note-row-${note.id}',
-                                            ),
-                                            selected: isSelected,
-                                            title: Text(
-                                              note.subject.isEmpty
-                                                  ? '(Untitled)'
-                                                  : note.subject,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                            subtitle: note.body.isEmpty
-                                                ? null
-                                                : Text(
-                                                    note.body,
-                                                    maxLines: 2,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
-                                            onTap: () => setState(
-                                              () => _selectedNoteId = note.id,
-                                            ),
-                                          );
-                                        },
-                                      ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: selected == null
-                          ? Center(
-                              child: Text(
-                                _strings.notesSelectPrompt,
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            )
-                          : Container(
-                              color: scheme.surfaceContainerLowest,
-                              padding: const EdgeInsets.all(20),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: SelectableText(
-                                          selected.subject,
-                                          style: Theme.of(
-                                            context,
-                                          ).textTheme.headlineSmall,
-                                        ),
-                                      ),
-                                      OutlinedButton.icon(
-                                        key: const ValueKey('studio-note-edit'),
-                                        onPressed: _busy
-                                            ? null
-                                            : () => _editNote(selected),
-                                        icon: const Icon(
-                                          Icons.edit_outlined,
-                                          size: 18,
-                                        ),
-                                        label: Text(_strings.notesEdit),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      OutlinedButton.icon(
-                                        key: const ValueKey(
-                                          'studio-note-delete',
-                                        ),
-                                        onPressed: _busy
-                                            ? null
-                                            : () => _deleteNote(selected),
-                                        icon: const Icon(
-                                          Icons.delete_outline,
-                                          size: 18,
-                                        ),
-                                        label: Text(_strings.notesDelete),
-                                      ),
-                                    ],
-                                  ),
-                                  if (selected.categories.isNotEmpty) ...[
-                                    const SizedBox(height: 8),
-                                    Wrap(
-                                      spacing: 6,
-                                      runSpacing: 6,
-                                      children: [
-                                        for (final cat in selected.categories)
-                                          Chip(
-                                            label: Text(cat),
-                                            visualDensity:
-                                                VisualDensity.compact,
-                                          ),
-                                      ],
-                                    ),
-                                  ],
-                                  const Divider(height: 24),
-                                  Expanded(
-                                    child: SingleChildScrollView(
-                                      child: SelectableText(
-                                        selected.body,
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.bodyLarge,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                    ),
-                  ],
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    if (constraints.maxWidth >=
+                        MediaQuery.textScalerOf(context).scale(600)) {
+                      return Row(
+                        children: [
+                          SizedBox(width: 300, child: _list(context)),
+                          Expanded(child: _detail(context)),
+                        ],
+                      );
+                    }
+                    return _noteOpen && _selectedNote != null
+                        ? _detail(context, inPlaceOfList: true)
+                        : _list(context);
+                  },
                 ),
         ),
       ],
     );
+  }
+
+  Widget _list(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final visible = _visibleNotes;
+    final categories = _allCategories;
+    return Material(
+      color: scheme.surface,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(right: BorderSide(color: scheme.outlineVariant)),
+        ),
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: TextField(
+                key: const ValueKey('studio-notes-search'),
+                controller: _search,
+                decoration: InputDecoration(
+                  prefixIcon: const Icon(Icons.search, size: 18),
+                  hintText: _strings.notesSearchHint,
+                  suffixIcon: categories.isEmpty
+                      ? null
+                      : _categoryMenu(categories),
+                  isDense: true,
+                  border: const OutlineInputBorder(),
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            Expanded(
+              child: visible.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          _strings.notesEmpty,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: scheme.onSurfaceVariant),
+                        ),
+                      ),
+                    )
+                  : ListView.separated(
+                      itemCount: visible.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (_, index) {
+                        final note = visible[index];
+                        final isSelected = note.id == _selectedNoteId;
+                        return ListTile(
+                          key: ValueKey('studio-note-row-${note.id}'),
+                          selected: isSelected,
+                          title: Text(
+                            note.subject.isEmpty ? '(Untitled)' : note.subject,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: note.body.isEmpty
+                              ? null
+                              : Text(
+                                  note.body,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                          onTap: () => setState(() {
+                            _selectedNoteId = note.id;
+                            _noteOpen = true;
+                          }),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _noteAction({
+    required Key key,
+    required String label,
+    required IconData icon,
+    required bool iconOnly,
+    required VoidCallback onPressed,
+  }) => iconOnly
+      ? IconButton(
+          key: key,
+          tooltip: label,
+          onPressed: _busy ? null : onPressed,
+          icon: Icon(icon),
+        )
+      : OutlinedButton.icon(
+          key: key,
+          onPressed: _busy ? null : onPressed,
+          icon: Icon(icon, size: 18),
+          label: Text(label),
+        );
+
+  Widget _detail(BuildContext context, {bool inPlaceOfList = false}) {
+    final scheme = Theme.of(context).colorScheme;
+    final selected = _selectedNote;
+    return selected == null
+        ? Center(
+            child: Text(
+              _strings.notesSelectPrompt,
+              style: TextStyle(color: scheme.onSurfaceVariant),
+            ),
+          )
+        : Container(
+            color: scheme.surfaceContainerLowest,
+            padding: EdgeInsets.all(inPlaceOfList ? 12 : 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    if (inPlaceOfList) ...[
+                      IconButton(
+                        key: const ValueKey('studio-note-back'),
+                        tooltip: MaterialLocalizations.of(
+                          context,
+                        ).backButtonTooltip,
+                        onPressed: () => setState(() => _noteOpen = false),
+                        icon: const BackButtonIcon(),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                    Expanded(
+                      child: SelectableText(
+                        selected.subject,
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                    ),
+                    _noteAction(
+                      key: const ValueKey('studio-note-edit'),
+                      label: _strings.notesEdit,
+                      icon: Icons.edit_outlined,
+                      iconOnly: inPlaceOfList,
+                      onPressed: () => _editNote(selected),
+                    ),
+                    const SizedBox(width: 8),
+                    _noteAction(
+                      key: const ValueKey('studio-note-delete'),
+                      label: _strings.notesDelete,
+                      icon: Icons.delete_outline,
+                      iconOnly: inPlaceOfList,
+                      onPressed: () => _deleteNote(selected),
+                    ),
+                  ],
+                ),
+                if (selected.categories.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final cat in selected.categories)
+                        Chip(
+                          label: Text(cat),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
+                  ),
+                ],
+                const Divider(height: 24),
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      selected.body,
+                      style: Theme.of(context).textTheme.bodyLarge,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
   }
 }
 

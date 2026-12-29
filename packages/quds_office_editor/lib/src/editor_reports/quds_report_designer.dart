@@ -119,8 +119,7 @@ class QudsReportDesigner extends StatefulWidget {
   /// [ReportVariable.prompt] variables. Return false to stay put. The host
   /// writes the answers with [ReportDesignerController.setRuntimeValues].
   /// Design mode itself does not ask. Null skips the question.
-  final Future<bool> Function(List<ReportVariable> prompts)?
-  onPromptParameters;
+  final Future<bool> Function(List<ReportVariable> prompts)? onPromptParameters;
 
   /// Ready-made reports offered by the Templates button (hidden when empty).
   /// Picking one replaces the template and uses its sample data. Null offers
@@ -498,7 +497,9 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
       },
       onError: (Object e) {
         if (mounted) {
-          setState(() => _message = 'Fonts unavailable: $e');
+          setState(
+            () => _message = _c.strings.message('Fonts unavailable: $e'),
+          );
         }
       },
     );
@@ -536,7 +537,10 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
       unawaited(
         loader.load().catchError((Object e) {
           if (mounted) {
-            setState(() => _message = 'Could not load ${f.key}: $e');
+            setState(
+              () =>
+                  _message = _c.strings.message('Could not load ${f.key}: $e'),
+            );
           }
         }),
       );
@@ -855,12 +859,14 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
           if (heads.any(
             (ReportTemplateInfo t) => t.category == c,
           )) ...<OfficeContextAction>[
-            OfficeContextAction.caption('${c.title}  ·  ${c.titleAr}'),
+            OfficeContextAction.caption(
+              _c.strings.isRtl ? c.titleAr : '${_t(c.title)}  ·  ${c.titleAr}',
+            ),
             for (final ReportTemplateInfo t in heads)
               if (t.category == c)
                 OfficeContextAction(
                   id: 'fam.${t.family}',
-                  label: t.familyTitle,
+                  label: _c.strings.isRtl ? t.familyTitle : _t(t.familyTitle),
                   icon: _categoryIcon(c),
                   shortcut: t.familyTitleAr,
                 ),
@@ -921,7 +927,7 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
   void _loadTemplate(ReportTemplateInfo info) {
     _c.loadTemplate(info);
     _c.fitWidth();
-    setState(() => _message = '${_t('Loaded')} "${info.title}"');
+    setState(() => _message = _c.strings.message('Loaded "${info.title}"'));
   }
 
   Future<void> _goPreview() async {
@@ -951,16 +957,19 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
       return;
     }
     setState(
-      () => _message = '${_t('Exporting')} ${format.name.toUpperCase()}…',
+      () => _message = _c.strings.message(
+        'Exporting ${format.name.toUpperCase()}…',
+      ),
     );
     try {
       final Uint8List bytes = await _c.export(format);
       sink(format, bytes);
       if (mounted) {
         setState(
-          () => _message =
-              '${_t('Exported')} ${format.name.toUpperCase()} '
-              '(${_size(bytes.length)})',
+          () => _message = _c.strings.message(
+            'Exported ${format.name.toUpperCase()} '
+            '(${_size(bytes.length)})',
+          ),
         );
       }
     } on Object catch (e) {
@@ -1389,7 +1398,7 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
     }
     final String? notice = _c.notice;
     if (notice != null && notice.isNotEmpty) {
-      return _t(notice);
+      return _c.strings.message(notice);
     }
     if (_c.mode == ReportDesignMode.data) {
       final ReportDataTableView t = _c.dataTable;
@@ -1418,7 +1427,7 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
     if (sel.length == 1) {
       final ReportRect r = _c.physicalRect(sel.first);
       s.write(
-        '  ·  ${sel.first.displayName}  '
+        '  ·  ${_c.strings.element(sel.first.displayName)}  '
         '${ReportUnits.trimNumber(r.left / _mm, decimals: 1)}, '
         '${ReportUnits.trimNumber(r.top / _mm, decimals: 1)} mm  '
         '${ReportUnits.trimNumber(r.width / _mm, decimals: 1)} × '
@@ -1823,7 +1832,9 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
       if (!fields && hit.column >= 0) ...<OfficeContextAction>[
         OfficeContextAction(
           id: 'colRename',
-          label: 'Rename column "${t.columns[hit.column].name}"',
+          label: _c.strings.message(
+            'Rename column "${t.columns[hit.column].name}"',
+          ),
           icon: Icons.drive_file_rename_outline,
           enabled: editable,
         ),
@@ -2111,6 +2122,7 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
       ReportDesignMode.preview => ReportPreviewSurface(
         document: _c.previewLayout,
         error: _c.previewError?.toString(),
+        strings: _c.strings,
         zoom: _c.zoom,
         theme: theme,
         onZoom: (double z) => _c.zoom = z,

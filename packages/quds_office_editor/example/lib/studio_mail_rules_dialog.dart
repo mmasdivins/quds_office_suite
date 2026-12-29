@@ -278,7 +278,7 @@ class _StudioMailRulesDialogState extends State<_StudioMailRulesDialog> {
                       mailboxes: widget.mailboxes,
                     ),
               icon: const Icon(Icons.cloud_sync_outlined, size: 18),
-              label: const Text('Server rules'),
+              label: Text(strings.productivity('Server rules')),
             ),
         ],
       ),
@@ -608,7 +608,9 @@ class _StudioServerRulesDialogState extends State<_StudioServerRulesDialog> {
       case MailFailure(:final problem):
         setState(() {
           _loading = false;
-          _status = 'Failed to load server rules (${problem.code.name}).';
+          _status = widget.strings.filled('Failed to load server rules ({}).', [
+            problem.code.name,
+          ]);
           _statusIsError = true;
         });
     }
@@ -617,7 +619,10 @@ class _StudioServerRulesDialogState extends State<_StudioServerRulesDialog> {
   Future<void> _create() async {
     final created = await showDialog<MailServerRule>(
       context: context,
-      builder: (_) => _StudioServerRuleEditor(mailboxes: widget.mailboxes),
+      builder: (_) => _StudioServerRuleEditor(
+        strings: widget.strings,
+        mailboxes: widget.mailboxes,
+      ),
     );
     if (created == null || !mounted) return;
     setState(() {
@@ -635,12 +640,17 @@ class _StudioServerRulesDialogState extends State<_StudioServerRulesDialog> {
         setState(() {
           _rules = [..._rules, value];
           _busy = false;
-          _status = 'Created server rule "${value.displayName}".';
+          _status = widget.strings.filled('Created server rule “{}”.', [
+            value.displayName,
+          ]);
         });
       case MailFailure(:final problem):
         setState(() {
           _busy = false;
-          _status = 'Failed to create server rule (${problem.code.name}).';
+          _status = widget.strings.filled(
+            'Failed to create server rule ({}).',
+            [problem.code.name],
+          );
           _statusIsError = true;
         });
     }
@@ -667,12 +677,17 @@ class _StudioServerRulesDialogState extends State<_StudioServerRulesDialog> {
               if (item.id != id) item,
           ];
           _busy = false;
-          _status = 'Deleted server rule "${rule.displayName}".';
+          _status = widget.strings.filled('Deleted server rule “{}”.', [
+            rule.displayName,
+          ]);
         });
       case MailFailure(:final problem):
         setState(() {
           _busy = false;
-          _status = 'Failed to delete server rule (${problem.code.name}).';
+          _status = widget.strings.filled(
+            'Failed to delete server rule ({}).',
+            [problem.code.name],
+          );
           _statusIsError = true;
         });
     }
@@ -681,10 +696,18 @@ class _StudioServerRulesDialogState extends State<_StudioServerRulesDialog> {
   String _summary(MailServerRule rule) {
     final parts = <String>[];
     if (rule.senderContains.isNotEmpty) {
-      parts.add('From contains: ${rule.senderContains.join(', ')}');
+      parts.add(
+        widget.strings.filled('From contains: {}', [
+          rule.senderContains.join(', '),
+        ]),
+      );
     }
     if (rule.subjectContains.isNotEmpty) {
-      parts.add('Subject contains: ${rule.subjectContains.join(', ')}');
+      parts.add(
+        widget.strings.filled('Subject contains: {}', [
+          rule.subjectContains.join(', '),
+        ]),
+      );
     }
     if (rule.moveToFolderId != null && rule.moveToFolderId!.isNotEmpty) {
       final folderName =
@@ -693,11 +716,17 @@ class _StudioServerRulesDialogState extends State<_StudioServerRulesDialog> {
               .firstOrNull
               ?.displayName ??
           rule.moveToFolderId!;
-      parts.add('Move to: $folderName');
+      parts.add(widget.strings.filled('Move to: {}', [folderName]));
     }
-    if (rule.markAsRead) parts.add('Mark as read');
-    if (rule.stopProcessingRules) parts.add('Stop processing');
-    if (parts.isEmpty) return rule.enabled ? 'Enabled' : 'Disabled';
+    if (rule.markAsRead) parts.add(widget.strings.productivity('Mark as read'));
+    if (rule.stopProcessingRules) {
+      parts.add(widget.strings.productivity('Stop processing'));
+    }
+    if (parts.isEmpty) {
+      return rule.enabled
+          ? widget.strings.productivity('Enabled')
+          : widget.strings.productivity('Disabled');
+    }
     return parts.join(' · ');
   }
 
@@ -709,17 +738,18 @@ class _StudioServerRulesDialogState extends State<_StudioServerRulesDialog> {
         children: [
           const Icon(Icons.cloud_sync_outlined),
           const SizedBox(width: 8),
-          const Text('Server Inbox Rules'),
-          const Spacer(),
+          Expanded(
+            child: Text(widget.strings.productivity('Server Inbox Rules')),
+          ),
           IconButton(
             key: const ValueKey('studio-server-rule-refresh'),
-            tooltip: 'Refresh',
+            tooltip: widget.strings.productivity('Refresh'),
             onPressed: _busy || _loading ? null : _load,
             icon: const Icon(Icons.refresh),
           ),
           IconButton(
             key: const ValueKey('studio-server-rule-add'),
-            tooltip: 'Add server rule',
+            tooltip: widget.strings.productivity('Add server rule'),
             onPressed: _busy || _loading ? null : _create,
             icon: const Icon(Icons.add),
           ),
@@ -747,9 +777,11 @@ class _StudioServerRulesDialogState extends State<_StudioServerRulesDialog> {
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : _rules.isEmpty
-                  ? const Center(
+                  ? Center(
                       child: Text(
-                        'No server-side inbox rules configured on this mailbox.',
+                        widget.strings.productivity(
+                          'No server-side inbox rules configured on this mailbox.',
+                        ),
                         textAlign: TextAlign.center,
                       ),
                     )
@@ -758,12 +790,18 @@ class _StudioServerRulesDialogState extends State<_StudioServerRulesDialog> {
                       separatorBuilder: (_, _) => const SizedBox(height: 6),
                       itemBuilder: (context, index) {
                         final rule = _rules[index];
+                        final narrow = MediaQuery.sizeOf(context).width < 600;
                         return Card(
                           margin: EdgeInsets.zero,
                           child: ListTile(
                             key: ValueKey(
                               'studio-server-rule-${rule.id ?? index}',
                             ),
+                            contentPadding: narrow
+                                ? const EdgeInsetsDirectional.only(start: 12)
+                                : null,
+                            horizontalTitleGap: narrow ? 8 : null,
+                            minLeadingWidth: narrow ? 24 : null,
                             leading: Icon(
                               rule.enabled
                                   ? Icons.check_circle_outline
@@ -778,7 +816,9 @@ class _StudioServerRulesDialogState extends State<_StudioServerRulesDialog> {
                               key: ValueKey(
                                 'studio-server-rule-delete-${rule.id ?? index}',
                               ),
-                              tooltip: 'Delete rule',
+                              tooltip: widget.strings.productivity(
+                                'Delete rule',
+                              ),
                               onPressed:
                                   _busy || rule.id == null || rule.id!.isEmpty
                                   ? null
@@ -804,8 +844,12 @@ class _StudioServerRulesDialogState extends State<_StudioServerRulesDialog> {
 }
 
 class _StudioServerRuleEditor extends StatefulWidget {
-  const _StudioServerRuleEditor({required this.mailboxes});
+  const _StudioServerRuleEditor({
+    required this.strings,
+    required this.mailboxes,
+  });
 
+  final StudioStrings strings;
   final List<MailMailbox> mailboxes;
 
   @override
@@ -831,11 +875,8 @@ class _StudioServerRuleEditorState extends State<_StudioServerRuleEditor> {
     super.dispose();
   }
 
-  List<String> _split(String raw) => raw
-      .split(',')
-      .map((s) => s.trim())
-      .where((s) => s.isNotEmpty)
-      .toList();
+  List<String> _split(String raw) =>
+      raw.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
 
   void _save() {
     final name = _name.text.trim();
@@ -843,8 +884,9 @@ class _StudioServerRuleEditorState extends State<_StudioServerRuleEditor> {
     final subjects = _split(_subject.text);
     if (name.isEmpty || (senders.isEmpty && subjects.isEmpty)) {
       setState(
-        () => _error =
-            'Enter a rule name and at least one sender or subject match.',
+        () => _error = widget.strings.productivity(
+          'Enter a rule name and at least one sender or subject match.',
+        ),
       );
       return;
     }
@@ -864,43 +906,55 @@ class _StudioServerRuleEditorState extends State<_StudioServerRuleEditor> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('New Server Inbox Rule'),
+    title: Text(widget.strings.productivity('New Server Inbox Rule')),
     content: SizedBox(
       width: 460,
       child: SingleChildScrollView(
+        padding: const EdgeInsets.only(top: 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          spacing: 12,
           children: [
             TextField(
               key: const ValueKey('studio-server-rule-name'),
               controller: _name,
-              decoration: const InputDecoration(labelText: 'Rule name'),
+              decoration: InputDecoration(
+                labelText: widget.strings.productivity('Rule name'),
+              ),
             ),
             TextField(
               key: const ValueKey('studio-server-rule-sender'),
               controller: _sender,
-              decoration: const InputDecoration(
-                labelText: 'Sender contains (comma-separated)',
+              decoration: InputDecoration(
+                labelText: widget.strings.productivity('Sender contains'),
+                helperText: widget.strings.productivity(
+                  'Separate several with commas.',
+                ),
               ),
             ),
             TextField(
               key: const ValueKey('studio-server-rule-subject'),
               controller: _subject,
-              decoration: const InputDecoration(
-                labelText: 'Subject contains (comma-separated)',
+              decoration: InputDecoration(
+                labelText: widget.strings.productivity('Subject contains'),
+                helperText: widget.strings.productivity(
+                  'Separate several with commas.',
+                ),
               ),
             ),
             if (widget.mailboxes.isNotEmpty) ...[
-              const SizedBox(height: 12),
               DropdownButtonFormField<String?>(
                 initialValue: _moveToFolderId,
-                decoration: const InputDecoration(
-                  labelText: 'Move to folder (optional)',
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: widget.strings.productivity(
+                    'Move to folder (optional)',
+                  ),
                 ),
                 items: [
-                  const DropdownMenuItem<String?>(
+                  DropdownMenuItem<String?>(
                     value: null,
-                    child: Text('(Do not move)'),
+                    child: Text(widget.strings.productivity('(Do not move)')),
                   ),
                   for (final box in widget.mailboxes)
                     DropdownMenuItem<String?>(
@@ -913,19 +967,21 @@ class _StudioServerRuleEditorState extends State<_StudioServerRuleEditor> {
             ],
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Mark as read'),
+              title: Text(widget.strings.productivity('Mark as read')),
               value: _markAsRead,
               onChanged: (v) => setState(() => _markAsRead = v),
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Stop processing more rules'),
+              title: Text(
+                widget.strings.productivity('Stop processing more rules'),
+              ),
               value: _stopProcessing,
               onChanged: (v) => setState(() => _stopProcessing = v),
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Enabled'),
+              title: Text(widget.strings.productivity('Enabled')),
               value: _enabled,
               onChanged: (v) => setState(() => _enabled = v),
             ),
@@ -949,7 +1005,7 @@ class _StudioServerRuleEditorState extends State<_StudioServerRuleEditor> {
       FilledButton(
         key: const ValueKey('studio-server-rule-save'),
         onPressed: _save,
-        child: const Text('Save'),
+        child: Text(widget.strings.productivity('Save')),
       ),
     ],
   );

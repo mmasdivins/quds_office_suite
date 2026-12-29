@@ -69,6 +69,10 @@ Future<void> _show(
   Size size = const Size(1000, 850),
   double scale = 1,
 }) async {
+  tester.view
+    ..devicePixelRatio = 1
+    ..physicalSize = size;
+  addTearDown(tester.view.reset);
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(

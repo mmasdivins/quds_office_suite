@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Choose the CI jobs for a change.
+"""Choose the parts of CI for a change.
 
-A job runs when one of its packages changed, or when a workspace package that it
-depends on changed. Run without arguments in GitHub Actions, or try it locally:
+A part runs when one of its packages changed, or when a workspace package that it
+depends on changed. Every CI job asks for its own parts: a planning job before
+them would have to wait for a runner first, and then all others again. Locally:
 
     python3 tool/ci/plan.py --base origin/main
 """
@@ -19,7 +20,8 @@ import subprocess
 LIGHT = [
     'quds_mail_core', 'quds_mail_mime', 'quds_mail_store', 'quds_mail_transport',
     'quds_tasks_core', 'quds_tasks_graph', 'quds_tasks_caldav', 'quds_tasks_store',
-    'crispoffice_credentials', 'crispoffice_doc', 'crispoffice_cli',
+    'crispoffice_credentials', 'crispoffice_doc', 'crispoffice_cli', 'crisp_diacritics',
+    'crisp_marker',
 ]
 JOBS = {
     'engine': {'quds_office_engine', 'legacy_doc_parser'},
@@ -27,13 +29,12 @@ JOBS = {
     'studio': {'quds_office_studio'},
     'report_studio': {'quds_report_studio'},
 }
-PDF = re.compile(
-    r'packages/quds_office_engine/(lib/src/pdf/|test/pdf)'
-    r'|packages/quds_office_editor/(lib/src/editor_pdf/|test/pdf)')
 CREDENTIALS = re.compile(r'packages/crispoffice_(cli|credentials)/')
-# A change here can affect every job.
+HOSTED_MCP = re.compile(r'tool/hosted-mcp/')
+# A change here can affect every part.
 GLOBAL = re.compile(
-    r'(pubspec\.lock|analysis_options\.yaml|\.fvmrc|\.github/workflows/ci\.yml|tool/ci/.*)$')
+    r'(pubspec\.lock|analysis_options\.yaml|\.fvmrc|\.github/workflows/ci\.yml'
+    r'|\.github/actions/prepare/.*|tool/ci/.*)$')
 
 
 def read_packages(root: Path):
@@ -75,8 +76,9 @@ def plan(files, packages, workspace_only=False, full=False):
         'pubspec.yaml' in files and not workspace_only)
     names = set(packages) if full else affected(files, packages)
     jobs = {job: bool(wanted & names) for job, wanted in JOBS.items()}
-    jobs['pdf'] = full or any(PDF.match(file) for file in files)
     jobs['credentials'] = full or any(CREDENTIALS.match(file) for file in files)
+    jobs['hosted_mcp'] = 'crispoffice_cli' in names or any(
+        HOSTED_MCP.match(file) for file in files)
     jobs['packages'] = ' '.join(name for name in LIGHT if name in names)
     return jobs
 
@@ -101,9 +103,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', help='compare HEAD with this commit')
     parser.add_argument('--full', action='store_true')
+    parser.add_argument('--parts', default='', help='set "run" if one of these is affected')
     options = parser.parse_args()
     files, workspace_only = ([], False) if options.full else changed(options.base or 'HEAD^1')
     jobs = plan(files, read_packages(Path.cwd()), workspace_only, options.full)
+    if parts := options.parts.split():
+        jobs['run'] = any(jobs[part] for part in parts)
     print(f'{len(files)} files changed')
     print(json.dumps(jobs, indent=2))
     if output := os.environ.get('GITHUB_OUTPUT'):

@@ -71,7 +71,7 @@ the repository root first.
 | Area | Details |
 | --- | --- |
 | **Window** | Frameless window with its own title bar: drag to move, double-click to maximize, resize from any edge, minimize / maximize / close buttons |
-| **Look and language** | Light and dark themes, and an English or Arabic interface (the Arabic one is right-to-left). Both follow the system by default, and the language falls back to English. Change them from the ⚙ button in the title bar; the choice is remembered |
+| **Look and language** | Light and dark themes, and an English, German or Arabic interface (the Arabic one is right-to-left). Both follow the system by default, and the language falls back to English. Change them from the ⚙ button in the title bar; the choice is remembered |
 | **Files** | New blank report, New from template (by category, Arabic or English, plus your own templates), Save as template, Open (`.qrep` / `.xml`), Open recent (last 10, persisted), Save, Save as. Reports save as `.qrep` packages (ZIP: `layout.xml` + embedded images and fonts); older plain-XML files still open |
 | **Images** | Import PNG / JPEG into the report (the inspector's Images tab, or **Import image…** on an image element). Images are stored inside the `.qrep`, then renamed, inserted, or removed with undo |
 | **Fonts** | Add installed fonts from a searchable picker that previews each font in its own script, or import `.ttf` files, on the inspector's Fonts tab. They are embedded in the `.qrep`, so the report looks the same on machines that lack them |
@@ -107,8 +107,8 @@ All designer shortcuts are listed in the
 ### Themes and languages
 
 The ⚙ button in the title bar switches between the light and dark themes and
-between English and Arabic. **Same as the system** is the default for both;
-when the system language is neither, the studio uses English. In Arabic the
+between English, German and Arabic. **Same as the system** is the default for
+both; for any other system language the studio uses English. In Arabic the
 whole window is mirrored: the inspector moves to the left, and menus,
 dialogs, and the status bar read right to left. The report page stays white
 in the dark theme, so colors look the same as on paper.

@@ -238,6 +238,7 @@ Future<int> runCrispOffice(
             _DocCompare(context),
             _DocMerge(context),
             _DocZotero(context),
+            _DocZoteroLibrary(context),
             _DocCite(context),
             _DocRender(context),
             _DocSplit(context),

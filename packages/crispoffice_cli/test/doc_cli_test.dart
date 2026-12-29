@@ -38,6 +38,52 @@ void main() {
     return path;
   }
 
+  test(
+    'Zotero library inspection, offline CSL and create-only subset',
+    () async {
+      final path = '${directory.path}/source.zip';
+      final output = '${directory.path}/subset.zip';
+      final writer = ZipWriter()
+        ..addFile(
+          'manifest.json',
+          utf8.encode(
+            jsonEncode({
+              'format': 'CrispZotLib/1',
+              'collections': <Object>[],
+              'records': [
+                {
+                  'key': 'BBBBBBBB',
+                  'itemType': 'book',
+                  'title': 'Sources',
+                  'collections': <String>[],
+                },
+              ],
+              'attachments': <Object>[],
+              'unresolved': <Object>[],
+              'sha256': <String, String>{},
+            }),
+          ),
+          store: true,
+        );
+      File(path).writeAsBytesSync(writer.close());
+      final args = ['doc', 'zotero-library', path, '--item', 'bbbbbbbb'];
+      expect(await run([...args, '--csl']), 0, reason: errors.toString());
+      expect(jsonDecode(out.toString()), [
+        {'id': 'crispzot-BBBBBBBB', 'title': 'Sources', 'type': 'book'},
+      ]);
+      out.clear();
+      expect(await run(['--json', ...args, '--output', output]), 0);
+      expect(envelope()['ok'], isTrue);
+      expect(
+        PortableZoteroLibrary.open(
+          File(output).readAsBytesSync(),
+        ).citations().single['title'],
+        'Sources',
+      );
+      expect(await run([...args, '--output', output]), 73);
+    },
+  );
+
   test('version', () async {
     expect(await run(['--json', 'doc', 'version']), 0);
     final json = envelope();

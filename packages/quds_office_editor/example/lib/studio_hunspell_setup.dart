@@ -6,7 +6,9 @@ import 'package:quds_proofing_hunspell/quds_proofing_hunspell.dart';
 
 import 'studio_arabic_morph_host.dart';
 import 'studio_download_catalog.dart';
+import 'studio_error_text.dart';
 import 'studio_hunspell_host.dart';
+import 'studio_strings.dart';
 
 String _short(String hash) =>
     hash.length > 12 ? '${hash.substring(0, 12)}…' : hash;
@@ -41,6 +43,14 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
   double? _progress;
   String? _error;
   StudioHunspellCancellation? _cancellation;
+
+  String _text(String text) => StudioStrings.of(context).productivity(text);
+
+  String _reason(String error) =>
+      studioErrorText(error, StudioStrings.of(context));
+
+  String _filled(String text, List<Object> values) =>
+      StudioStrings.of(context).filled(text, values);
 
   @override
   void initState() {
@@ -161,6 +171,16 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
     );
   }
 
+  String _download(int bytes, Map<String, String> digests) => _filled(
+    'Download: {}, every file checked against its pinned SHA-256 ({}).',
+    [
+      _megabytes(bytes),
+      digests.entries
+          .map((file) => '${file.key} ${_short(file.value)}')
+          .join(', '),
+    ],
+  );
+
   /// The optional context model: a second download that needs the database.
   Widget _modelEntry(StudioArabicMorphHost host, ThemeData theme) {
     final status = host.modelStatus;
@@ -174,45 +194,49 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
         Text(bundle.displayName, style: theme.textTheme.titleSmall),
         const SizedBox(height: 4),
         SelectableText(
-          'Optional context model for the Arabic grammar rules: it ranks '
-          'the analyses of each word in its sentence, so a rule can rely on '
-          'the clearly most likely reading instead of staying silent '
-          'whenever any reading would fit. Needs the morphology data above.\n'
-          'Source: ${bundle.browseUrl}\n'
-          'Format: ${bundle.sourceUrl}\n'
-          'Licence: CC BY-SA 4.0 (${bundle.licenseUrl})\n'
-          'Attribution: ${bundle.attribution}\n'
-          'Download: ${_megabytes(bundle.totalBytes)}, every file checked '
-          'against its pinned SHA-256 (manifest.json '
-          '${_short(bundle.manifest.sha256)}, model '
-          '${_short(bundle.database.sha256)}).',
+          [
+            _text(
+              'Optional context model for the Arabic grammar rules: it ranks the analyses of each word in its sentence, so a rule can rely on the clearly most likely reading instead of staying silent whenever any reading would fit. Needs the morphology data above.',
+            ),
+            _filled('Source: {}', [bundle.browseUrl]),
+            _filled('Format: {}', [bundle.sourceUrl]),
+            _filled('Licence: {}', ['CC BY-SA 4.0 (${bundle.licenseUrl})']),
+            _filled('Attribution: {}', [bundle.attribution]),
+            _download(bundle.totalBytes, {
+              'manifest.json': bundle.manifest.sha256,
+              bundle.database.file: bundle.database.sha256,
+            }),
+          ].join('\n'),
           style: theme.textTheme.bodySmall,
         ),
         const SizedBox(height: 8),
         if (!status.offered)
-          Text(status.unavailableReason!)
+          Text(_text(status.unavailableReason!))
         else if (status.installed && status.loaded)
-          const Text(
-            'Installed, verified and loaded. Grammar rules use readings in '
-            'context.',
-            key: ValueKey('arabic-morph-model-loaded'),
+          Text(
+            _text(
+              'Installed, verified and loaded. Grammar rules use readings in context.',
+            ),
+            key: const ValueKey('arabic-morph-model-loaded'),
           )
         else if (status.installed && status.problem == null)
-          const Text(
-            'Installed and verified; it loads with the morphology data.',
-            key: ValueKey('arabic-morph-model-installed'),
+          Text(
+            _text('Installed and verified; it loads with the morphology data.'),
+            key: const ValueKey('arabic-morph-model-installed'),
           )
         else if (!status.installed)
           Text(
-            ready
-                ? 'Not installed. Nothing is downloaded until you ask.'
-                : 'Install the morphology data first.',
+            _text(
+              ready
+                  ? 'Not installed. Nothing is downloaded until you ask.'
+                  : 'Install the morphology data first.',
+            ),
           ),
         if (status.problem != null)
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
-              status.problem!,
+              _reason(status.problem!),
               style: TextStyle(color: theme.colorScheme.error),
             ),
           ),
@@ -230,12 +254,12 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
                 onPressed: _working == null && ready
                     ? () => _installModel(host)
                     : null,
-                child: const Text('Download'),
+                child: Text(_text('Download')),
               ),
             if (busy)
               TextButton(
                 onPressed: () => _cancellation?.cancel(),
-                child: const Text('Cancel'),
+                child: Text(_text('Cancel')),
               ),
             if (status.installed && !busy)
               TextButton(
@@ -243,7 +267,7 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
                 onPressed: _working == null
                     ? () => _run(host.removeModel, working: bundle.id)
                     : null,
-                child: const Text('Remove'),
+                child: Text(_text('Remove')),
               ),
           ],
         ),
@@ -262,40 +286,46 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
         Text(bundle.displayName, style: theme.textTheme.titleSmall),
         const SizedBox(height: 4),
         SelectableText(
-          'Grammar data for Arabic rules: every possible analysis of each '
-          'word (lemma, part of speech, gender, number, clitics).\n'
-          'Source: ${bundle.browseUrl}\n'
-          'Data project: ${bundle.sourceUrl}\n'
-          'Licence: CC BY 4.0 (${bundle.licenseUrl})\n'
-          'Attribution: ${bundle.attribution}\n'
-          'Download: ${_megabytes(bundle.totalBytes)}, every file checked '
-          'against its pinned SHA-256 (manifest.json '
-          '${_short(bundle.manifest.sha256)}, database '
-          '${_short(bundle.database.sha256)}). The analyzer needs about '
-          '15 MB of memory while loaded'
-          '${kIsWeb ? ' (about 20 MB in this browser tab)' : ''}.',
+          [
+            _text(
+              'Grammar data for Arabic rules: every possible analysis of each word (lemma, part of speech, gender, number, clitics).',
+            ),
+            _filled('Source: {}', [bundle.browseUrl]),
+            _filled('Data project: {}', [bundle.sourceUrl]),
+            _filled('Licence: {}', ['CC BY 4.0 (${bundle.licenseUrl})']),
+            _filled('Attribution: {}', [bundle.attribution]),
+            _download(bundle.totalBytes, {
+              'manifest.json': bundle.manifest.sha256,
+              bundle.database.file: bundle.database.sha256,
+            }),
+            _filled('The analyzer needs about {} MB of memory while loaded.', [
+              kIsWeb ? 20 : 15,
+            ]),
+          ].join('\n'),
           style: theme.textTheme.bodySmall,
         ),
         const SizedBox(height: 8),
         if (!status.offered)
-          Text(status.unavailableReason!)
+          Text(_text(status.unavailableReason!))
         else if (status.installed && status.loaded)
-          const Text(
-            'Installed, verified and loaded. Arabic grammar rules can use it.',
-            key: ValueKey('arabic-morph-loaded'),
+          Text(
+            _text(
+              'Installed, verified and loaded. Arabic grammar rules can use it.',
+            ),
+            key: const ValueKey('arabic-morph-loaded'),
           )
         else if (status.installed && status.problem == null)
-          const Text(
-            'Installed and verified; loading the analyzer…',
-            key: ValueKey('arabic-morph-loading'),
+          Text(
+            _text('Installed and verified; loading the analyzer…'),
+            key: const ValueKey('arabic-morph-loading'),
           )
         else if (!status.installed)
-          const Text('Not installed. Nothing is downloaded until you ask.'),
+          Text(_text('Not installed. Nothing is downloaded until you ask.')),
         if (status.problem != null)
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
-              status.problem!,
+              _reason(status.problem!),
               style: TextStyle(color: theme.colorScheme.error),
             ),
           ),
@@ -311,12 +341,12 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
               FilledButton(
                 key: const ValueKey('arabic-morph-install'),
                 onPressed: _working == null ? () => _installMorph(host) : null,
-                child: const Text('Download'),
+                child: Text(_text('Download')),
               ),
             if (busy)
               TextButton(
                 onPressed: () => _cancellation?.cancel(),
-                child: const Text('Cancel'),
+                child: Text(_text('Cancel')),
               ),
             if (status.installed && !busy)
               TextButton(
@@ -324,7 +354,7 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
                 onPressed: _working == null
                     ? () => _run(host.remove, working: bundle.id)
                     : null,
-                child: const Text('Remove'),
+                child: Text(_text('Remove')),
               ),
           ],
         ),
@@ -342,29 +372,34 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
         Text(bundle.displayName, style: theme.textTheme.titleSmall),
         const SizedBox(height: 4),
         SelectableText(
-          'Source: ${status.sourceUri}\n'
-          'Licence: ${bundle.license}\n'
-          'Download: ${_megabytes(bundle.totalBytes)}, every file checked '
-          'against its pinned SHA-256 (ar.aff ${_short(bundle.aff.sha256)}, '
-          'ar.dic ${_short(bundle.dic.sha256)}).',
+          [
+            _filled('Source: {}', [status.sourceUri]),
+            _filled('Licence: {}', [bundle.license]),
+            _download(bundle.totalBytes, {
+              bundle.aff.file: bundle.aff.sha256,
+              bundle.dic.file: bundle.dic.sha256,
+            }),
+          ].join('\n'),
           style: theme.textTheme.bodySmall,
         ),
         const SizedBox(height: 8),
         if (!status.offered)
-          Text(status.unavailableReason!)
+          Text(_text(status.unavailableReason!))
         else if (status.installed)
           Text(
-            'Installed and verified. Spelling is checked for '
-            '${bundle.languages.join(', ')} paragraphs.',
+            _filled(
+              'Installed and verified. Spelling is checked for {} paragraphs.',
+              [bundle.languages.join(', ')],
+            ),
             key: ValueKey('hunspell-${bundle.id}-installed'),
           )
         else
-          const Text('Not installed. Nothing is downloaded until you ask.'),
+          Text(_text('Not installed. Nothing is downloaded until you ask.')),
         if (status.problem != null)
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
-              status.problem!,
+              _reason(status.problem!),
               style: TextStyle(color: theme.colorScheme.error),
             ),
           ),
@@ -380,12 +415,12 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
               FilledButton(
                 key: ValueKey('hunspell-${bundle.id}-install'),
                 onPressed: _working == null ? () => _install(bundle) : null,
-                child: const Text('Download'),
+                child: Text(_text('Download')),
               ),
             if (busy)
               TextButton(
                 onPressed: () => _cancellation?.cancel(),
-                child: const Text('Cancel'),
+                child: Text(_text('Cancel')),
               ),
             if (status.installed && !busy)
               TextButton(
@@ -396,7 +431,7 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
                         working: bundle.id,
                       )
                     : null,
-                child: const Text('Remove'),
+                child: Text(_text('Remove')),
               ),
           ],
         ),
@@ -409,10 +444,15 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
     final theme = Theme.of(context);
     final children = <Widget>[
       Text(
-        'Optional spelling dictionaries are downloaded on request and checked '
-        'on this device. The spelling engine (Hunspell 1.7.2, MPL 1.1) is part '
-        'of the app; only dictionary data is downloaded.'
-        '${widget.morphHost == null ? '' : ' The same applies to the Arabic morphology database: the analyzer (MIT) is part of the app, only its data is downloaded.'}',
+        [
+          _text(
+            'Optional spelling dictionaries are downloaded on request and checked on this device. The spelling engine (Hunspell 1.7.2, MPL 1.1) is part of the app; only dictionary data is downloaded.',
+          ),
+          if (widget.morphHost != null)
+            _text(
+              'The same applies to the Arabic morphology database: the analyzer (MIT) is part of the app, only its data is downloaded.',
+            ),
+        ].join(' '),
       ),
       const SizedBox(height: 16),
     ];
@@ -437,14 +477,19 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
     }
     if (_error != null) {
       children.add(
-        Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+        Text(
+          _reason(_error!),
+          style: TextStyle(color: theme.colorScheme.error),
+        ),
       );
     }
     return AlertDialog(
       title: Text(
-        widget.morphHost == null
-            ? 'Spelling dictionaries'
-            : 'Dictionaries and language data',
+        _text(
+          widget.morphHost == null
+              ? 'Spelling dictionaries'
+              : 'Dictionaries and language data',
+        ),
       ),
       content: SizedBox(
         width: 520,
@@ -460,11 +505,11 @@ class _StudioHunspellSetupDialogState extends State<StudioHunspellSetupDialog> {
         TextButton(
           onPressed: () =>
               showLicensePage(context: context, applicationName: 'CrispOffice'),
-          child: const Text('Licences'),
+          child: Text(_text('Licences')),
         ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Close'),
+          child: Text(_text('Close')),
         ),
       ],
     );

@@ -45,4 +45,5 @@ export 'src/cite.dart' show docCite;
 export 'src/render.dart'
     show docRender, docRenderMaxDpi, docRenderMaxPixels, docRenderMinDpi;
 export 'src/zotero.dart' show ZoteroSource, docZoteroLookup, docZoteroMaxItems;
+export 'src/zotero_library.dart' show docZoteroLibrary;
 export 'src/structure_diff.dart' show docDiffMaxChanges, docStructureDiff;

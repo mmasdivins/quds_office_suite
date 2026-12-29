@@ -9,6 +9,12 @@ on:
       nightly:
         type: boolean
         default: false
+      packages:
+        description: >-
+          "all", "other" for a release without the macOS and iOS packages, or
+          "apple" to add these two to that release
+        type: string
+        default: all
 
 jobs:
   publish:
@@ -16,6 +22,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+    env:
+      PACKAGES: ${{ inputs.packages }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -26,9 +34,15 @@ jobs:
         working-directory: release-assets
         run: |
           set -euo pipefail
-          files=(crispoffice-macos.zip crispoffice-windows-x64.zip
-                 crispoffice-linux-x64.tar.gz crispoffice-android.apk
-                 crispoffice-ios-arm64-unsigned.zip crispoffice-web.tar.gz)
+          apple=(crispoffice-macos.zip crispoffice-ios-arm64-unsigned.zip)
+          other=(crispoffice-windows-x64.zip crispoffice-linux-x64.tar.gz
+                 crispoffice-android.apk crispoffice-web.tar.gz)
+          case "$PACKAGES" in
+            all) files=("${apple[@]}" "${other[@]}") ;;
+            other) files=("${other[@]}") ;;
+            apple) files=("${apple[@]}") ;;
+            *) echo "::error::Unknown packages: $PACKAGES"; exit 1 ;;
+          esac
           for file in "${files[@]}"; do
             test -s "$file"
             case "$file" in
@@ -65,13 +79,25 @@ jobs:
 
           state=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
             --jq ".[] | select(.tag_name == \"$TAG\") | if .draft then \"draft\" else \"published\" end")
+          if [[ "$PACKAGES" == apple ]]; then
+            [[ "$state" == published ]]
+            (
+              cd release-assets
+              gh release download "$TAG" --pattern SHA256SUMS --output published
+              # A repeated run replaces its own lines.
+              grep -v -E '(crispoffice-macos|crispoffice-ios-arm64-unsigned)\.zip$' published >> SHA256SUMS
+              gh release upload "$TAG" --clobber \
+                crispoffice-macos.zip crispoffice-ios-arm64-unsigned.zip SHA256SUMS
+            )
+            exit 0
+          fi
           case "$state" in
             published) exit 0 ;;
             '')
               cat > release-notes.md <<EOF
           Built from [\`$GITHUB_SHA\`](https://github.com/$GH_REPO/commit/$GITHUB_SHA).
 
-          - macOS app with an ad hoc signature and Windows x64 and Linux x64 portable packages.
+          - macOS app with an ad hoc signature and Windows x64 and Linux x64 portable packages. A nightly gets its macOS and iOS packages later than the others.
           - Android arm64 APK signed with the build runner's debug key for testing.
           - Unsigned iOS and iPadOS arm64 app bundle for developer use. Device installation requires Apple signing and provisioning.
           - Web archive for static hosting at the domain root, including Vercel. [GitHub Pages](https://crispstrobe.github.io/CrispOffice/) hosts the browser build.

@@ -13,6 +13,7 @@ enum StudioThemeChoice { system, light, dark }
 enum StudioLanguage {
   system(null),
   english('en'),
+  german('de'),
   arabic('ar');
 
   const StudioLanguage(this.code);

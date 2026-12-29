@@ -5,6 +5,7 @@ import 'package:quds_mail_core/quds_mail_core.dart';
 import 'studio_mail_server_search.dart';
 import 'studio_mail_provider_search.dart';
 import 'studio_mail_server_search_strings.dart';
+import 'studio_room_or_scroll.dart';
 import 'studio_strings.dart';
 
 typedef StudioMailServerSearchRunner =
@@ -321,6 +322,55 @@ class _StudioMailServerSearchDialogState<T>
   Widget build(BuildContext context) {
     final strings = widget.strings;
     final result = _result;
+    final phone = MediaQuery.sizeOf(context).width < 600;
+    final withRange = _field != StudioMailServerSearchField.any;
+    final where = DropdownButtonFormField<StudioMailServerSearchField>(
+      key: const ValueKey('studio-mail-server-field'),
+      initialValue: _field,
+      isExpanded: true,
+      decoration: InputDecoration(labelText: strings.mailServerSearchField),
+      items: [
+        for (final field in widget.fields)
+          DropdownMenuItem(
+            value: field,
+            child: Text(_fieldLabel(strings, field) ?? ''),
+          ),
+      ],
+      onChanged: _running
+          ? null
+          : (field) {
+              if (field != null) setState(() => _field = field);
+            },
+    );
+    final range = DropdownButtonFormField<StudioMailServerSearchRange>(
+      key: const ValueKey('studio-mail-server-range'),
+      initialValue: _range,
+      isExpanded: true,
+      decoration: InputDecoration(labelText: strings.mailServerSearchRange),
+      items: [
+        for (final range in StudioMailServerSearchRange.values)
+          DropdownMenuItem(
+            value: range,
+            child: Text(_rangeLabel(strings, range)),
+          ),
+      ],
+      onChanged: _running
+          ? null
+          : (range) {
+              if (range != null) setState(() => _range = range);
+            },
+    );
+    final query = TextField(
+      key: const ValueKey('studio-mail-server-query'),
+      controller: _query,
+      maxLength: 512,
+      enabled: !_running,
+      decoration: InputDecoration(
+        labelText: strings.mailServerSearchQuery,
+        counterText: '',
+      ),
+      onSubmitted: (_) => _run(),
+    );
     return AlertDialog(
       title: Row(
         children: [
@@ -332,167 +382,125 @@ class _StudioMailServerSearchDialogState<T>
       content: SizedBox(
         width: 700,
         height: 500,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(widget.help),
-            const SizedBox(height: 4),
-            Text(
-              strings.mailServerSearchFolder(widget.mailboxName),
-              key: const ValueKey('studio-mail-server-folder'),
-              style: Theme.of(context).textTheme.labelLarge,
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  flex: 2,
-                  child: DropdownButtonFormField<StudioMailServerSearchField>(
-                    key: const ValueKey('studio-mail-server-field'),
-                    initialValue: _field,
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                      labelText: strings.mailServerSearchField,
-                    ),
-                    items: [
-                      for (final field in widget.fields)
-                        DropdownMenuItem(
-                          value: field,
-                          child: Text(_fieldLabel(strings, field) ?? ''),
-                        ),
-                    ],
-                    onChanged: _running
-                        ? null
-                        : (field) {
-                            if (field != null) setState(() => _field = field);
-                          },
-                  ),
-                ),
-                const SizedBox(width: 8),
-                if (_field != StudioMailServerSearchField.any)
-                  Expanded(
-                    flex: 2,
-                    child: DropdownButtonFormField<StudioMailServerSearchRange>(
-                      key: const ValueKey('studio-mail-server-range'),
-                      initialValue: _range,
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: strings.mailServerSearchRange,
-                      ),
-                      items: [
-                        for (final range in StudioMailServerSearchRange.values)
-                          DropdownMenuItem(
-                            value: range,
-                            child: Text(_rangeLabel(strings, range)),
-                          ),
-                      ],
-                      onChanged: _running
-                          ? null
-                          : (range) {
-                              if (range != null) setState(() => _range = range);
-                            },
-                    ),
-                  ),
-                const SizedBox(width: 8),
-                Expanded(
-                  flex: 3,
-                  child: TextField(
-                    key: const ValueKey('studio-mail-server-query'),
-                    controller: _query,
-                    maxLength: 512,
-                    enabled: !_running,
-                    decoration: InputDecoration(
-                      labelText: strings.mailServerSearchQuery,
-                      counterText: '',
-                    ),
-                    onSubmitted: (_) => _run(),
-                  ),
-                ),
+        child: StudioRoomOrScroll(
+          minHeight: phone ? 460 : 300,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // The explanation makes room for what was found.
+              if (!phone || result == null) ...[
+                Text(widget.help),
+                const SizedBox(height: 4),
               ],
-            ),
-            if (_running) ...[
-              const SizedBox(height: 8),
-              LinearProgressIndicator(
-                key: const ValueKey('studio-mail-server-progress'),
-              ),
-              const SizedBox(height: 6),
               Text(
-                _stopping
-                    ? strings.mailServerSearchStopping
-                    : strings.mailServerSearchRunning,
-              ),
-            ],
-            if (_error case final error?) ...[
-              const SizedBox(height: 8),
-              Text(
-                error,
-                key: const ValueKey('studio-mail-server-error'),
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            ],
-            if (result != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                switch (result.precision) {
-                  MailSearchCountPrecision.exact =>
-                    strings.mailServerSearchCount(
-                      result.totalMatches!,
-                      result.rows.length,
-                    ),
-                  MailSearchCountPrecision.estimate =>
-                    strings.mailServerSearchEstimate(
-                      result.totalMatches!,
-                      result.rows.length,
-                    ),
-                  MailSearchCountPrecision.unknown =>
-                    strings.mailServerSearchUnknown(result.rows.length),
-                },
-                key: const ValueKey('studio-mail-server-count'),
+                strings.mailServerSearchFolder(widget.mailboxName),
+                key: const ValueKey('studio-mail-server-folder'),
                 style: Theme.of(context).textTheme.labelLarge,
               ),
-              if (result.hasMore)
-                Text(
-                  result.precision == MailSearchCountPrecision.exact
-                      ? strings.mailServerSearchTruncated
-                      : strings.mailServerSearchMorePossible,
-                  style: Theme.of(context).textTheme.bodySmall,
+              const SizedBox(height: 10),
+              if (phone) ...[
+                query,
+                const SizedBox(height: 12),
+                Row(
+                  spacing: 8,
+                  children: [
+                    Expanded(child: where),
+                    if (withRange) Expanded(child: range),
+                  ],
                 ),
-              const SizedBox(height: 4),
-              Expanded(
-                child: result.rows.isEmpty
-                    ? Center(child: Text(strings.mailServerSearchEmpty))
-                    : ListView.separated(
-                        itemCount: result.rows.length,
-                        separatorBuilder: (_, _) => const Divider(height: 1),
-                        itemBuilder: (context, index) {
-                          final message = result.rows[index];
-                          return ListTile(
-                            key: ValueKey(
-                              'studio-mail-server-result-${message.id}',
-                            ),
-                            title: Text(
-                              message.subject.isEmpty
-                                  ? strings.mailServerSearchNoSubject
-                                  : message.subject,
-                            ),
-                            subtitle: Text(
-                              [
-                                if (message.from.isNotEmpty) message.from,
-                                ?message.date?.toLocal().toString(),
-                              ].join('\n'),
-                            ),
-                            isThreeLine: true,
-                            trailing: const Icon(Icons.open_in_new, size: 18),
-                            onTap: _running
-                                ? null
-                                : () => Navigator.pop(context, message.value),
-                          );
-                        },
+              ] else
+                Row(
+                  spacing: 8,
+                  children: [
+                    Expanded(flex: 2, child: where),
+                    if (withRange) Expanded(flex: 2, child: range),
+                    Expanded(flex: 3, child: query),
+                  ],
+                ),
+              if (_running) ...[
+                const SizedBox(height: 8),
+                LinearProgressIndicator(
+                  key: const ValueKey('studio-mail-server-progress'),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _stopping
+                      ? strings.mailServerSearchStopping
+                      : strings.mailServerSearchRunning,
+                ),
+              ],
+              if (_error case final error?) ...[
+                const SizedBox(height: 8),
+                Text(
+                  error,
+                  key: const ValueKey('studio-mail-server-error'),
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+              if (result != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  switch (result.precision) {
+                    MailSearchCountPrecision.exact =>
+                      strings.mailServerSearchCount(
+                        result.totalMatches!,
+                        result.rows.length,
                       ),
-              ),
-            ] else if (!_running && _error == null)
-              const Spacer(),
-          ],
+                    MailSearchCountPrecision.estimate =>
+                      strings.mailServerSearchEstimate(
+                        result.totalMatches!,
+                        result.rows.length,
+                      ),
+                    MailSearchCountPrecision.unknown =>
+                      strings.mailServerSearchUnknown(result.rows.length),
+                  },
+                  key: const ValueKey('studio-mail-server-count'),
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+                if (result.hasMore)
+                  Text(
+                    result.precision == MailSearchCountPrecision.exact
+                        ? strings.mailServerSearchTruncated
+                        : strings.mailServerSearchMorePossible,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                const SizedBox(height: 4),
+                Expanded(
+                  child: result.rows.isEmpty
+                      ? Center(child: Text(strings.mailServerSearchEmpty))
+                      : ListView.separated(
+                          itemCount: result.rows.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          itemBuilder: (context, index) {
+                            final message = result.rows[index];
+                            return ListTile(
+                              key: ValueKey(
+                                'studio-mail-server-result-${message.id}',
+                              ),
+                              title: Text(
+                                message.subject.isEmpty
+                                    ? strings.mailServerSearchNoSubject
+                                    : message.subject,
+                              ),
+                              subtitle: Text(
+                                [
+                                  if (message.from.isNotEmpty) message.from,
+                                  ?message.date?.toLocal().toString(),
+                                ].join('\n'),
+                              ),
+                              isThreeLine: true,
+                              trailing: const Icon(Icons.open_in_new, size: 18),
+                              onTap: _running
+                                  ? null
+                                  : () => Navigator.pop(context, message.value),
+                            );
+                          },
+                        ),
+                ),
+              ] else if (!_running && _error == null)
+                const Spacer(),
+            ],
+          ),
         ),
       ),
       actions: [

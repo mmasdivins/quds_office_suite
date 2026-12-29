@@ -198,7 +198,10 @@ StudioMailDraft _buildStudioMailDraft(
   final subject = envelope.subject;
   final prefix = forward ? 'Fwd: ' : 'Re: ';
   final sender = envelope.from.firstOrNull?.address ?? '';
-  final date = envelope.sentAt?.toUtc().toIso8601String();
+  final date = switch (envelope.sentAt?.toUtc().toIso8601String()) {
+    final sent? => '${sent.substring(0, 10)} ${sent.substring(11, 16)} UTC',
+    null => null,
+  };
 
   // The bound counts Unicode scalar values, so a UTF-16 surrogate pair cannot
   // be cut in half. Even all non-BMP text remains bounded to 32,000 UTF-8 bytes

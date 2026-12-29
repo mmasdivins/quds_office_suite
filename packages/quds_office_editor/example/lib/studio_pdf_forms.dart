@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:quds_office_editor/quds_office_editor.dart' show PdfFormField;
+import 'package:quds_office_editor/quds_office_editor.dart'
+    show OfficeFind, PdfFormField;
 
 typedef _Translate = String Function(String, String, String);
 
@@ -107,8 +108,8 @@ class _PdfFormsDialogState extends State<_PdfFormsDialog> {
 
   bool _matches(PdfFormField field) =>
       _query.isEmpty ||
-      field.name.toLowerCase().contains(_query) ||
-      field.label.toLowerCase().contains(_query);
+      OfficeFind.contains(field.name, _query) ||
+      OfficeFind.contains(field.label, _query);
 
   Widget _fieldRow(PdfFormField field) {
     final reset = _canEdit(field) ? field.resetValue : null;
@@ -297,8 +298,7 @@ class _PdfFormsDialogState extends State<_PdfFormsDialog> {
                     border: const OutlineInputBorder(),
                     isDense: true,
                   ),
-                  onChanged: (value) =>
-                      setState(() => _query = value.trim().toLowerCase()),
+                  onChanged: (value) => setState(() => _query = value.trim()),
                 ),
               ),
             if (filteredError)

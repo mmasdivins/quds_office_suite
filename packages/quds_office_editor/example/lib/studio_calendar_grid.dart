@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:quds_tasks_caldav/quds_tasks_caldav.dart';
 import 'package:quds_tasks_core/quds_tasks_core.dart';
 
+import 'studio_strings.dart';
+
 enum StudioCalendarPeriod {
   day('Day', Icons.view_day_outlined),
   week('Week', Icons.view_week_outlined),
@@ -74,8 +76,10 @@ final class StudioCalendarGrid extends StatefulWidget {
     this.selectedDay,
     this.selectDay,
     this.appearanceOf,
+    this.language = StudioLanguage.en,
   });
 
+  final StudioLanguage language;
   final StudioCalendarPeriod period;
   final DateTime start;
   final DateTime end;
@@ -92,6 +96,9 @@ final class StudioCalendarGrid extends StatefulWidget {
 }
 
 final class _StudioCalendarGridState extends State<StudioCalendarGrid> {
+  String _label(String text) =>
+      StudioStrings(widget.language).productivity(text);
+
   final _controller = EventController<CalDavEvent>();
   final _unplaced = <CalDavEvent>{};
   final _spans = <_DateSpan>[];
@@ -221,8 +228,8 @@ final class _StudioCalendarGridState extends State<StudioCalendarGrid> {
     value.second,
   );
 
-  static String _title(CalDavEvent event) =>
-      event.title.isEmpty ? 'Untitled event' : event.title;
+  String _title(CalDavEvent event) =>
+      event.title.isEmpty ? _label('Untitled event') : event.title;
 
   Future<void> _showEvents(String heading, Iterable<CalDavEvent> events) async {
     final rows = events.toList(growable: false);
@@ -251,7 +258,7 @@ final class _StudioCalendarGridState extends State<StudioCalendarGrid> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
+            child: Text(_label('Close')),
           ),
         ],
       ),
@@ -307,7 +314,7 @@ final class _StudioCalendarGridState extends State<StudioCalendarGrid> {
                 semanticsLabel: [
                   title,
                   if (allDay)
-                    'All day'
+                    _label('All day')
                   else if (end == null)
                     start!
                   else
@@ -350,9 +357,10 @@ final class _StudioCalendarGridState extends State<StudioCalendarGrid> {
           ),
           child: Text(
             '+${events.length - 2}',
-            semanticsLabel:
-                'Show all events for '
-                '${MaterialLocalizations.of(context).formatFullDate(date)}',
+            semanticsLabel: _label('Show all events for {}').replaceFirst(
+              '{}',
+              MaterialLocalizations.of(context).formatFullDate(date),
+            ),
           ),
         ),
     ],
@@ -510,7 +518,9 @@ final class _StudioCalendarGridState extends State<StudioCalendarGrid> {
                 }),
                 child: Text(
                   expanded ? '−' : '+${locale.formatDecimal(hiddenByDay[day])}',
-                  semanticsLabel: expanded ? 'Collapse week' : 'Expand week',
+                  semanticsLabel: _label(
+                    expanded ? 'Collapse week' : 'Expand week',
+                  ),
                 ),
               ),
             ),
@@ -564,10 +574,10 @@ final class _StudioCalendarGridState extends State<StudioCalendarGrid> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SizedBox(
+              SizedBox(
                 width: _weekGutter,
                 height: _eventHeight,
-                child: Center(child: Text('All day')),
+                child: Center(child: Text(_label('All day'))),
               ),
               Expanded(
                 child: LayoutBuilder(
@@ -757,9 +767,13 @@ final class _StudioCalendarGridState extends State<StudioCalendarGrid> {
       children: [
         if (_unplaced.isNotEmpty)
           TextButton(
-            onPressed: () =>
-                _showEvents('Events without a grid position', _unplaced),
-            child: Text('Events without a grid position (${_unplaced.length})'),
+            onPressed: () => _showEvents(
+              _label('Events without a grid position'),
+              _unplaced,
+            ),
+            child: Text(
+              '${_label('Events without a grid position')} (${_unplaced.length})',
+            ),
           ),
         Expanded(child: grid),
       ],

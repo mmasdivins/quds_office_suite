@@ -1,5 +1,12 @@
 ## Unreleased
 
+- `MailMessageList.normalizeSearch` and `compareText` let hosts decide which
+  texts match and how senders and subjects are ordered.
+- Let hosts translate the badges of signed and encrypted messages and the
+  notices for pictures and failed actions (`MailReaderLabels.signed`,
+  `encrypted`, `hostActionFailed`, `inlineImageFailed`, `inlineImageDecoding`).
+- Align the date with the other headers of a message in a narrow reader.
+
 - Document `recipient:` and `participant:` in loaded-mail search help and
   recognize their examples in right-to-left help layouts. The shared query
   engine searches public recipient/correspondent headers without opening mail.

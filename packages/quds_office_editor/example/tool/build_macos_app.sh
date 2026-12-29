@@ -601,6 +601,9 @@ fi
 
 if [[ "$SIGN_MODE" == appstore ]]; then
   log "Installer package"
+  # altool rejects packages whose app bundle contains files unreadable by
+  # non-root users (error 90255). Normalize modes after any restrictive umask.
+  chmod -R u+rwX,go+rX,go-w "$SIGNED_APP"
   PACKAGE="$SIGN_OUTPUT/${QUDS_APP_NAME:-CrispOffice}-$version-$build.pkg"
   rm -f "$PACKAGE"
   productbuild --component "$SIGNED_APP" /Applications \

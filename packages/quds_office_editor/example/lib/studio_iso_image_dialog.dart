@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:quds_office_engine/quds_office_engine.dart'
+    show compareOfficeText;
 
 import 'studio_iso_image.dart';
 import 'studio_strings.dart';
@@ -82,7 +84,7 @@ class _StudioIsoImageDialogState extends State<_StudioIsoImageDialog> {
     final children = widget.image.children(_path)
       ..sort((a, b) {
         if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
-        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        return compareOfficeText(a.name, b.name);
       });
     return AlertDialog(
       title: Row(

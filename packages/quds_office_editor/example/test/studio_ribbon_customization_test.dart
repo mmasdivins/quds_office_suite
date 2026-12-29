@@ -254,6 +254,7 @@ void main() {
         'zotero',
         'equations',
         'mailings',
+        'scripts',
       ]);
       expect(find.text('Add/Edit citation'), findsNothing);
       expect(find.byTooltip('Add/Edit citation (Ctrl+Alt+C)'), findsOneWidget);
@@ -359,6 +360,7 @@ void main() {
         'zotero',
         'equations',
         'mailings',
+        'scripts',
       ]);
       expect(preferences.showCommandLabels, isFalse);
       expect(tester.takeException(), isNull);

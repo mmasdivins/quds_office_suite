@@ -205,3 +205,9 @@ scenarios. The contained-wrap cohort now has 41 passing tests; the full editor
 again passes 452 tests with its existing skip, and all 27 PNGs remain unchanged.
 This establishes boundary and ownership behavior, not arbitrary Indic font
 shaping or native font-metric equivalence.
+
+## Review of 25 December 2026: `rtl_1.png`
+
+Spaces and full stops between Arabic words now come from Noto Naskh Arabic, the
+face of the letters. They came from Liberation Sans before, whose space is wider
+(0.278 em, not 0.221 em). Letters, line breaks and the Latin text are the same.

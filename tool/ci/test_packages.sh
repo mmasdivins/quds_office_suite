@@ -16,6 +16,9 @@ for package in "$@"; do
     esac
     dart analyze --fatal-infos
     dart test
+    if [[ $package == crisp_marker ]]; then
+      dart test --platform node
+    fi
     if [[ $package == quds_mail_transport ]]; then
       dart test --platform node test/ews_unsupported_test.dart \
         test/ews_configuration_test.dart test/unsupported_test.dart \

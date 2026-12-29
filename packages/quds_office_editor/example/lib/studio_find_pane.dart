@@ -4,12 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
 
+import 'studio_marker_review.dart' show studioDirectionOf;
+import 'studio_strings.dart';
+
 /// Word-style Navigation / Find & Replace pane driven only by [OfficeController].
 class StudioFindPane extends StatefulWidget {
   const StudioFindPane({
     super.key,
     required this.controller,
-    required this.arabic,
+    required this.strings,
     required this.accent,
     required this.replaceMode,
     required this.onReplaceMode,
@@ -17,7 +20,7 @@ class StudioFindPane extends StatefulWidget {
   });
 
   final OfficeController controller;
-  final bool arabic;
+  final StudioStrings strings;
   final Color accent;
   final bool replaceMode;
   final ValueChanged<bool> onReplaceMode;
@@ -28,13 +31,23 @@ class StudioFindPane extends StatefulWidget {
 }
 
 class _StudioFindPaneState extends State<StudioFindPane> {
+  bool get _arabic => widget.strings.language == StudioLanguage.ar;
+
+  String _t(String en, String de, String ar) =>
+      widget.strings.choose(en, de, ar);
+
   late final TextEditingController _query;
   late final TextEditingController _replace;
   final FocusNode _queryFocus = FocusNode();
   Timer? _debounce;
   var _matchCase = false;
+  var _matchMarks = false;
   var _wholeWord = false;
   var _wildcards = false;
+  var _inFormulas = false;
+
+  /// How many were replaced, until something else is looked for.
+  int? _replaced;
   var _more = false;
 
   OfficeController get _c => widget.controller;
@@ -47,8 +60,10 @@ class _StudioFindPaneState extends State<StudioFindPane> {
       text: _c.findSession.options?.replaceWith ?? '',
     );
     _matchCase = _c.findSession.options?.matchCase ?? false;
+    _matchMarks = _c.findSession.options?.matchMarks ?? false;
     _wholeWord = _c.findSession.options?.wholeWord ?? false;
     _wildcards = _c.findSession.options?.wildcards ?? false;
+    _inFormulas = _c.findSession.options?.inFormulas ?? false;
     _c.addListener(_onController);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -99,8 +114,10 @@ class _StudioFindPaneState extends State<StudioFindPane> {
       query: _query.text,
       replaceWith: _replace.text,
       matchCase: _matchCase,
+      matchMarks: _matchMarks,
       wholeWord: _wholeWord,
       wildcards: _wildcards,
+      inFormulas: _inFormulas && _c is SheetEditorController,
     );
   }
 
@@ -133,6 +150,7 @@ class _StudioFindPaneState extends State<StudioFindPane> {
     if (!mounted) {
       return;
     }
+    _replaced = null;
     final String q = _query.text;
     if (q.isEmpty) {
       _c.findSession.clear();
@@ -147,39 +165,71 @@ class _StudioFindPaneState extends State<StudioFindPane> {
   void _stepFind({bool forward = true}) {
     if (_query.text.isEmpty) return;
     _debounce?.cancel();
-    final current = _c.findSession.options;
-    if (current == null ||
-        current.query != _query.text ||
-        current.matchCase != _matchCase ||
-        current.wholeWord != _wholeWord ||
-        current.wildcards != _wildcards ||
-        _c.findSession.hits.isEmpty) {
+    if (!_isCurrent) {
       // A blocked search keeps the old session. Retry the visible query and
       // options before stepping through results from that older session.
       _runFind();
       return;
     }
+    _replaced = null;
     _navigate(forward ? _c.findNext : _c.findPrevious);
+  }
+
+  /// Whether the results are those of what the pane shows.
+  bool get _isCurrent {
+    final current = _c.findSession.options;
+    final wanted = _options();
+    return current != null &&
+        current.query == wanted.query &&
+        current.matchCase == wanted.matchCase &&
+        current.matchMarks == wanted.matchMarks &&
+        current.wholeWord == wanted.wholeWord &&
+        current.wildcards == wanted.wildcards &&
+        current.inFormulas == wanted.inFormulas &&
+        _c.findSession.hits.isNotEmpty;
+  }
+
+  void _replaceOne() {
+    _debounce?.cancel();
+    if (!_isCurrent) return _runFind();
+    // The new text is often typed after the search.
+    _c.findSession.options = _options();
+    _replaced = null;
+    _navigate(_c.replaceCurrent);
+  }
+
+  void _replaceAll() {
+    _debounce?.cancel();
+    _navigate(() => _replaced = _c.replaceAll(_options()));
   }
 
   String get _status {
     final OfficeFindSession session = _c.findSession;
     if (_hasPendingNavigationError) {
-      return widget.arabic
-          ? 'صحّح الخلية الحالية قبل المتابعة.'
-          : 'Correct the current cell before continuing.';
+      return _t(
+        'Correct the current cell before continuing.',
+        'Korrigieren Sie zuerst die aktuelle Zelle.',
+        'صحّح الخلية الحالية قبل المتابعة.',
+      );
     }
     if (_query.text.isEmpty) {
-      return widget.arabic
-          ? 'اكتب للبحث في المستند'
-          : 'Type to search the document';
+      return _t(
+        'Type to search the document',
+        'Suchbegriff eingeben',
+        'اكتب للبحث في المستند',
+      );
+    }
+    if (_replaced case final count? when count > 0) {
+      return _t('$count replaced', '$count ersetzt', 'تم استبدال $count');
     }
     if (session.hits.isEmpty) {
-      return widget.arabic ? 'لا نتائج' : 'No matches';
+      return _t('No matches', 'Keine Treffer', 'لا نتائج');
     }
-    return widget.arabic
-        ? '${session.index + 1} من ${session.hits.length}'
-        : '${session.index + 1} of ${session.hits.length}';
+    return _t(
+      '${session.index + 1} of ${session.hits.length}',
+      '${session.index + 1} von ${session.hits.length}',
+      '${session.index + 1} من ${session.hits.length}',
+    );
   }
 
   @override
@@ -228,14 +278,16 @@ class _StudioFindPaneState extends State<StudioFindPane> {
                         controller: _query,
                         focusNode: _queryFocus,
                         icon: Icons.search,
-                        hint: widget.arabic
-                            ? 'بحث في المستند'
-                            : 'Search document',
+                        hint: _t(
+                          'Search document',
+                          'Dokument durchsuchen',
+                          'بحث في المستند',
+                        ),
                         onChanged: (_) => _scheduleFind(),
                         suffix: _query.text.isEmpty
                             ? null
                             : IconButton(
-                                tooltip: widget.arabic ? 'مسح' : 'Clear',
+                                tooltip: _t('Clear', 'Löschen', 'مسح'),
                                 visualDensity: VisualDensity.compact,
                                 onPressed: () {
                                   _query.clear();
@@ -249,21 +301,25 @@ class _StudioFindPaneState extends State<StudioFindPane> {
                         _field(
                           controller: _replace,
                           icon: Icons.find_replace,
-                          hint: widget.arabic ? 'استبدال بـ' : 'Replace with',
+                          hint: _t(
+                            'Replace with',
+                            'Ersetzen durch',
+                            'استبدال بـ',
+                          ),
                         ),
                       ],
                       const SizedBox(height: 8),
                       _commandRow(),
                       Align(
-                        alignment: widget.arabic
+                        alignment: _arabic
                             ? Alignment.centerRight
                             : Alignment.centerLeft,
                         child: TextButton(
                           onPressed: () => setState(() => _more = !_more),
                           child: Text(
                             _more
-                                ? (widget.arabic ? 'أقل <<' : '<< Less')
-                                : (widget.arabic ? 'المزيد >>' : 'More >>'),
+                                ? (_t('<< Less', '<< Weniger', 'أقل <<'))
+                                : (_t('More >>', 'Mehr >>', 'المزيد >>')),
                           ),
                         ),
                       ),
@@ -271,7 +327,7 @@ class _StudioFindPaneState extends State<StudioFindPane> {
                       Padding(
                         padding: const EdgeInsets.only(top: 4, bottom: 4),
                         child: Align(
-                          alignment: widget.arabic
+                          alignment: _arabic
                               ? Alignment.centerRight
                               : Alignment.centerLeft,
                           child: Semantics(
@@ -312,13 +368,17 @@ class _StudioFindPaneState extends State<StudioFindPane> {
           Expanded(
             child: Text(
               widget.replaceMode
-                  ? (widget.arabic ? 'بحث واستبدال' : 'Find and Replace')
-                  : (widget.arabic ? 'التنقل' : 'Navigation'),
+                  ? (_t(
+                      'Find and Replace',
+                      'Suchen und Ersetzen',
+                      'بحث واستبدال',
+                    ))
+                  : (_t('Navigation', 'Navigation', 'التنقل')),
               style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
             ),
           ),
           IconButton(
-            tooltip: widget.arabic ? 'استبدال' : 'Replace',
+            tooltip: _t('Replace', 'Ersetzen', 'استبدال'),
             visualDensity: VisualDensity.compact,
             onPressed: () => widget.onReplaceMode(!widget.replaceMode),
             icon: Icon(
@@ -328,7 +388,7 @@ class _StudioFindPaneState extends State<StudioFindPane> {
             ),
           ),
           IconButton(
-            tooltip: widget.arabic ? 'إغلاق' : 'Close',
+            tooltip: _t('Close', 'Schließen', 'إغلاق'),
             visualDensity: VisualDensity.compact,
             onPressed: widget.onClose,
             icon: const Icon(Icons.close, size: 18),
@@ -374,34 +434,24 @@ class _StudioFindPaneState extends State<StudioFindPane> {
       children: <Widget>[
         _cmd(
           Icons.keyboard_arrow_up,
-          widget.arabic ? 'السابق' : 'Previous',
+          _t('Previous', 'Zurück', 'السابق'),
           hasHits ? () => _stepFind(forward: false) : null,
         ),
         _cmd(
           Icons.keyboard_arrow_down,
-          widget.arabic ? 'التالي' : 'Next',
+          _t('Next', 'Weiter', 'التالي'),
           hasQuery ? _stepFind : null,
         ),
         if (widget.replaceMode) ...<Widget>[
           _cmd(
             Icons.find_replace,
-            widget.arabic ? 'استبدال' : 'Replace',
-            hasHits && _c.config.allowsMutation
-                ? () {
-                    _navigate(_c.replaceCurrent);
-                    setState(() {});
-                  }
-                : null,
+            _t('Replace', 'Ersetzen', 'استبدال'),
+            hasHits && _c.config.allowsMutation ? _replaceOne : null,
           ),
           _cmd(
             Icons.done_all,
-            widget.arabic ? 'استبدال الكل' : 'Replace all',
-            hasQuery && _c.config.allowsMutation
-                ? () {
-                    _navigate(() => _c.replaceAll(_options()));
-                    setState(() {});
-                  }
-                : null,
+            _t('Replace all', 'Alle ersetzen', 'استبدال الكل'),
+            hasQuery && _c.config.allowsMutation ? _replaceAll : null,
           ),
         ],
       ],
@@ -432,15 +482,36 @@ class _StudioFindPaneState extends State<StudioFindPane> {
       child: Column(
         children: <Widget>[
           _check(
-            widget.arabic ? 'مطابقة حالة الأحرف' : 'Match case',
+            _t(
+              'Match case',
+              'Groß-/Kleinschreibung beachten',
+              'مطابقة حالة الأحرف',
+            ),
             _matchCase,
             (bool v) {
               setState(() => _matchCase = v);
               _runFind();
             },
           ),
+          if (_matchMarks || _options().hasOptionalMarks)
+            _check(
+              _t(
+                'Match points and accents exactly',
+                'Punkte und Akzente genau beachten',
+                'مطابقة التشكيل والنبرات تمامًا',
+              ),
+              _matchMarks,
+              (bool v) {
+                setState(() => _matchMarks = v);
+                _runFind();
+              },
+            ),
           _check(
-            widget.arabic ? 'الكلمة كاملة فقط' : 'Find whole words only',
+            _t(
+              'Find whole words only',
+              'Nur ganze Wörter suchen',
+              'الكلمة كاملة فقط',
+            ),
             _wholeWord,
             (bool v) {
               setState(() => _wholeWord = v);
@@ -448,13 +519,26 @@ class _StudioFindPaneState extends State<StudioFindPane> {
             },
           ),
           _check(
-            widget.arabic ? 'أحرف البدل (* ?)' : 'Use wildcards (* ?)',
+            _t(
+              'Use wildcards (* ?)',
+              'Platzhalter verwenden (* ?)',
+              'أحرف البدل (* ?)',
+            ),
             _wildcards,
             (bool v) {
               setState(() => _wildcards = v);
               _runFind();
             },
           ),
+          if (_c is SheetEditorController)
+            _check(
+              _t('Look in formulas', 'In Formeln suchen', 'البحث في الصيغ'),
+              _inFormulas,
+              (bool v) {
+                setState(() => _inFormulas = v);
+                _runFind();
+              },
+            ),
         ],
       ),
     );
@@ -479,9 +563,11 @@ class _StudioFindPaneState extends State<StudioFindPane> {
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Text(
-            widget.arabic
-                ? 'ستظهر النتائج هنا مع تمييزها في المستند.'
-                : 'Results appear here and are highlighted in the document.',
+            _t(
+              'Results appear here and are highlighted in the document.',
+              'Treffer erscheinen hier und werden im Dokument hervorgehoben.',
+              'ستظهر النتائج هنا مع تمييزها في المستند.',
+            ),
             textAlign: TextAlign.center,
             style: TextStyle(color: muted, fontSize: 12),
           ),
@@ -521,6 +607,7 @@ class _StudioFindPaneState extends State<StudioFindPane> {
                   const SizedBox(height: 2),
                   Text.rich(
                     _snippet(hit),
+                    textDirection: studioDirectionOf(hit.preview),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -538,13 +625,24 @@ class _StudioFindPaneState extends State<StudioFindPane> {
       return '${hit.sheetName ?? ''}!${hit.a1}';
     }
     if (hit.slideIndex != null) {
-      return widget.arabic
-          ? 'شريحة ${(hit.slideIndex ?? 0) + 1}'
-          : 'Slide ${(hit.slideIndex ?? 0) + 1}';
+      return _t(
+        'Slide ${(hit.slideIndex ?? 0) + 1}',
+        'Folie ${(hit.slideIndex ?? 0) + 1}',
+        'شريحة ${(hit.slideIndex ?? 0) + 1}',
+      );
     }
-    return widget.arabic
-        ? 'فقرة ${(hit.paragraphIndex ?? 0) + 1} · ${index + 1}'
-        : 'Paragraph ${(hit.paragraphIndex ?? 0) + 1} · ${index + 1}';
+    return _t(
+      'Paragraph ${(hit.paragraphIndex ?? 0) + 1} · ${index + 1}',
+      'Absatz ${(hit.paragraphIndex ?? 0) + 1} · ${index + 1}',
+      'فقرة ${(hit.paragraphIndex ?? 0) + 1} · ${index + 1}',
+    );
+  }
+
+  /// The last words of [text] before [start], as the list has two lines only.
+  String _before(String text, int start) {
+    if (start <= 40) return text.substring(0, start);
+    final space = text.indexOf(' ', start - 40);
+    return '… ${text.substring(space < 0 || space >= start ? start : space + 1, start)}';
   }
 
   TextSpan _snippet(OfficeFindHit hit) {
@@ -554,7 +652,7 @@ class _StudioFindPaneState extends State<StudioFindPane> {
     return TextSpan(
       style: const TextStyle(fontSize: 13, height: 1.35),
       children: <TextSpan>[
-        TextSpan(text: text.substring(0, start)),
+        TextSpan(text: _before(text, start)),
         TextSpan(
           text: text.substring(start, end),
           style: TextStyle(

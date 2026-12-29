@@ -8,6 +8,7 @@ import 'package:quds_proofing_spacy/quds_proofing_spacy.dart';
 
 import 'studio_spacy_config.dart';
 import 'studio_spacy_setup.dart';
+import 'studio_strings.dart';
 
 /// One body paragraph, including a paragraph inside a body table. Other stories
 /// and multi-paragraph selections are not silently remapped or concatenated.
@@ -49,8 +50,7 @@ final class StudioAnalysisSnapshot {
   }) {
     if (controller.isDisposed || !_bodyTextActive(controller)) {
       throw const FormatException(
-        'Choose text in the document body or a body table. Headers, footers, '
-        'comments and selected objects are outside this analysis view.',
+        'Choose text in the document body or a body table. Headers, footers, comments and selected objects are outside this analysis view.',
       );
     }
     controller.commitPendingEdits();
@@ -95,8 +95,7 @@ final class StudioAnalysisSnapshot {
         : analyzeAs.defaultLocale;
     if (SpacyLanguage.forLocale(locale) == null) {
       throw const FormatException(
-        'This analysis supports German (Germany), English and French. Choose '
-        'text marked de-DE, en or fr, or pick a language under “Analyze as”.',
+        'This analysis supports German (Germany), English and French. Choose text marked de-DE, en or fr, or pick a language under “Analyze as”.',
       );
     }
     return StudioAnalysisSnapshot._(
@@ -307,6 +306,11 @@ class _StudioLinguisticAnalysisDialogState
   SpacyLanguage? _analyzeAs;
   final Set<SpacyTransport> _disposedTransports = Set.identity();
   final ScrollController _tokenScroll = ScrollController();
+
+  String _text(String text) => StudioStrings.of(context).productivity(text);
+
+  String _filled(String text, List<Object> values) =>
+      StudioStrings.of(context).filled(text, values);
 
   String get _configurationId =>
       widget.configurationId ?? studioSpacyConfigurationId();
@@ -533,24 +537,30 @@ class _StudioLinguisticAnalysisDialogState
     final result = _result;
     final snapshot = _snapshot;
     return AlertDialog(
-      title: const Text('Text analysis'),
+      title: Text(_text('Text analysis')),
       content: SizedBox(
         width: 760,
-        height: math.max(
-          180,
-          math.min(600, MediaQuery.sizeOf(context).height - 230),
-        ),
+        // As small as its text until there are tokens to list.
+        height: result == null || !result.isSuccess
+            ? null
+            : math.max(
+                180,
+                math.min(600, MediaQuery.sizeOf(context).height - 230),
+              ),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Selection within one paragraph, or the current paragraph. '
-              'Body and table text · German (Germany), English or French.',
+            Text(
+              _text(
+                'Selection within one paragraph, or the current paragraph. Body and table text · German (Germany), English or French.',
+              ),
             ),
             const SizedBox(height: 8),
-            Row(
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                const Text('Analyze as: '),
+                Text(_text('Analyze as: ')),
                 DropdownButton<SpacyLanguage?>(
                   key: const Key('analysis-language'),
                   value: _analyzeAs,
@@ -563,17 +573,19 @@ class _StudioLinguisticAnalysisDialogState
                           );
                         }),
                   items: [
-                    const DropdownMenuItem(
+                    DropdownMenuItem(
                       value: null,
-                      child: Text('Marked text language'),
+                      child: Text(_text('Marked text language')),
                     ),
                     for (final language in SpacyLanguage.values)
                       DropdownMenuItem(
                         value: language,
                         child: Text(
-                          language == SpacyLanguage.german
-                              ? 'German (Germany)'
-                              : language.displayName,
+                          _text(
+                            language == SpacyLanguage.german
+                                ? 'German (Germany)'
+                                : language.displayName,
+                          ),
                         ),
                       ),
                   ],
@@ -583,7 +595,9 @@ class _StudioLinguisticAnalysisDialogState
             const SizedBox(height: 12),
             if (snapshot != null)
               Text(
-                snapshot.selectedText ? 'Selected text' : 'Current paragraph',
+                _text(
+                  snapshot.selectedText ? 'Selected text' : 'Current paragraph',
+                ),
                 style: Theme.of(context).textTheme.labelLarge,
               ),
             if (_busy) ...[
@@ -592,26 +606,32 @@ class _StudioLinguisticAnalysisDialogState
             ],
             if (_message != null) ...[
               const SizedBox(height: 12),
-              Text(_message!, key: const Key('analysis-status')),
+              Text(_text(_message!), key: const Key('analysis-status')),
             ],
             if (result != null && result.isSuccess) ...[
               const SizedBox(height: 8),
               Text(
-                '${result.tokens.length} ${result.tokens.length == 1 ? 'token' : 'tokens'} · '
-                '${result.sentences.length} ${result.sentences.length == 1 ? 'sentence' : 'sentences'} '
+                '${_filled(result.tokens.length == 1 ? '{} token' : '{} tokens', [result.tokens.length])} · '
+                '${_filled(result.sentences.length == 1 ? '{} sentence' : '{} sentences', [result.sentences.length])} '
                 '· ${result.identity?.bundle?.modelName ?? 'spaCy'} 3.8.0',
               ),
               if (result.entitiesAvailable) ...[
                 const SizedBox(height: 4),
                 Text(
                   result.entities.isEmpty
-                      ? 'Named entities: none found'
-                      : 'Named entities: ${result.entities.map((entity) => '${entity.text} (${entity.label})').join(' · ')}',
+                      ? _text('Named entities: none found')
+                      : _filled('Named entities: {}', [
+                          result.entities
+                              .map(
+                                (entity) => '${entity.text} (${entity.label})',
+                              )
+                              .join(' · '),
+                        ]),
                   key: const Key('analysis-entities'),
                 ),
               ],
               const SizedBox(height: 8),
-              if (result.tokens.isEmpty) const Text('The input is empty.'),
+              if (result.tokens.isEmpty) Text(_text('The input is empty.')),
               Expanded(
                 child: Scrollbar(
                   controller: _tokenScroll,
@@ -628,12 +648,12 @@ class _StudioLinguisticAnalysisDialogState
                         contentPadding: EdgeInsets.zero,
                         title: Text('${index + 1}. ${jsonEncode(token.text)}'),
                         subtitle: Text(
-                          'Lemma: ${token.lemma} · ${token.pos} (${token.tag})\n'
-                          '${token.morphology.isEmpty ? 'No morphological features' : token.morphology.replaceAll('|', ' · ')}\n'
-                          'Dependency: ${token.dependency} · Head: ${token.head == token.index ? 'root' : '${head.index + 1}. ${head.text}'}',
+                          '${_filled('Lemma: {}', [token.lemma])} · ${token.pos} (${token.tag})\n'
+                          '${token.morphology.isEmpty ? _text('No morphological features') : token.morphology.replaceAll('|', ' · ')}\n'
+                          '${_filled('Dependency: {} · Head: {}', [token.dependency, token.head == token.index ? _text('root') : '${head.index + 1}. ${head.text}'])}',
                         ),
                         trailing: IconButton(
-                          tooltip: 'Select token in document',
+                          tooltip: _text('Select token in document'),
                           onPressed: () => _reveal(token),
                           icon: const Icon(Icons.my_location),
                         ),
@@ -642,8 +662,7 @@ class _StudioLinguisticAnalysisDialogState
                   ),
                 ),
               ),
-            ] else
-              const Spacer(),
+            ],
           ],
         ),
       ),
@@ -652,20 +671,20 @@ class _StudioLinguisticAnalysisDialogState
           TextButton(
             key: const Key('analysis-setup'),
             onPressed: _busy ? null : _openSetup,
-            child: const Text('Setup…'),
+            child: Text(_text('Setup…')),
           ),
         if (_busy)
           TextButton(
             onPressed: () => setState(() => _cancel('Analysis cancelled.')),
-            child: const Text('Cancel analysis'),
+            child: Text(_text('Cancel analysis')),
           ),
         FilledButton(
           onPressed: _busy ? null : _analyze,
-          child: const Text('Analyze text'),
+          child: Text(_text('Analyze text')),
         ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Close'),
+          child: Text(_text('Close')),
         ),
       ],
     );

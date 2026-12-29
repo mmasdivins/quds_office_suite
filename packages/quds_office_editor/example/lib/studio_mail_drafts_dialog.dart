@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'studio_dialog_heading.dart';
 import 'studio_mail_compose_tools.dart';
 import 'studio_mail_draft.dart';
 import 'studio_mail_draft_store.dart';
@@ -189,25 +190,25 @@ class _StudioMailDraftsDialogState extends State<StudioMailDraftsDialog> {
   @override
   Widget build(BuildContext context) {
     final strings = widget.strings;
+    final phone = MediaQuery.sizeOf(context).width < 600;
     return PopScope(
       canPop: !_busy,
       child: Dialog(
+        insetPadding: phone ? const EdgeInsets.all(12) : null,
         child: SizedBox(
           width: 760,
           height: 620,
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.all(phone ? 12 : 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        strings.mailDrafts,
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                    ),
+                StudioDialogHeading(
+                  strings: strings,
+                  title: strings.mailDrafts,
+                  explanation: strings.mailDraftListExplanation,
+                  hasContent: _drafts.isNotEmpty,
+                  actions: [
                     IconButton(
                       tooltip: strings.refresh,
                       onPressed: _busy ? null : _loadPage,
@@ -220,8 +221,6 @@ class _StudioMailDraftsDialogState extends State<StudioMailDraftsDialog> {
                     ),
                   ],
                 ),
-                Text(strings.mailDraftListExplanation),
-                const SizedBox(height: 12),
                 Align(
                   alignment: AlignmentDirectional.centerStart,
                   child: FilledButton.icon(

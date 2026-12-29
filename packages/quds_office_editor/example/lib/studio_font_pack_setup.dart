@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'studio_error_text.dart';
 import 'studio_font_pack_host.dart';
+import 'studio_strings.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
 
 /// Reviews source, size, licence and exact downloaded files before installing
@@ -21,6 +23,7 @@ class StudioFontPackSetupDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pack = status.pack;
+    final strings = StudioStrings.of(context);
     return AnimatedBuilder(
       animation: host,
       builder: (context, _) {
@@ -30,7 +33,7 @@ class StudioFontPackSetupDialog extends StatelessWidget {
             .firstOrNull;
         final installed = current?.installed ?? status.installed;
         return AlertDialog(
-          title: Text(pack.title),
+          title: Text(strings.productivity(pack.title)),
           scrollable: true,
           content: SizedBox(
             width: 540,
@@ -38,30 +41,38 @@ class StudioFontPackSetupDialog extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(pack.description),
+                Text(strings.productivity(pack.description)),
                 const SizedBox(height: 12),
-                Text('Source: ${pack.source}'),
-                Text('Licence: ${pack.licence}'),
-                Text('Download size: ${_size(pack.bytes)}'),
+                Text(strings.filled('Source: {}', [pack.source])),
+                Text(strings.filled('Licence: {}', [pack.licence])),
+                Text(strings.filled('Download size: {}', [_size(pack.bytes)])),
                 const SizedBox(height: 8),
                 Text(
-                  installed
-                      ? 'Installed in the application-support folder. No document is modified.'
-                      : 'Downloads start only when you choose Install. Every file is verified by SHA-256 before it is registered.',
+                  strings.productivity(
+                    installed
+                        ? 'Installed in the application-support folder. No document is modified.'
+                        : 'Downloads start only when you choose Install. Every file is verified by SHA-256 before it is registered.',
+                  ),
                   style: theme.textTheme.bodySmall,
                 ),
                 if (current?.problem != null || status.problem != null)
                   Text(
-                    current?.problem ?? status.problem!,
+                    studioErrorText(
+                      current?.problem ?? status.problem!,
+                      strings,
+                    ),
                     style: TextStyle(color: theme.colorScheme.error),
                   ),
                 if (host.error != null)
                   Text(
-                    host.error!,
+                    studioErrorText(host.error!, strings),
                     style: TextStyle(color: theme.colorScheme.error),
                   ),
                 const SizedBox(height: 12),
-                Text('Files', style: theme.textTheme.titleSmall),
+                Text(
+                  strings.productivity('Files'),
+                  style: theme.textTheme.titleSmall,
+                ),
                 for (final file in pack.files)
                   Text(
                     '${file.family} ${file.weight}'
@@ -81,12 +92,12 @@ class StudioFontPackSetupDialog extends StatelessWidget {
                 Uri.parse(pack.licenceUrl),
                 mode: LaunchMode.externalApplication,
               ),
-              child: const Text('Open licence'),
+              child: Text(strings.productivity('Open licence')),
             ),
             if (installed)
               TextButton(
                 onPressed: host.busy ? null : () => host.remove(pack),
-                child: const Text('Remove'),
+                child: Text(strings.productivity('Remove')),
               ),
             TextButton(
               onPressed: host.busy
@@ -98,11 +109,13 @@ class StudioFontPackSetupDialog extends StatelessWidget {
                         // The error is displayed above and remains actionable.
                       }
                     },
-              child: Text(installed ? 'Repair' : 'Install'),
+              child: Text(
+                strings.productivity(installed ? 'Repair' : 'Install'),
+              ),
             ),
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('Close'),
+              child: Text(strings.productivity('Close')),
             ),
           ],
         );

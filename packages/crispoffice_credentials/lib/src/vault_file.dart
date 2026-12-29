@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import 'async_lock.dart';
+import 'private_directory.dart';
 import 'secure_storage.dart';
 import 'vault.dart';
 
@@ -60,7 +61,7 @@ class FileStorageBackend implements TransactionalWebStorageBackend {
   }
 
   static void _privateMode(String path, int mode) {
-    if (!Platform.isWindows && !_PosixVaultLock.setMode(path, mode)) {
+    if (!Platform.isWindows && !setPosixMode(path, mode)) {
       throw FileSystemException(
         'Could not restrict credential vault permissions',
         path,
@@ -296,20 +297,6 @@ class _PosixVaultLock {
       );
     }
     return _PosixVaultLock(fd);
-  }
-
-  static bool setMode(String path, int mode) {
-    final nativePath = path.toNativeUtf8();
-    try {
-      final chmod = _libc
-          .lookupFunction<
-            Int32 Function(Pointer<Utf8>, Uint32),
-            int Function(Pointer<Utf8>, int)
-          >('chmod');
-      return chmod(nativePath, mode) == 0;
-    } finally {
-      malloc.free(nativePath);
-    }
   }
 
   static void syncDirectory(String path) {

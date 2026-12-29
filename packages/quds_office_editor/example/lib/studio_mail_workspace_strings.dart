@@ -12,6 +12,9 @@ extension StudioMailWorkspaceStrings on StudioStrings {
     StudioLanguage.ar => ar,
   };
 
+  String get mailMailboxGroup => _text('Mailbox', 'Postfach', 'صندوق البريد');
+  String get mailViewGroup => _text('View', 'Ansicht', 'عرض');
+
   MailMessageListStrings get mailMessageListStrings => MailMessageListStrings(
     searchLoaded: _text(
       'Search mail',

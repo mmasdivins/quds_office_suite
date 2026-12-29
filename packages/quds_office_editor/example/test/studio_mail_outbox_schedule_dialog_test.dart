@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_store/quds_mail_store.dart';
+import 'package:quds_office_studio/studio_mail_crypto_keyring.dart'
+    show StudioMailKeyringLoader;
 import 'package:quds_office_studio/studio_mail_draft.dart';
 import 'package:quds_office_studio/studio_mail_draft_store.dart';
 import 'package:quds_office_studio/studio_mail_outbox.dart';
@@ -108,8 +110,11 @@ final class _GatedStore
   }
 
   @override
-  Future<MailOutboxEntry> enqueueOutbox(StudioMailDraft draft, String sender) =>
-      inner.enqueueOutbox(draft, sender);
+  Future<MailOutboxEntry> enqueueOutbox(
+    StudioMailDraft draft,
+    String sender, {
+    StudioMailKeyringLoader? keyring,
+  }) => inner.enqueueOutbox(draft, sender, keyring: keyring);
 
   @override
   Future<MailOutboxEntry> completeOutboxAttempt(

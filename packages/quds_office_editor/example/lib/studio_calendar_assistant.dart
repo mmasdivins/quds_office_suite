@@ -45,6 +45,7 @@ Future<void> showStudioCalendarAssistant(
   required bool Function() isCurrent,
   required StudioLanguage language,
 }) async {
+  final text = StudioStrings(language).productivity;
   final snapshot = DateTime.now();
   final listing = await _run(['accounts', 'list'], snapshot);
   if (!context.mounted || !isCurrent()) return;
@@ -61,9 +62,11 @@ Future<void> showStudioCalendarAssistant(
   };
   if (accounts.isEmpty) {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      const SnackBar(
+      SnackBar(
         content: Text(
-          'No saved calendar account is available in the selected credential store.',
+          text(
+            'No saved calendar account is available in the selected credential store.',
+          ),
         ),
       ),
     );
@@ -75,14 +78,15 @@ Future<void> showStudioCalendarAssistant(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, update) => AlertDialog(
-        title: const Text('Calendar assistant tools'),
+        title: Text(text('Calendar assistant tools')),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Choose a saved account. Each tool request and result is reviewed. '
-              'Choose a folder to enable iCalendar file exchange.',
+            Text(
+              text(
+                'Choose a saved account. Each tool request and result is reviewed. Choose a folder to enable iCalendar file exchange.',
+              ),
             ),
             DropdownButton<String>(
               value: account,
@@ -100,7 +104,7 @@ Future<void> showStudioCalendarAssistant(
                   update(() => root = picked);
                 }
               },
-              child: Text(root ?? 'Choose iCalendar folder'),
+              child: Text(root ?? text('Choose iCalendar folder')),
             ),
           ],
         ),
@@ -112,7 +116,7 @@ Future<void> showStudioCalendarAssistant(
           FilledButton(
             autofocus: true,
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Open assistant'),
+            child: Text(text('Open assistant')),
           ),
         ],
       ),
@@ -122,7 +126,7 @@ Future<void> showStudioCalendarAssistant(
   final label = accounts.firstWhere((entry) => entry.id == account).label;
   await showStudioAssistantTools(
     context,
-    title: 'Calendar assistant · $label',
+    title: text('Calendar assistant · {}').replaceFirst('{}', label),
     language: language,
     tools: studioCalendarAssistantTools(
       account: account,
@@ -134,7 +138,9 @@ Future<void> showStudioCalendarAssistant(
         return await showDialog<bool>(
               context: context,
               builder: (dialog) => AlertDialog(
-                title: Text('Apply calendar batch · $label'),
+                title: Text(
+                  text('Apply calendar batch · {}').replaceFirst('{}', label),
+                ),
                 scrollable: true,
                 content: SelectableText(
                   const JsonEncoder.withIndent('  ').convert(preview),
@@ -149,7 +155,7 @@ Future<void> showStudioCalendarAssistant(
                   ),
                   FilledButton(
                     onPressed: () => Navigator.pop(dialog, true),
-                    child: const Text('Apply batch'),
+                    child: Text(text('Apply batch')),
                   ),
                 ],
               ),

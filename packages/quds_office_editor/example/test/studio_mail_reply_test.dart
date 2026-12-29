@@ -60,7 +60,7 @@ void main() {
       expect(draft.subject, 'Re: Decoded source subject');
       expect(
         draft.body,
-        '\n\nOn 2026-11-19T08:15:00.000Z, sender@example.invalid wrote:\n'
+        '\n\nOn 2026-11-19 08:15 UTC, sender@example.invalid wrote:\n'
         '> Café مرحبًا 😀\n>   Preserve indentation\n> Final line',
       );
       expect(draft.problem, isNull);

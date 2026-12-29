@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:crisp_link_safety_flutter/crisp_link_safety_flutter.dart';
 import 'package:flutter/foundation.dart';
@@ -11,7 +12,9 @@ import 'studio_data_root.dart';
 import 'studio_diagnostics.dart';
 import 'studio_fonts.dart';
 import 'studio_licenses.dart';
+import 'studio_locale.dart';
 import 'studio_window.dart';
+import 'studio_script_keyboard_host.dart';
 import 'suite_workspace.dart';
 
 Future<void> main() async {
@@ -74,9 +77,57 @@ class _QudsOfficeStudioAppState extends State<QudsOfficeStudioApp> {
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2B579A)),
       ),
       builder: (BuildContext context, Widget? child) {
-        return StudioWindow.wrap(child ?? const SizedBox.shrink());
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: const SystemUiOverlayStyle(
+            statusBarColor: Colors.transparent,
+            statusBarIconBrightness: Brightness.light,
+            statusBarBrightness: Brightness.dark,
+            systemNavigationBarColor: Colors.transparent,
+            systemNavigationBarDividerColor: Colors.transparent,
+            systemNavigationBarIconBrightness: Brightness.light,
+          ),
+          child: StudioWindow.wrap(
+            StudioScriptKeyboardHost(
+              child: StudioLocale(
+                child: StudioDialogRoom(
+                  child: child ?? const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          ),
+        );
       },
-      home: widget.home ?? const SuiteWorkspace(),
+      home:
+          widget.home ??
+          SuiteWorkspace(
+            demoData: Platform.environment['CRISPOFFICE_DEMO_DATA'] == '1',
+          ),
+    );
+  }
+}
+
+/// Gives dialogs more of a window as narrow as a phone's than the usual 40
+/// pixels on either side leave them.
+class StudioDialogRoom extends StatelessWidget {
+  const StudioDialogRoom({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Theme(
+      data: MediaQuery.sizeOf(context).width < 600
+          ? theme.copyWith(
+              dialogTheme: theme.dialogTheme.copyWith(
+                insetPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 16,
+                ),
+              ),
+            )
+          : theme,
+      child: child,
     );
   }
 }

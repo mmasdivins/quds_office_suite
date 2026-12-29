@@ -1614,4 +1614,97 @@ void main() {
       );
     },
   );
+
+  test(
+    'words are found however they are marked, in older indexes, too',
+    () async {
+      final arabic = _header(1, subject: 'رسالة إلى مُحَمَّد');
+      await saveView([
+        arabic,
+        _header(2, subject: 'שָׁלוֹם רַב'),
+        _header(3, subject: 'Über λόγος'),
+        _header(4, subject: 'Uber alles'),
+      ]);
+      Future<List<String>> found(String query, {required bool words}) async => [
+        for (final hit in _value(
+          await store.searchCachedHeaders(_account, query, indexedWords: words),
+        ).hits)
+          hit.header.id.value,
+      ];
+      Future<void> check() async {
+        for (final words in [true, false]) {
+          expect(await found('محمد', words: words), ['id-0001']);
+          expect(await found('مُحَمَّد', words: words), ['id-0001']);
+          expect(await found('שלום', words: words), ['id-0002']);
+          expect(await found('λογος', words: words), ['id-0003']);
+          expect(await found('ΛΟΓΟΣ', words: words), ['id-0003']);
+          expect(await found('محمود', words: words), isEmpty);
+        }
+        // Accents on Latin letters are for SQLite to compare, or count.
+        expect(await found('über', words: false), ['id-0003']);
+      }
+
+      await check();
+      final now = database.select(
+        'SELECT content FROM mail_fts ORDER BY rowid',
+      );
+
+      // As an older version has left it
+      for (final (id, subject) in [
+        ('id-0001', 'رسالة إلى مُحَمَّد'),
+        ('id-0002', 'שָׁלוֹם רַב'),
+        ('id-0003', 'Über λόγος'),
+      ]) {
+        final row =
+            database.select('SELECT content FROM mail_fts WHERE message=?', [
+                  id,
+                ]).single['content']!
+                as String;
+        database.execute('UPDATE mail_fts SET content=? WHERE message=?', [
+          '$subject ${row.substring(row.indexOf('Älice'))}',
+          id,
+        ]);
+      }
+      database.execute('DROP TABLE mail_fts_letters');
+      await store.close();
+      store = await open();
+      // Other searches leave the index alone.
+      await found('Uber', words: true);
+      expect(
+        database.select(
+          "SELECT 1 FROM sqlite_master WHERE name='mail_fts_letters'",
+        ),
+        isEmpty,
+      );
+      await check();
+      expect(
+        database.select('SELECT content FROM mail_fts ORDER BY rowid').rows,
+        now.rows,
+      );
+      expect(database.select('SELECT * FROM mail_fts_letters'), hasLength(1));
+      // The messages keep their marks.
+      expect(
+        _value(
+          await store.searchCachedHeaders(_account, 'محمد'),
+        ).hits.single.header.envelope.subject,
+        arabic.envelope.subject,
+      );
+    },
+  );
+
+  test('a search works if the older index cannot be changed', () async {
+    await saveView([_header(1, subject: 'محمد'), _header(2)]);
+    Future<int> hits() async => _value(
+      await store.searchCachedHeaders(_account, 'محمد', indexedWords: true),
+    ).hits.length;
+    List<Object?> done() => database.select(
+      "SELECT 1 FROM sqlite_master WHERE name='mail_fts_letters'",
+    );
+    failCommit = true;
+    expect(await hits(), 1);
+    expect(done(), isEmpty);
+    failCommit = false;
+    expect(await hits(), 1);
+    expect(done(), hasLength(1));
+  });
 }

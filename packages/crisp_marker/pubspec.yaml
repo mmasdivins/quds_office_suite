@@ -1,0 +1,21 @@
+name: crisp_marker
+description: >-
+  Adds vowel signs to Arabic and points to Hebrew with small neural models in the GGUF format of CrispEmbed. Pure Dart;
+  in browsers a small WebAssembly module does the arithmetic.
+version: 0.1.0
+publish_to: none
+repository: https://github.com/CrispStrobe/CrispOffice
+
+resolution: workspace
+
+environment:
+  sdk: ^3.12.0
+
+dependencies:
+  crisp_diacritics:
+    path: ../crisp_diacritics
+
+dev_dependencies:
+  lints: ^6.0.0
+  stream_channel: ^2.1.0
+  test: ^1.26.0

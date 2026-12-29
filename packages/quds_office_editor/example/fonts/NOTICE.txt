@@ -10,3 +10,11 @@ only, so this package does not ship a separate Cairo Bold file.
 Tajawal-Regular.ttf and Tajawal-Bold.ttf are the official static files
 from https://github.com/google/fonts/tree/main/ofl/tajawal
 (SIL Open Font License 1.1, see OFL-Tajawal.txt).
+
+TashkeelKitab.ttf and PoetryKitab.ttf are the unmodified files from
+https://github.com/ieasybooks/tashkeel-kitab and
+https://github.com/ieasybooks/poetry-kitab. Their outlines derive from
+Kitab and Scheherazade New, and the labels of Poetry Kitab from IBM Plex
+Sans Arabic (SIL Open Font License 1.1, see
+../assets/licenses/kitab_fonts/). They are loaded only when a document or
+the Scripts menu asks for them.

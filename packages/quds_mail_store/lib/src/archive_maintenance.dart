@@ -347,7 +347,11 @@ bool _sameFields(QueryRow row, List<String> fields) {
     'attachment_text',
   ];
   for (var i = 0; i < columns.length; i++) {
-    if (row.read<String>(columns[i]) != fields[i]) return false;
+    final indexed = row.read<String>(columns[i]);
+    // Older versions indexed the marks, too.
+    if (indexed != fields[i] && indexed != withoutOptionalMarks(fields[i])) {
+      return false;
+    }
   }
   return true;
 }

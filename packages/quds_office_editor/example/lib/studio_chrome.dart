@@ -31,11 +31,15 @@ class StudioRibbonStyle extends InheritedWidget {
     this.compact = true,
     this.showCommandLabels = true,
     this.showGroupLabels = false,
+    this.unfolded = false,
   });
 
   final bool compact;
   final bool showCommandLabels;
   final bool showGroupLabels;
+
+  /// Whether all groups stand below one another, with room for a finger.
+  final bool unfolded;
 
   static StudioRibbonStyle? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<StudioRibbonStyle>();
@@ -44,7 +48,8 @@ class StudioRibbonStyle extends InheritedWidget {
   bool updateShouldNotify(StudioRibbonStyle oldWidget) =>
       compact != oldWidget.compact ||
       showCommandLabels != oldWidget.showCommandLabels ||
-      showGroupLabels != oldWidget.showGroupLabels;
+      showGroupLabels != oldWidget.showGroupLabels ||
+      unfolded != oldWidget.unfolded;
 }
 
 /// Compact Office-style command used only in the example host chrome.
@@ -75,6 +80,7 @@ class StudioCmd extends StatelessWidget {
     final enabled = onPressed != null;
     final style = StudioRibbonStyle.maybeOf(context);
     final compact = style?.compact ?? true;
+    final unfolded = style?.unfolded ?? false;
     final showLabel = (style?.showCommandLabels ?? true) && label.isNotEmpty;
     final color = enabled ? (selected ? accent : foreground) : Colors.grey;
     return Semantics(
@@ -92,9 +98,11 @@ class StudioCmd extends StatelessWidget {
           borderRadius: BorderRadius.circular(5),
           child: Container(
             width: showLabel
-                ? (compact ? 68 : 86)
+                ? (unfolded ? 76 : (compact ? 68 : 86))
                 : (compact ? 36 : 44) + (isMenu ? 12 : 0),
-            constraints: BoxConstraints(minHeight: compact ? 32 : 40),
+            constraints: BoxConstraints(
+              minHeight: unfolded ? 48 : (compact ? 32 : 40),
+            ),
             padding: EdgeInsets.symmetric(
               horizontal: compact ? 4 : 6,
               vertical: 4,
@@ -239,9 +247,10 @@ class StudioIconCmd extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool enabled = onPressed != null;
-    final side = StudioRibbonStyle.maybeOf(context)?.compact == false
-        ? 40.0
-        : 32.0;
+    final style = StudioRibbonStyle.maybeOf(context);
+    final side = style?.unfolded ?? false
+        ? 44.0
+        : (style?.compact == false ? 40.0 : 32.0);
     return Semantics(
       label: tooltip,
       button: true,
@@ -567,6 +576,35 @@ class StudioRibbonGroup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final style = StudioRibbonStyle.maybeOf(context);
+    if (style?.unfolded ?? false) {
+      final theme = Theme.of(context);
+      return Padding(
+        key: ValueKey('ribbon-group-$id'),
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            // As high as the button that folds the panel up again.
+            Container(
+              constraints: const BoxConstraints(minHeight: 32),
+              alignment: AlignmentDirectional.centerStart,
+              padding: const EdgeInsetsDirectional.only(end: 32),
+              child: Text(
+                title,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            Wrap(
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: children,
+            ),
+          ],
+        ),
+      );
+    }
     return Padding(
       key: ValueKey('ribbon-group-$id'),
       padding: EdgeInsets.symmetric(
@@ -620,6 +658,134 @@ class StudioRibbonSurface extends StatelessWidget {
   }
 }
 
+/// The commands of a workspace: in one row that scrolls sideways, or on narrow
+/// windows also unfolded, with every group below the other.
+class StudioRibbon extends StatefulWidget {
+  const StudioRibbon({
+    super.key,
+    required this.groups,
+    required this.previousTooltip,
+    required this.nextTooltip,
+    required this.allTooltip,
+    this.stripKey,
+    this.accent,
+    this.compact = true,
+    this.showCommandLabels = true,
+    this.showGroupLabels = false,
+    this.showDividers = true,
+  });
+
+  final List<StudioRibbonGroup> groups;
+  final String previousTooltip;
+  final String nextTooltip;
+  final String allTooltip;
+
+  /// Another key takes the row back to its start.
+  final Key? stripKey;
+  final Color? accent;
+  final bool compact;
+  final bool showCommandLabels;
+  final bool showGroupLabels;
+  final bool showDividers;
+
+  @override
+  State<StudioRibbon> createState() => _StudioRibbonState();
+}
+
+class _StudioRibbonState extends State<StudioRibbon> {
+  bool _unfolded = false;
+
+  void _toggle() => setState(() => _unfolded = !_unfolded);
+
+  @override
+  Widget build(BuildContext context) {
+    final narrow =
+        MediaQuery.sizeOf(context).width < VirtualViewport.narrowWidth;
+    final unfolded = narrow && _unfolded;
+    return StudioRibbonSurface(
+      accent: widget.accent,
+      child: StudioRibbonStyle(
+        compact: widget.compact,
+        // There is room for the names, and an icon alone says little.
+        showCommandLabels: unfolded || widget.showCommandLabels,
+        showGroupLabels: widget.showGroupLabels,
+        unfolded: unfolded,
+        child: unfolded
+            ? _panel(context)
+            : SizedBox(
+                height: StudioRibbonStrip.preferredHeight(
+                  context,
+                  compact: widget.compact,
+                  showCommandLabels: widget.showCommandLabels,
+                  showGroupLabels: widget.showGroupLabels,
+                ),
+                child: StudioRibbonStrip(
+                  key: widget.stripKey,
+                  groups: widget.groups,
+                  showDividers: widget.showDividers,
+                  previousTooltip: widget.previousTooltip,
+                  nextTooltip: widget.nextTooltip,
+                  allTooltip: widget.allTooltip,
+                  onAll: narrow ? _toggle : null,
+                ),
+              ),
+      ),
+    );
+  }
+
+  /// All commands, in less than half of what the keyboard leaves free.
+  Widget _panel(BuildContext context) {
+    final free =
+        MediaQuery.sizeOf(context).height -
+        MediaQuery.viewInsetsOf(context).bottom;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: free * 0.45),
+      child: Stack(
+        children: <Widget>[
+          SingleChildScrollView(
+            key: const ValueKey('studio-ribbon-unfolded'),
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: widget.groups,
+            ),
+          ),
+          PositionedDirectional(
+            top: 0,
+            end: 0,
+            child: _allButton(
+              context,
+              widget.allTooltip,
+              _toggle,
+              selected: true,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+Widget _allButton(
+  BuildContext context,
+  String tooltip,
+  VoidCallback onPressed, {
+  bool selected = false,
+}) => IconButton(
+  key: const ValueKey('studio-ribbon-all'),
+  tooltip: tooltip,
+  isSelected: selected,
+  constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+  padding: EdgeInsets.zero,
+  onPressed: onPressed,
+  style: selected
+      ? IconButton.styleFrom(
+          backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+        )
+      : null,
+  icon: const Icon(Icons.apps, size: 20),
+);
+
 class StudioRibbonStrip extends StatefulWidget {
   const StudioRibbonStrip({
     super.key,
@@ -627,12 +793,19 @@ class StudioRibbonStrip extends StatefulWidget {
     this.showDividers = true,
     this.previousTooltip = 'Previous commands',
     this.nextTooltip = 'More commands',
+    this.allTooltip = 'All commands',
+    this.onAll,
   });
 
   final List<StudioRibbonGroup> groups;
   final bool showDividers;
   final String previousTooltip;
   final String nextTooltip;
+  final String allTooltip;
+
+  /// Shows all commands at once. Takes the place of the two arrows, for which a
+  /// narrow window has no room.
+  final VoidCallback? onAll;
 
   static double preferredHeight(
     BuildContext context, {
@@ -677,6 +850,12 @@ class _StudioRibbonStripState extends State<StudioRibbonStrip> {
   @override
   void didUpdateWidget(StudioRibbonStrip oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // Commands for what was just selected must not stand out of sight.
+    if (widget.onAll != null &&
+        widget.groups.firstOrNull?.id != oldWidget.groups.firstOrNull?.id &&
+        _scroll.hasClients) {
+      _scroll.jumpTo(0);
+    }
     _scheduleUpdate();
   }
 
@@ -722,9 +901,10 @@ class _StudioRibbonStripState extends State<StudioRibbonStrip> {
   @override
   Widget build(BuildContext context) {
     final rtl = Directionality.of(context) == TextDirection.rtl;
+    final onAll = widget.onAll;
     return Row(
       children: <Widget>[
-        if (_back || _forward)
+        if (onAll == null && (_back || _forward))
           SizedBox(
             width: 28,
             child: IconButton(
@@ -763,7 +943,20 @@ class _StudioRibbonStripState extends State<StudioRibbonStrip> {
             ),
           ),
         ),
-        if (_back || _forward)
+        if (onAll != null && (_back || _forward))
+          Padding(
+            // In line with the commands, above the scroll bar and the names of
+            // the groups.
+            padding: EdgeInsets.only(
+              bottom:
+                  6 +
+                  (StudioRibbonStyle.maybeOf(context)?.showGroupLabels ?? false
+                      ? studioChromeLineHeight(context, 9)
+                      : 0),
+            ),
+            child: _allButton(context, widget.allTooltip, onAll),
+          ),
+        if (onAll == null && (_back || _forward))
           SizedBox(
             width: 28,
             child: IconButton(
@@ -831,12 +1024,14 @@ class StudioAppSwitcher extends StatelessWidget {
     required this.icon,
     required this.selected,
     required this.onTap,
+    this.touch = false,
   });
 
   final String label;
   final IconData icon;
   final bool selected;
   final VoidCallback onTap;
+  final bool touch;
 
   @override
   Widget build(BuildContext context) {
@@ -860,8 +1055,8 @@ class StudioAppSwitcher extends StatelessWidget {
               onTap: onTap,
               borderRadius: BorderRadius.circular(6),
               child: SizedBox(
-                width: 34,
-                child: Icon(icon, size: 17, color: Colors.white),
+                width: touch ? 44 : 34,
+                child: Icon(icon, size: touch ? 20 : 17, color: Colors.white),
               ),
             ),
           ),

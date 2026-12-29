@@ -8,10 +8,13 @@ import 'package:url_launcher/url_launcher.dart';
 import 'studio_arabic_morph_host.dart';
 import 'studio_download_catalog.dart';
 import 'studio_download_strings.dart';
+import 'studio_error_text.dart';
 import 'studio_font_pack_host.dart';
 import 'studio_font_pack_setup.dart';
 import 'studio_hunspell_host.dart';
 import 'studio_hunspell_setup.dart';
+import 'studio_marker_dialog.dart';
+import 'studio_marker_models.dart';
 import 'studio_ocr_model.dart';
 import 'studio_spacy_host.dart';
 import 'studio_spacy_setup.dart';
@@ -45,6 +48,7 @@ Future<void> showStudioDownloadsManager(
         spacy: studioSpacyHost,
         fontPacks: fontPacks ?? studioFontPackHost,
         ocrModel: ocrModel ?? studioOcrModel,
+        markers: studioMarkerModels,
         ocrOnly: ocrOnly,
       ),
     ),
@@ -64,6 +68,7 @@ class StudioDownloadsManager extends StatefulWidget {
     this.language = StudioLanguage.en,
     this.fontPacks,
     this.ocrModel,
+    this.markers,
     this.ocrOnly = false,
     this.activity,
     this.openLicence,
@@ -76,6 +81,7 @@ class StudioDownloadsManager extends StatefulWidget {
   /// Optional open font packs; null keeps the manager language-only (tests).
   final StudioFontPackHost? fontPacks;
   final StudioOcrModel? ocrModel;
+  final StudioMarkerModels? markers;
   final bool ocrOnly;
 
   /// The UI language of the dialog's own text.
@@ -111,6 +117,7 @@ class _StudioDownloadsManagerState extends State<StudioDownloadsManager> {
     widget.spacy.addListener(_changed);
     widget.fontPacks?.addListener(_changed);
     widget.ocrModel?.addListener(_changed);
+    widget.markers?.addListener(_changed);
     _activity.addListener(_changed);
     unawaited(
       _run(() async {
@@ -120,6 +127,7 @@ class _StudioDownloadsManagerState extends State<StudioDownloadsManager> {
             widget.morphology.refresh(),
             widget.spacy.refresh(),
             if (widget.fontPacks case final packs?) packs.refresh(),
+            if (widget.markers case final markers?) markers.refresh(),
           ],
           if (widget.ocrModel case final ocr?) ocr.refresh(),
         ]);
@@ -134,6 +142,7 @@ class _StudioDownloadsManagerState extends State<StudioDownloadsManager> {
     widget.spacy.removeListener(_changed);
     widget.fontPacks?.removeListener(_changed);
     widget.ocrModel?.removeListener(_changed);
+    widget.markers?.removeListener(_changed);
     _activity.removeListener(_changed);
     _scroll.dispose();
     super.dispose();
@@ -159,6 +168,7 @@ class _StudioDownloadsManagerState extends State<StudioDownloadsManager> {
 
   Future<void> _review(StudioDownloadItem item) {
     if (item.review == StudioDownloadReview.ocr) return _reviewOcr(item);
+    if (item.review == StudioDownloadReview.marks) return _reviewMarker(item);
     final fontHost = widget.fontPacks;
     final fontStatus = item.review == StudioDownloadReview.fontPack
         ? fontHost?.statuses
@@ -187,7 +197,8 @@ class _StudioDownloadsManagerState extends State<StudioDownloadsManager> {
             status: fontStatus!,
             host: fontHost!,
           ),
-          StudioDownloadReview.ocr => const SizedBox.shrink(),
+          StudioDownloadReview.ocr ||
+          StudioDownloadReview.marks => const SizedBox.shrink(),
         },
       ),
     );
@@ -205,29 +216,12 @@ class _StudioDownloadsManagerState extends State<StudioDownloadsManager> {
         .firstOrNull;
     if (package == null) return;
     final strings = StudioDownloadStrings(widget.language);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(item.title),
-        content: SingleChildScrollView(
-          child: SelectableText(
-            '${(item.bytes / (1024 * 1024)).toStringAsFixed(1)} MiB · ${item.licence}\n\n'
-            '${package.weights.map((weight) => '${weight.asset == null ? '' : '${strings.included}\n'}${weight.source}\nSHA-256\n${weight.digest}').join('\n\n')}',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(strings.cancel),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(strings.installLabel(item.title)),
-          ),
-        ],
-      ),
+    final confirmed = await _confirm(
+      item,
+      '${(item.bytes / (1024 * 1024)).toStringAsFixed(1)} MiB · ${item.licence}\n\n'
+      '${package.weights.map((weight) => '${weight.asset == null ? '' : '${strings.included}\n'}${weight.source}\nSHA-256\n${weight.digest}').join('\n\n')}',
     );
-    if (!mounted || confirmed != true || ocr.busy) return;
+    if (!confirmed || ocr.busy) return;
     await _run(
       () => _activity.track(
         item.id,
@@ -235,6 +229,57 @@ class _StudioDownloadsManagerState extends State<StudioDownloadsManager> {
         download: (progress) => ocr.installPackage(item.id, progress),
       ),
     );
+  }
+
+  Future<void> _reviewMarker(StudioDownloadItem item) async {
+    final markers = widget.markers;
+    final model = markers?.models
+        .where((value) => value.id == item.id)
+        .firstOrNull;
+    if (markers == null || model == null || markers.busy) return;
+    final strings = StudioMarkerStrings(widget.language);
+    final confirmed = await _confirm(
+      item,
+      '${strings.about(model)}\n\n${studioMarkerDetails(model)}',
+    );
+    if (!confirmed || markers.busy || markers.installed(model)) return;
+    await _run(() async {
+      try {
+        await _activity.track(
+          item.id,
+          cancel: markers.cancel,
+          download: (progress) => markers.install(model, progress),
+        );
+      } on StudioMarkerCancelled {
+        // As the user wished.
+      }
+    });
+  }
+
+  /// Shows [details], and asks before a download. False when this dialog is
+  /// gone, too.
+  Future<bool> _confirm(StudioDownloadItem item, String details) async {
+    final strings = StudioDownloadStrings(widget.language);
+    final installed = item.state == StudioDownloadState.installed;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(item.title),
+        content: SingleChildScrollView(child: SelectableText(details)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(installed ? strings.close : strings.cancel),
+          ),
+          if (!installed)
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(strings.installLabel(item.title)),
+            ),
+        ],
+      ),
+    );
+    return mounted && (confirmed ?? false);
   }
 
   Future<void> _openLicence(Uri url) async {
@@ -327,6 +372,7 @@ class _StudioDownloadsManagerState extends State<StudioDownloadsManager> {
       spacy: widget.spacy,
       fontPacks: widget.fontPacks,
       ocrModel: widget.ocrModel,
+      markers: widget.markers,
       pdfOcrOnly: widget.ocrOnly,
       activity: _activity,
     );
@@ -429,7 +475,9 @@ class _StudioDownloadsManagerState extends State<StudioDownloadsManager> {
                   (item.kind != StudioDownloadKind.fonts ||
                       !(widget.fontPacks?.busy ?? false)) &&
                   (item.kind != StudioDownloadKind.ocr ||
-                      !(widget.ocrModel?.busy ?? false)),
+                      !(widget.ocrModel?.busy ?? false)) &&
+                  (item.kind != StudioDownloadKind.marks ||
+                      !(widget.markers?.busy ?? false)),
               onReview: () => _review(item),
               onRemove: item.remove == null ? null : () => _run(item.remove!),
               onLicence: () => _openLicence(item.licenceUrl),
@@ -514,7 +562,7 @@ class _StudioDownloadsManagerState extends State<StudioDownloadsManager> {
           if (_error != null) ...<Widget>[
             const SizedBox(height: 8),
             Text(
-              _error!,
+              studioErrorText(_error!, StudioStrings(widget.language)),
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.error,
               ),
@@ -617,6 +665,7 @@ class StudioDownloadTile extends StatelessWidget {
     StudioDownloadKind.entities => Icons.label_outline,
     StudioDownloadKind.fonts => Icons.font_download_outlined,
     StudioDownloadKind.ocr => Icons.document_scanner_outlined,
+    StudioDownloadKind.marks => Icons.auto_awesome_outlined,
   };
 
   Widget _leading(ColorScheme scheme) {
@@ -875,7 +924,7 @@ class StudioDownloadTile extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(top: 2),
             child: Text(
-              problem,
+              studioErrorText(problem, StudioStrings(strings.language)),
               style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
             ),
           ),

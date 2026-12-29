@@ -58,6 +58,8 @@ StudioMailDraft applyStudioMailDefaultSignature(
       sender: sender,
       thread: draft.thread,
       attachments: draft.attachments,
+      signMode: draft.signMode,
+      encryptMode: draft.encryptMode,
     );
   }
   final signature = studioMailSignatureText(settings.signature);
@@ -86,6 +88,8 @@ StudioMailDraft applyStudioMailDefaultSignature(
     sender: sender,
     thread: draft.thread,
     attachments: draft.attachments,
+    signMode: draft.signMode,
+    encryptMode: draft.encryptMode,
   );
 }
 

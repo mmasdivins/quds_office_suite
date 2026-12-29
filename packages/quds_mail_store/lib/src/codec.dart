@@ -113,7 +113,9 @@ abstract final class MailStoreCodec {
     }
     return MailStorePayload(
       data: jsonEncode(<String, Object?>{
-        'version': draft.editorState?.serverCopy != null
+        'version': draft.editorState?.isProtected ?? false
+            ? 5
+            : draft.editorState?.serverCopy != null
             ? 4
             : draft.editorState?.format != null
             ? 3
@@ -135,14 +137,22 @@ abstract final class MailStoreCodec {
             'bcc': editor.bcc,
             'submissionUncertain': editor.submissionUncertain,
             'isCleared': editor.isCleared,
-            if (editor.serverCopy != null || editor.format != null)
+            if (editor.isProtected ||
+                editor.serverCopy != null ||
+                editor.format != null)
               'format': editor.format?.name,
             if (editor.serverCopy case final copy?)
               'serverCopy': <String, Object?>{
                 'itemId': copy.itemId,
                 'changeKey': copy.changeKey,
                 'fingerprint': copy.fingerprint,
-              },
+              }
+            else if (editor.isProtected)
+              'serverCopy': null,
+            if (editor.isProtected) ...{
+              'signing': editor.signing.name,
+              'encryption': editor.encryption.name,
+            },
           },
       }),
       blobs: blobs,
@@ -500,7 +510,7 @@ _JsonObject _blobToJson(MailBytes content) => {
 _JsonObject _draftObject(Object? value) {
   if (value is! _JsonObject) _invalid();
   final version = _integer(value['version']);
-  if (version < 1 || version > 4) _invalid();
+  if (version < 1 || version > 5) _invalid();
   final object = _object(value, [
     'version',
     'envelope',
@@ -525,11 +535,20 @@ MailDraftEditorState _editorStateFromJson(
     'submissionUncertain',
     'isCleared',
     if (version >= 3) 'format',
-    if (version == 4) 'serverCopy',
+    if (version >= 4) 'serverCopy',
+    if (version == 5) ...['signing', 'encryption'],
   ]);
   final format = version >= 3 ? state['format'] : null;
   // Version 3 is written only for a chosen format.
   if (version == 3 && format == null) _invalid();
+  final signing = _protection(state, 'signing', version: version);
+  final encryption = _protection(state, 'encryption', version: version);
+  // Version 5 is written only for a protected message.
+  if (version == 5 &&
+      signing == MailDraftProtection.none &&
+      encryption == MailDraftProtection.none) {
+    _invalid();
+  }
   return MailDraftEditorState(
     to: _string(state['to']),
     cc: _string(state['cc']),
@@ -539,9 +558,21 @@ MailDraftEditorState _editorStateFromJson(
     format: format == null
         ? null
         : MailComposeFormat.values.byName(_string(format)),
-    serverCopy: version == 4 ? _serverCopyFromJson(state['serverCopy']) : null,
+    serverCopy: version == 4 || version == 5 && state['serverCopy'] != null
+        ? _serverCopyFromJson(state['serverCopy'])
+        : null,
+    signing: signing,
+    encryption: encryption,
   );
 }
+
+MailDraftProtection _protection(
+  _JsonObject state,
+  String key, {
+  required int version,
+}) => version == 5
+    ? MailDraftProtection.values.byName(_string(state[key]))
+    : MailDraftProtection.none;
 
 MailDraftServerCopy _serverCopyFromJson(Object? value) {
   final copy = _object(value, const ['itemId', 'changeKey', 'fingerprint']);

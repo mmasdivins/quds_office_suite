@@ -5,6 +5,7 @@ import 'package:test/test.dart';
 
 const _officeNs = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0';
 const _drawNs = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
+const _chartNs = 'urn:oasis:names:tc:opendocument:xmlns:chart:1.0';
 const _tableNs = 'urn:oasis:names:tc:opendocument:xmlns:table:1.0';
 const _textNs = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
 
@@ -12,18 +13,18 @@ final _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
 );
 
+OpcPackage _package(PmlShape shape) => OpcPackage.openBytes(
+  OdpPresentationWriter.writeBytes(
+    PmlPresentation(
+      slides: [
+        PmlSlide(id: 1, shapes: [shape]),
+      ],
+    ),
+  ),
+);
+
 XmlElement _page(PmlShape shape) =>
-    XmlDocument.parse(
-          OpcPackage.openBytes(
-            OdpPresentationWriter.writeBytes(
-              PmlPresentation(
-                slides: [
-                  PmlSlide(id: 1, shapes: [shape]),
-                ],
-              ),
-            ),
-          ).getPart('/content.xml')!.readText(),
-        ).root!
+    XmlDocument.parse(_package(shape).getPart('/content.xml')!.readText()).root!
         .firstChild('body', namespaceUri: _officeNs)!
         .firstChild('presentation', namespaceUri: _officeNs)!
         .firstChild('page', namespaceUri: _drawNs)!;
@@ -74,23 +75,47 @@ List<List<String>> _cells(XmlElement table) => [
 ];
 
 void main() {
-  for (final kind in [
-    OfficeVisualKind.chartColumn,
-    OfficeVisualKind.chartBar,
-    OfficeVisualKind.chartPie,
-    OfficeVisualKind.chartLine,
+  for (final (kind, name) in [
+    (OfficeVisualKind.chartColumn, 'chart:bar'),
+    (OfficeVisualKind.chartBar, 'chart:bar'),
+    (OfficeVisualKind.chartPie, 'chart:circle'),
+    (OfficeVisualKind.chartLine, 'chart:line'),
   ]) {
-    test('$kind falls back to the exact ordered label/value table', () {
+    test('$kind stays a chart with its labels and values in order', () {
       final shape = _chart(kind: kind);
       final points = shape.visual!.points;
-      final page = _page(shape);
-      final frame = page.childrenNamed('frame', namespaceUri: _drawNs).single;
-      final table = frame.childrenNamed('table', namespaceUri: _tableNs).single;
-      expect(_cells(table), [
-        ['Label', 'Value'],
-        ['Q<&1', '10.5'],
-        ['Q2', '-20.25'],
-      ]);
+      final frame = _page(
+        shape,
+      ).childrenNamed('frame', namespaceUri: _drawNs).single;
+      final object = frame
+          .childrenNamed('object', namespaceUri: _drawNs)
+          .single;
+      final path = object.getAttribute('href')!;
+      final package = _package(shape);
+      final chart = XmlDocument.parse(
+        package.getPart('/${path.substring(2)}/content.xml')!.readText(),
+      ).root!;
+      expect(
+        _elements(chart, 'chart', _chartNs).single.getAttribute('class'),
+        name,
+      );
+      final cells = _elements(chart, 'table-cell', _tableNs).toList();
+      expect(
+        [
+          for (final cell in cells)
+            if (cell.text.startsWith('Q')) cell.text,
+        ],
+        ['Q<&1', 'Q2'],
+      );
+      expect(
+        [
+          for (final cell in cells)
+            if (cell.getAttribute('value', namespaceUri: _officeNs)
+                case final value?)
+              double.parse(value),
+        ],
+        [10.5, -20.25],
+      );
       expect(shape.table, isNull);
       expect(shape.visual!.points, same(points));
       expect(points.map((point) => (point.label, point.value)), [
@@ -100,6 +125,43 @@ void main() {
       expect(shape.transform.rot, 0);
     });
   }
+
+  test('a chart of an opened file keeps all of its series', () {
+    final deck = PmlPresentation(
+      slides: [
+        PmlSlide(id: 1, shapes: [_chart()]),
+      ],
+    );
+    final package = OpcPackage.openBytes(SlideSerializer().writeBytes(deck));
+    final part = package.parts.firstWhere(
+      (part) => part.uri.startsWith('/ppt/charts/'),
+    );
+    final xml = package.getPart(part.uri)!.readText();
+    final series = RegExp(
+      '<c:ser>.*?</c:ser>',
+      dotAll: true,
+    ).firstMatch(xml)![0]!;
+    package
+        .getPart(part.uri)!
+        .writeText(
+          xml.replaceFirst(
+            series,
+            '$series${series.replaceAll('10.5', '77').replaceFirst('<c:idx val="0"/><c:order val="0"/>', '<c:idx val="1"/><c:order val="1"/>')}',
+          ),
+        );
+    String saved(PmlPresentation deck) => OpcPackage.openBytes(
+      OdpPresentationWriter.writeBytes(deck),
+    ).getPart('/Object 1/content.xml')!.readText();
+
+    final opened = SlideDeserializer().readBytes(package.save());
+    expect(saved(opened), contains('office:value="77'));
+    // One that was changed is written as it is now, with the others.
+    final points = opened.slides.single.shapes.single.visual!.points;
+    points.first = points.first.copyWith(value: 5);
+    expect(saved(opened), contains('office:value="77'));
+    expect(saved(opened), contains('office:value="5'));
+    expect(saved(opened), isNot(contains('office:value="10.5')));
+  });
 
   test('an existing image stays preferred over chart fallback data', () {
     final shape = _chart(rotation: 90 * 60000);

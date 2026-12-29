@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_transport/quds_mail_transport.dart';
+import 'package:quds_office_engine/quds_office_engine.dart'
+    show OfficeFind, compareOfficeText;
 import 'package:quds_tasks_core/quds_tasks_core.dart';
 
 import 'credentials/secure_storage_macos_keychain.dart';
@@ -372,8 +374,7 @@ class _StudioContactsPageState extends State<StudioContactsPage> {
       );
     }
     if (id.provider == 'jmap') {
-      final auth =
-          (record['auth'] as String? ?? '').toLowerCase() == 'basic'
+      final auth = (record['auth'] as String? ?? '').toLowerCase() == 'basic'
           ? MailJmapAuthentication.basic
           : MailJmapAuthentication.bearer;
       final jmapConfig = MailJmapConfiguration(
@@ -490,7 +491,7 @@ class _StudioContactsPageState extends State<StudioContactsPage> {
         for (final entry in _contacts ?? const <EwsContact>[])
           if (entry.id != id) entry,
         ?contact,
-      ]..sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
+      ]..sort((a, b) => compareOfficeText(a.label, b.label));
     });
   }
 
@@ -683,12 +684,13 @@ class _StudioContactsPageState extends State<StudioContactsPage> {
             );
     }
     final query = _search.text.trim();
-    final words = query.toLowerCase().split(RegExp(r'\s+'));
+    final words = query.split(RegExp(r'\s+'));
     final shown = [
       for (final contact in _contacts ?? const <EwsContact>[])
         if (query.isEmpty ||
             words.every(
-              contact.fields.values.join('\n').toLowerCase().contains,
+              (word) =>
+                  OfficeFind.contains(contact.fields.values.join('\n'), word),
             ))
           contact,
     ];
@@ -766,52 +768,43 @@ class _StudioContactsPageState extends State<StudioContactsPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           widget.chromeBuilder(context),
-          StudioRibbonSurface(
-            child: StudioRibbonStyle(
-              compact: widget.compactRibbon,
-              showCommandLabels: widget.showCommandLabels,
-              showGroupLabels: widget.showGroupLabels,
-              child: SizedBox(
-                height: StudioRibbonStrip.preferredHeight(
-                  context,
-                  compact: widget.compactRibbon,
-                  showCommandLabels: widget.showCommandLabels,
-                  showGroupLabels: widget.showGroupLabels,
-                ),
-                child: StudioRibbonStrip(
-                  showDividers: false,
-                  groups: [
-                    StudioRibbonGroup(
-                      id: 'contacts-contacts',
-                      title: strings.contactsTitle,
-                      children: [
-                        command(
-                          Icons.person_add_alt_outlined,
-                          strings.contactsNew,
-                          canCreate ? _edit : null,
-                        ),
-                      ],
-                    ),
-                    StudioRibbonGroup(
-                      id: 'contacts-connection',
-                      title: strings.contactsAccounts,
-                      children: [
-                        command(
-                          Icons.sync,
-                          strings.contactsRefresh,
-                          _busy ? null : _connect,
-                        ),
-                        command(
-                          Icons.settings_outlined,
-                          strings.contactsConnections,
-                          widget.openConnections,
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+          StudioRibbon(
+            compact: widget.compactRibbon,
+            showCommandLabels: widget.showCommandLabels,
+            showGroupLabels: widget.showGroupLabels,
+            previousTooltip: _strings.productivity('Previous commands'),
+            nextTooltip: _strings.productivity('More commands'),
+            allTooltip: _strings.productivity('All commands'),
+            showDividers: false,
+            groups: [
+              StudioRibbonGroup(
+                id: 'contacts-contacts',
+                title: strings.contactsTitle,
+                children: [
+                  command(
+                    Icons.person_add_alt_outlined,
+                    strings.contactsNew,
+                    canCreate ? _edit : null,
+                  ),
+                ],
               ),
-            ),
+              StudioRibbonGroup(
+                id: 'contacts-connection',
+                title: strings.contactsAccounts,
+                children: [
+                  command(
+                    Icons.sync,
+                    strings.contactsRefresh,
+                    _busy ? null : _connect,
+                  ),
+                  command(
+                    Icons.settings_outlined,
+                    strings.contactsConnections,
+                    widget.openConnections,
+                  ),
+                ],
+              ),
+            ],
           ),
           if (_busy || _searching)
             StudioSyncProgress(
@@ -851,19 +844,25 @@ class _StudioContactsPageState extends State<StudioContactsPage> {
                     ),
                   ),
                   if (_accounts.length > 1)
-                    DropdownButton<TaskAccountId>(
-                      key: const ValueKey('studio-contacts-account'),
-                      value: _selected,
-                      onChanged: (id) {
-                        if (id != null) _select(id);
-                      },
-                      items: [
-                        for (final account in _accounts)
-                          DropdownMenuItem(
-                            value: account.id,
-                            child: Text(account.label),
-                          ),
-                      ],
+                    IntrinsicWidth(
+                      child: DropdownButton<TaskAccountId>(
+                        isExpanded: true,
+                        key: const ValueKey('studio-contacts-account'),
+                        value: _selected,
+                        onChanged: (id) {
+                          if (id != null) _select(id);
+                        },
+                        items: [
+                          for (final account in _accounts)
+                            DropdownMenuItem(
+                              value: account.id,
+                              child: Text(
+                                account.label,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                 ],
               ),

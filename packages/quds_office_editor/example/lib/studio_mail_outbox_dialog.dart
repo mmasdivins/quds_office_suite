@@ -5,17 +5,29 @@ import 'package:enough_mail/enough_mail.dart' as mail;
 import 'package:flutter/material.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
 
-import 'studio_mail_outbox.dart';
+import 'studio_command_menu.dart';
+import 'studio_dialog_heading.dart';
 import 'studio_mail_draft.dart';
+import 'studio_mail_outbox.dart';
 import 'studio_mail_outbox_export.dart';
 import 'studio_mail_outbox_review.dart';
-import 'studio_mail_outbox_strings.dart';
 import 'studio_mail_outbox_schedule_session.dart';
+import 'studio_mail_outbox_strings.dart';
 import 'studio_mail_schedule_dialog.dart';
 import 'studio_mail_schedule_strings.dart';
 import 'studio_strings.dart';
 
 /// A local, account-scoped foreground queue. Opening or refreshing never sends.
+enum _ActionRank { first, second, other }
+
+/// A command for a message, and whether it is shown `always` or, on a phone,
+/// in the menu.
+typedef _OutboxAction = ({
+  StudioCommand command,
+  _ActionRank rank,
+  bool always,
+});
+
 class StudioMailOutboxDialog extends StatefulWidget {
   const StudioMailOutboxDialog({
     super.key,
@@ -440,46 +452,160 @@ class _StudioMailOutboxDialogState extends State<StudioMailOutboxDialog>
     );
   }
 
-  List<Widget> _scheduleActions(MailOutboxEntry entry) {
+  List<_OutboxAction> _scheduleActions(MailOutboxEntry entry) {
     if (_scheduling == null || !entry.canSchedule) return const [];
     final strings = widget.strings;
     final active = _scheduleSession.isArmed(entry);
     return [
       if (entry.sendNotBefore == null)
-        OutlinedButton.icon(
-          key: ValueKey('studio-mail-outbox-delay-${entry.id}'),
-          onPressed: _busy ? null : () => _schedule(entry, undoWindow: true),
-          icon: const Icon(Icons.undo),
-          label: Text(strings.mailSendWithUndo),
+        (
+          command: (
+            key: ValueKey('studio-mail-outbox-delay-${entry.id}'),
+            icon: Icons.undo,
+            label: strings.mailSendWithUndo,
+            run: _busy ? null : () => _schedule(entry, undoWindow: true),
+          ),
+          rank: _ActionRank.second,
+          always: false,
         ),
-      OutlinedButton.icon(
-        key: ValueKey('studio-mail-outbox-schedule-${entry.id}'),
-        onPressed: _busy ? null : () => _schedule(entry),
-        icon: const Icon(Icons.schedule_send_outlined),
-        label: Text(strings.mailSendLater),
+      (
+        command: (
+          key: ValueKey('studio-mail-outbox-schedule-${entry.id}'),
+          icon: Icons.schedule_send_outlined,
+          label: strings.mailSendLater,
+          run: _busy ? null : () => _schedule(entry),
+        ),
+        rank: _ActionRank.second,
+        always: false,
       ),
       if (entry.sendNotBefore != null) ...[
-        if (active)
-          TextButton(
-            key: ValueKey('studio-mail-outbox-pause-${entry.id}'),
-            onPressed: _busy
-                ? null
-                : () => setState(() => _scheduleSession.pause(entry)),
-            child: Text(strings.mailSchedulePause),
-          )
-        else
-          OutlinedButton(
-            key: ValueKey('studio-mail-outbox-resume-${entry.id}'),
-            onPressed: _busy ? null : () => _resume(entry),
-            child: Text(strings.mailScheduleResume),
+        (
+          command: active
+              ? (
+                  key: ValueKey('studio-mail-outbox-pause-${entry.id}'),
+                  icon: null,
+                  label: strings.mailSchedulePause,
+                  run: _busy
+                      ? null
+                      : () => setState(() => _scheduleSession.pause(entry)),
+                )
+              : (
+                  key: ValueKey('studio-mail-outbox-resume-${entry.id}'),
+                  icon: null,
+                  label: strings.mailScheduleResume,
+                  run: _busy ? null : () => _resume(entry),
+                ),
+          rank: active ? _ActionRank.other : _ActionRank.second,
+          always: true,
+        ),
+        (
+          command: (
+            key: ValueKey('studio-mail-outbox-undo-${entry.id}'),
+            icon: null,
+            label: strings.mailScheduleUndo,
+            run: _busy ? null : () => _undoSchedule(entry),
           ),
-        TextButton(
-          key: ValueKey('studio-mail-outbox-undo-${entry.id}'),
-          onPressed: _busy ? null : () => _undoSchedule(entry),
-          child: Text(strings.mailScheduleUndo),
+          rank: _ActionRank.other,
+          always: false,
         ),
       ],
     ];
+  }
+
+  List<_OutboxAction> _actions(MailOutboxEntry entry) {
+    final strings = widget.strings;
+    _OutboxAction other(
+      String name,
+      IconData? icon,
+      String label,
+      VoidCallback run, {
+      bool always = false,
+    }) => (
+      command: (
+        key: ValueKey('studio-mail-outbox-$name-${entry.id}'),
+        icon: icon,
+        label: label,
+        run: _busy ? null : run,
+      ),
+      rank: _ActionRank.other,
+      always: always,
+    );
+    return [
+      if (!_inline)
+        other(
+          'review',
+          Icons.preview_outlined,
+          strings.mailOutboxPreview,
+          () => _review(entry),
+          always: true,
+        ),
+      if (entry.canBeginAttempt || entry.canBeginAcknowledgedAttempt)
+        (
+          command: (
+            key: ValueKey('studio-mail-outbox-send-${entry.id}'),
+            icon: Icons.send_outlined,
+            label: entry.canBeginAcknowledgedAttempt
+                ? strings.mailOutboxCheckRetry
+                : entry.attemptNumber == 0
+                ? strings.mailOutboxSend
+                : strings.mailOutboxRetry,
+            run:
+                _busy ||
+                    (entry.sendNotBefore != null &&
+                        entry.canSchedule &&
+                        _scheduling == null)
+                ? null
+                : () => _send(entry),
+          ),
+          rank: _ActionRank.first,
+          always: true,
+        ),
+      ..._scheduleActions(entry),
+      if (entry.canCancel)
+        other('cancel', null, strings.mailOutboxCancel, () => _cancel(entry)),
+      if (_management != null && entry.canCancel)
+        other(
+          'edit',
+          Icons.edit_outlined,
+          strings.mailOutboxEdit,
+          () => _edit(entry),
+        ),
+      if (_management != null && entry.canCloseUncertain)
+        other(
+          'stop',
+          null,
+          strings.mailOutboxStopRetrying,
+          () => _closeUncertain(entry),
+        ),
+      if (entry.canRemove)
+        other('remove', null, strings.mailOutboxRemove, () => _remove(entry)),
+    ];
+  }
+
+  Widget _actionButton(_OutboxAction action) {
+    final command = action.command;
+    final icon = command.icon == null ? null : Icon(command.icon);
+    final label = Text(command.label);
+    return switch (action.rank) {
+      _ActionRank.first => FilledButton.icon(
+        key: command.key,
+        onPressed: command.run,
+        icon: icon,
+        label: label,
+      ),
+      _ActionRank.second => OutlinedButton.icon(
+        key: command.key,
+        onPressed: command.run,
+        icon: icon,
+        label: label,
+      ),
+      _ActionRank.other => TextButton.icon(
+        key: command.key,
+        onPressed: command.run,
+        icon: icon,
+        label: label,
+      ),
+    };
   }
 
   Future<void> _cancel(MailOutboxEntry entry) => _run(() async {
@@ -583,6 +709,8 @@ class _StudioMailOutboxDialogState extends State<StudioMailOutboxDialog>
 
   Widget _entryCard(MailOutboxEntry entry) {
     final strings = widget.strings;
+    final narrow = MediaQuery.sizeOf(context).width < 600;
+    final actions = _actions(entry);
     return Card(
       key: ValueKey('studio-mail-outbox-${entry.id}'),
       child: Padding(
@@ -605,6 +733,7 @@ class _StudioMailOutboxDialogState extends State<StudioMailOutboxDialog>
               textDirection: TextDirection.ltr,
             ),
             ExpansionTile(
+              tilePadding: narrow ? EdgeInsets.zero : null,
               title: Text(strings.mailOutboxRecipients),
               children: [
                 Padding(
@@ -624,58 +753,18 @@ class _StudioMailOutboxDialogState extends State<StudioMailOutboxDialog>
             Wrap(
               spacing: 8,
               runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (!_inline)
-                  TextButton.icon(
-                    key: ValueKey('studio-mail-outbox-review-${entry.id}'),
-                    onPressed: _busy ? null : () => _review(entry),
-                    icon: const Icon(Icons.preview_outlined),
-                    label: Text(strings.mailOutboxPreview),
-                  ),
-                if (entry.canBeginAttempt || entry.canBeginAcknowledgedAttempt)
-                  FilledButton.icon(
-                    key: ValueKey('studio-mail-outbox-send-${entry.id}'),
-                    onPressed:
-                        _busy ||
-                            (entry.sendNotBefore != null &&
-                                entry.canSchedule &&
-                                _scheduling == null)
-                        ? null
-                        : () => _send(entry),
-                    icon: const Icon(Icons.send_outlined),
-                    label: Text(
-                      entry.canBeginAcknowledgedAttempt
-                          ? strings.mailOutboxCheckRetry
-                          : entry.attemptNumber == 0
-                          ? strings.mailOutboxSend
-                          : strings.mailOutboxRetry,
-                    ),
-                  ),
-                ..._scheduleActions(entry),
-                if (entry.canCancel)
-                  TextButton(
-                    key: ValueKey('studio-mail-outbox-cancel-${entry.id}'),
-                    onPressed: _busy ? null : () => _cancel(entry),
-                    child: Text(strings.mailOutboxCancel),
-                  ),
-                if (_management != null && entry.canCancel)
-                  TextButton.icon(
-                    key: ValueKey('studio-mail-outbox-edit-${entry.id}'),
-                    onPressed: _busy ? null : () => _edit(entry),
-                    icon: const Icon(Icons.edit_outlined),
-                    label: Text(strings.mailOutboxEdit),
-                  ),
-                if (_management != null && entry.canCloseUncertain)
-                  TextButton(
-                    key: ValueKey('studio-mail-outbox-stop-${entry.id}'),
-                    onPressed: _busy ? null : () => _closeUncertain(entry),
-                    child: Text(strings.mailOutboxStopRetrying),
-                  ),
-                if (entry.canRemove)
-                  TextButton(
-                    key: ValueKey('studio-mail-outbox-remove-${entry.id}'),
-                    onPressed: _busy ? null : () => _remove(entry),
-                    child: Text(strings.mailOutboxRemove),
+                for (final action in actions)
+                  if (!narrow || action.always) _actionButton(action),
+                if (narrow && actions.any((action) => !action.always))
+                  StudioCommandMenu(
+                    key: ValueKey('studio-mail-outbox-more-${entry.id}'),
+                    tooltip: strings.productivity('More commands'),
+                    commands: [
+                      for (final action in actions)
+                        if (!action.always) action.command,
+                    ],
                   ),
               ],
             ),
@@ -766,18 +855,16 @@ class _StudioMailOutboxDialogState extends State<StudioMailOutboxDialog>
   Widget build(BuildContext context) {
     final strings = widget.strings;
     final content = Padding(
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 12 : 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  strings.mailOutbox,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
+          StudioDialogHeading(
+            strings: strings,
+            title: strings.mailOutbox,
+            explanation: strings.mailOutboxExplanation,
+            hasContent: _entries.isNotEmpty,
+            actions: [
               IconButton(
                 tooltip: strings.refresh,
                 onPressed: _busy ? null : _refresh,
@@ -792,8 +879,6 @@ class _StudioMailOutboxDialogState extends State<StudioMailOutboxDialog>
               ),
             ],
           ),
-          Text(strings.mailOutboxExplanation),
-          const SizedBox(height: 12),
           if (_busy) const LinearProgressIndicator(),
           if (_error != null)
             Text(
@@ -819,7 +904,12 @@ class _StudioMailOutboxDialogState extends State<StudioMailOutboxDialog>
     if (_inline) return content;
     return PopScope(
       canPop: !_busy,
-      child: Dialog(child: SizedBox(width: 760, height: 620, child: content)),
+      child: Dialog(
+        insetPadding: MediaQuery.sizeOf(context).width < 600
+            ? const EdgeInsets.all(12)
+            : null,
+        child: SizedBox(width: 760, height: 620, child: content),
+      ),
     );
   }
 }

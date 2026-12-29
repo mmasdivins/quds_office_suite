@@ -47,6 +47,21 @@ abstract final class StudioFonts {
     await _loadPlatformFamilies();
   }
 
+  /// Arabic fonts by ieasybooks that show more than the text says: vowel
+  /// signs, or the metre of a verse. Loaded when they are needed.
+  static const kitab = {
+    'Tashkeel Kitab': 'TashkeelKitab.ttf',
+    'Poetry Kitab': 'PoetryKitab.ttf',
+  };
+
+  static Future<void> loadKitab(String family) async {
+    if (OfficeHostFonts.registeredFamily(family) != null) return;
+    await OfficeHostFonts.registerFamily(
+      family: family,
+      faces: [await rootBundle.load('fonts/${kitab[family]!}')],
+    );
+  }
+
   /// Loads a user-selected font locally for the current browser session.
   static Future<String?> importFont() async {
     const maxBytes = 16 * 1024 * 1024;

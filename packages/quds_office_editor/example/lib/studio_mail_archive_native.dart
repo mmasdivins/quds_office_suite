@@ -7,6 +7,7 @@ import 'package:quds_mail_mime/quds_mail_mime.dart';
 import 'package:quds_mail_store/quds_mail_store.dart';
 import 'package:quds_mail_ui/quds_mail_ui.dart';
 
+import 'studio_command_menu.dart';
 import 'studio_mail_message_view.dart';
 import 'studio_mail_archive_host.dart';
 import 'studio_mail_archive_directory_import.dart';
@@ -1076,6 +1077,12 @@ class _StudioMailArchiveDialogState extends State<StudioMailArchiveDialog> {
         appBar: AppBar(
           title: Text(s.archiveTitle, overflow: TextOverflow.ellipsis),
           actions: [
+            if (_narrow)
+              StudioCommandMenu(
+                key: const ValueKey('archive-commands'),
+                tooltip: s.productivity('More commands'),
+                commands: _commands,
+              ),
             IconButton(
               onPressed: () => Navigator.of(context).pop(),
               tooltip: s.close,
@@ -1103,292 +1110,330 @@ class _StudioMailArchiveDialogState extends State<StudioMailArchiveDialog> {
     ),
   );
 
-  Widget _controls(double width) => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          s.archiveStorageNotice,
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        if (_stats case final stats?)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              s.archiveStats(
-                stats.messages,
-                stats.rawBytes,
-                stats.indexedMessages,
-              ),
-              key: const ValueKey('archive-stats'),
-            ),
-          ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            OutlinedButton.icon(
-              key: const ValueKey('archive-import'),
-              onPressed: _ready && !_searching ? _import : null,
-              icon: const Icon(Icons.archive_outlined),
-              label: Text(s.archiveImport),
-            ),
-            OutlinedButton.icon(
-              key: const ValueKey('archive-import-directory'),
-              onPressed: _ready && !_searching ? _importDirectory : null,
-              icon: const Icon(Icons.folder_open),
-              label: Text(s.archiveImportDirectory),
-            ),
-            OutlinedButton.icon(
-              key: const ValueKey('archive-restore-export'),
-              onPressed: _ready && !_searching ? _restoreExport : null,
-              icon: const Icon(Icons.restore_page_outlined),
-              label: Text(s.archiveRestoreExport),
-            ),
-            OutlinedButton.icon(
-              key: const ValueKey('archive-bulk-export'),
-              onPressed: _ready && !_searching ? () => _bulkExport() : null,
-              icon: const Icon(Icons.drive_folder_upload_outlined),
-              label: Text(s.archiveBulkExport),
-            ),
-            TextButton.icon(
-              key: const ValueKey('archive-restore-progress'),
-              onPressed: _ready && !_searching ? _restoreProgress : null,
-              icon: const Icon(Icons.history),
-              label: Text(s.archiveRestoreProgress),
-            ),
-            TextButton.icon(
-              key: const ValueKey('archive-resume-export'),
-              onPressed: _ready && !_searching
-                  ? () => _bulkExport(resume: true)
-                  : null,
-              icon: const Icon(Icons.play_arrow_outlined),
-              label: Text(s.archiveResumeExport),
-            ),
-            TextButton.icon(
-              key: const ValueKey('archive-verify'),
-              onPressed: _ready && !_searching ? () => _maintain(false) : null,
-              icon: const Icon(Icons.verified_outlined),
-              label: Text(s.archiveVerify),
-            ),
-            TextButton.icon(
-              key: const ValueKey('archive-rebuild'),
-              onPressed: _ready && !_searching ? () => _maintain(true) : null,
-              icon: const Icon(Icons.manage_search),
-              label: Text(s.archiveRebuild),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                key: const ValueKey('archive-query'),
-                controller: _query,
-                enabled: !_working,
-                maxLength: 1024,
-                decoration: InputDecoration(
-                  labelText: s.archiveSearch,
-                  counterText: '',
-                  border: const OutlineInputBorder(),
-                ),
-                onSubmitted: (_) => _search(),
-              ),
-            ),
-            IconButton(
-              key: const ValueKey('archive-search'),
-              onPressed: _ready ? () => _search() : null,
-              tooltip: s.archiveSearch,
-              icon: const Icon(Icons.search),
-            ),
-          ],
-        ),
-        ExpansionTile(
-          key: const ValueKey('archive-filter-panel'),
-          title: Text(s.archiveFilters),
-          tilePadding: EdgeInsets.zero,
-          children: [
-            _filters(width - 24),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(
-                s.archiveSearchHelp,
-                key: const ValueKey('archive-query-help'),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-          ],
-        ),
-        Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            TextButton.icon(
-              key: const ValueKey('archive-save-search'),
-              onPressed: _ready && !_searching ? _saveSearch : null,
-              icon: const Icon(Icons.bookmark_add_outlined),
-              label: Text(s.archiveSaveSearch),
-            ),
-            if (_saved.isNotEmpty)
-              PopupMenuButton<MailArchiveSavedSearch>(
-                key: const ValueKey('archive-saved-searches'),
-                enabled: _ready,
-                tooltip: s.archiveSavedSearches,
-                onSelected: _loadSearch,
-                itemBuilder: (_) => [
-                  for (final item in _saved)
-                    PopupMenuItem(
-                      value: item,
-                      child: Text(
-                        item.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Text(
-                    _selectedSearch ?? s.archiveSavedSearches,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-            if (_selectedSearch != null)
-              IconButton(
-                key: const ValueKey('archive-delete-search'),
-                tooltip: s.archiveDeleteSearch,
-                onPressed: _ready && !_searching ? _removeSearch : null,
-                icon: const Icon(Icons.bookmark_remove_outlined),
-              ),
-          ],
-        ),
-        ExpansionTile(
-          title: Text(s.archiveIndexingOptions),
-          tilePadding: EdgeInsets.zero,
-          children: [
-            SwitchListTile(
-              key: const ValueKey('archive-index-attachments'),
-              contentPadding: EdgeInsets.zero,
-              title: Text(s.archiveIndexAttachmentText),
-              subtitle: Text(s.archiveRebuildHelp),
-              value: _indexAttachments,
-              onChanged: _working
-                  ? null
-                  : (value) => setState(() => _indexAttachments = value),
-            ),
-          ],
-        ),
-        ExpansionTile(
-          title: Text(s.archiveDiagnostics),
-          tilePadding: EdgeInsets.zero,
-          children: [
-            SwitchListTile(
-              key: const ValueKey('archive-diagnostics'),
-              contentPadding: EdgeInsets.zero,
-              title: Text(s.archiveDiagnostics),
-              subtitle: Text(s.archiveDiagnosticsHelp),
-              value: _verbose,
-              onChanged: _setDiagnostics,
-            ),
-          ],
-        ),
-        if (_opening || _searching || _working)
-          const LinearProgressIndicator(minHeight: 2),
-        if (_working)
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            children: [
-              Text('${s.archiveWorking} ${s.archiveProgress(_processed)}'),
-              TextButton(
-                key: const ValueKey('archive-cancel'),
-                onPressed: () => _cancellation?.cancel(),
-                child: Text(s.archiveCancel),
-              ),
-            ],
-          ),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: SelectableText(
-              _error!,
-              key: const ValueKey('archive-error'),
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-          ),
-        if (_exportDirectory != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(s.archiveExportDestination),
-                SelectableText(
-                  _exportDirectory!,
-                  key: const ValueKey('archive-export-directory'),
-                  textDirection: TextDirection.ltr,
-                ),
-              ],
-            ),
-          ),
-        if (_notice != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: SelectableText(
-              _notice!,
-              key: const ValueKey('archive-notice'),
-            ),
-          ),
-        if (_restoreFailures.isNotEmpty || _restoreDroppedFailures > 0)
-          ExpansionTile(
-            key: const ValueKey('archive-restore-failures'),
-            title: Text(s.archiveRestoreFailures),
-            children: [
-              Text(
-                s.archiveFolderItemFailures(
-                  _restoreFailures.length,
-                  _restoreDroppedFailures,
-                ),
-              ),
-              for (final failure in _restoreFailures)
-                ListTile(
-                  dense: true,
-                  title: Text(s.archiveRestoreItem(failure.ordinal)),
-                  subtitle: Text(s.archiveProblem(failure.code)),
-                ),
-            ],
-          ),
-        if (_issues.isNotEmpty)
-          ExpansionTile(
-            title: Text(s.archiveIntegrityIssues),
-            children: [
-              for (final issue in _issues)
-                ListTile(
-                  dense: true,
-                  title: Text(s.archiveIntegrityIssue(issue.code)),
-                  subtitle: Text(
-                    issue.id,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-            ],
-          ),
-        if (_store == null && !_opening)
-          TextButton(
-            key: const ValueKey('archive-retry'),
-            onPressed: _open,
-            child: Text(s.archiveRetry),
-          ),
-      ],
+  bool get _narrow => MediaQuery.sizeOf(context).width < 600;
+
+  /// What can be done with the archive, the frequent commands first.
+  List<StudioCommand> get _commands => [
+    (
+      key: const ValueKey('archive-import'),
+      icon: Icons.archive_outlined,
+      label: s.archiveImport,
+      run: _ready && !_searching ? _import : null,
     ),
-  );
+    (
+      key: const ValueKey('archive-import-directory'),
+      icon: Icons.folder_open,
+      label: s.archiveImportDirectory,
+      run: _ready && !_searching ? _importDirectory : null,
+    ),
+    (
+      key: const ValueKey('archive-restore-export'),
+      icon: Icons.restore_page_outlined,
+      label: s.archiveRestoreExport,
+      run: _ready && !_searching ? _restoreExport : null,
+    ),
+    (
+      key: const ValueKey('archive-bulk-export'),
+      icon: Icons.drive_folder_upload_outlined,
+      label: s.archiveBulkExport,
+      run: _ready && !_searching ? () => _bulkExport() : null,
+    ),
+    (
+      key: const ValueKey('archive-restore-progress'),
+      icon: Icons.history,
+      label: s.archiveRestoreProgress,
+      run: _ready && !_searching ? _restoreProgress : null,
+    ),
+    (
+      key: const ValueKey('archive-resume-export'),
+      icon: Icons.play_arrow_outlined,
+      label: s.archiveResumeExport,
+      run: _ready && !_searching ? () => _bulkExport(resume: true) : null,
+    ),
+    (
+      key: const ValueKey('archive-verify'),
+      icon: Icons.verified_outlined,
+      label: s.archiveVerify,
+      run: _ready && !_searching ? () => _maintain(false) : null,
+    ),
+    (
+      key: const ValueKey('archive-rebuild'),
+      icon: Icons.manage_search,
+      label: s.archiveRebuild,
+      run: _ready && !_searching ? () => _maintain(true) : null,
+    ),
+  ];
+
+  /// On a phone, where the results leave little room, the search comes first
+  /// and the commands are in a menu of the title bar.
+  Widget _controls(double width) {
+    final about = [
+      Text(
+        s.archiveStorageNotice,
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+      if (_stats case final stats?)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text(
+            s.archiveStats(
+              stats.messages,
+              stats.rawBytes,
+              stats.indexedMessages,
+            ),
+            key: const ValueKey('archive-stats'),
+          ),
+        ),
+    ];
+    final search = [
+      Row(
+        key: const ValueKey('archive-search-row'),
+        children: [
+          Expanded(
+            child: TextField(
+              key: const ValueKey('archive-query'),
+              controller: _query,
+              enabled: !_working,
+              maxLength: 1024,
+              decoration: InputDecoration(
+                labelText: s.archiveSearch,
+                counterText: '',
+                border: const OutlineInputBorder(),
+              ),
+              onSubmitted: (_) => _search(),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('archive-search'),
+            onPressed: _ready ? () => _search() : null,
+            tooltip: s.archiveSearch,
+            icon: const Icon(Icons.search),
+          ),
+        ],
+      ),
+      ExpansionTile(
+        key: const ValueKey('archive-filter-panel'),
+        title: Text(s.archiveFilters),
+        tilePadding: EdgeInsets.zero,
+        children: [
+          _filters(width - 24),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              s.archiveSearchHelp,
+              key: const ValueKey('archive-query-help'),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ],
+      ),
+      Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          TextButton.icon(
+            key: const ValueKey('archive-save-search'),
+            onPressed: _ready && !_searching ? _saveSearch : null,
+            icon: const Icon(Icons.bookmark_add_outlined),
+            label: Text(s.archiveSaveSearch),
+          ),
+          if (_saved.isNotEmpty)
+            PopupMenuButton<MailArchiveSavedSearch>(
+              key: const ValueKey('archive-saved-searches'),
+              enabled: _ready,
+              tooltip: s.archiveSavedSearches,
+              onSelected: _loadSearch,
+              itemBuilder: (_) => [
+                for (final item in _saved)
+                  PopupMenuItem(
+                    value: item,
+                    child: Text(
+                      item.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text(
+                  _selectedSearch ?? s.archiveSavedSearches,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          if (_selectedSearch != null)
+            IconButton(
+              key: const ValueKey('archive-delete-search'),
+              tooltip: s.archiveDeleteSearch,
+              onPressed: _ready && !_searching ? _removeSearch : null,
+              icon: const Icon(Icons.bookmark_remove_outlined),
+            ),
+        ],
+      ),
+    ];
+    final options = [
+      ExpansionTile(
+        title: Text(s.archiveIndexingOptions),
+        tilePadding: EdgeInsets.zero,
+        children: [
+          SwitchListTile(
+            key: const ValueKey('archive-index-attachments'),
+            contentPadding: EdgeInsets.zero,
+            title: Text(s.archiveIndexAttachmentText),
+            subtitle: Text(s.archiveRebuildHelp),
+            value: _indexAttachments,
+            onChanged: _working
+                ? null
+                : (value) => setState(() => _indexAttachments = value),
+          ),
+        ],
+      ),
+      ExpansionTile(
+        title: Text(s.archiveDiagnostics),
+        tilePadding: EdgeInsets.zero,
+        children: [
+          SwitchListTile(
+            key: const ValueKey('archive-diagnostics'),
+            contentPadding: EdgeInsets.zero,
+            title: Text(s.archiveDiagnostics),
+            subtitle: Text(s.archiveDiagnosticsHelp),
+            value: _verbose,
+            onChanged: _setDiagnostics,
+          ),
+        ],
+      ),
+    ];
+    final status = [
+      if (_opening || _searching || _working)
+        const LinearProgressIndicator(minHeight: 2),
+      if (_working)
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          children: [
+            Text('${s.archiveWorking} ${s.archiveProgress(_processed)}'),
+            TextButton(
+              key: const ValueKey('archive-cancel'),
+              onPressed: () => _cancellation?.cancel(),
+              child: Text(s.archiveCancel),
+            ),
+          ],
+        ),
+      if (_error != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: SelectableText(
+            _error!,
+            key: const ValueKey('archive-error'),
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+      if (_exportDirectory != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(s.archiveExportDestination),
+              SelectableText(
+                _exportDirectory!,
+                key: const ValueKey('archive-export-directory'),
+                textDirection: TextDirection.ltr,
+              ),
+            ],
+          ),
+        ),
+      if (_notice != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: SelectableText(
+            _notice!,
+            key: const ValueKey('archive-notice'),
+          ),
+        ),
+      if (_restoreFailures.isNotEmpty || _restoreDroppedFailures > 0)
+        ExpansionTile(
+          key: const ValueKey('archive-restore-failures'),
+          title: Text(s.archiveRestoreFailures),
+          children: [
+            Text(
+              s.archiveFolderItemFailures(
+                _restoreFailures.length,
+                _restoreDroppedFailures,
+              ),
+            ),
+            for (final failure in _restoreFailures)
+              ListTile(
+                dense: true,
+                title: Text(s.archiveRestoreItem(failure.ordinal)),
+                subtitle: Text(s.archiveProblem(failure.code)),
+              ),
+          ],
+        ),
+      if (_issues.isNotEmpty)
+        ExpansionTile(
+          title: Text(s.archiveIntegrityIssues),
+          children: [
+            for (final issue in _issues)
+              ListTile(
+                dense: true,
+                title: Text(s.archiveIntegrityIssue(issue.code)),
+                subtitle: Text(
+                  issue.id,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          ],
+        ),
+      if (_store == null && !_opening)
+        TextButton(
+          key: const ValueKey('archive-retry'),
+          onPressed: _open,
+          child: Text(s.archiveRetry),
+        ),
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: _narrow
+            ? [...status, ...search, ...about, ...options]
+            : [
+                ...about,
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final (index, command) in _commands.indexed)
+                      if (index < 4)
+                        OutlinedButton.icon(
+                          key: command.key,
+                          onPressed: command.run,
+                          icon: Icon(command.icon),
+                          label: Text(command.label),
+                        )
+                      else
+                        TextButton.icon(
+                          key: command.key,
+                          onPressed: command.run,
+                          icon: Icon(command.icon),
+                          label: Text(command.label),
+                        ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ...search,
+                ...options,
+                ...status,
+              ],
+      ),
+    );
+  }
 
   Widget _filters(double width) {
     final fieldWidth = width >= 600 ? (width - 12) / 2 : width;

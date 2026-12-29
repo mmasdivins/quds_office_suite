@@ -516,7 +516,7 @@ void main() {
       );
     }
 
-    // Mail, Calendar, Tasks and Contacts share one organizer menu beside the document
+    // Mail, Calendar, Tasks, Contacts and Notes share one organizer menu beside the document
     // modules. Open it, read every item, then dismiss it again.
     Future<void> expectOrganizer(List<String> labels) async {
       await tester.tap(find.byKey(const ValueKey('studio-organizer-menu')));
@@ -535,7 +535,13 @@ void main() {
       'Presentations',
       'PDF',
     ]);
-    await expectOrganizer(<String>['Mail', 'Calendar', 'Tasks', 'Contacts']);
+    await expectOrganizer(<String>[
+      'Mail',
+      'Calendar',
+      'Tasks',
+      'Contacts',
+      'Notes',
+    ]);
     await tester.tap(find.byKey(const ValueKey('studio-language-dropdown')));
     await _pump(tester);
     await tester.tap(find.text('Deutsch'));
@@ -546,6 +552,7 @@ void main() {
       'Kalender',
       'Aufgaben',
       'Kontakte',
+      'Notizen',
     ]);
     await tester.tap(find.byTooltip('Tabellen'));
     await _pump(tester);
@@ -586,6 +593,7 @@ void main() {
       'التقويم',
       'المهام',
       'جهات الاتصال',
+      'الملاحظات',
     ]);
     await tester.tap(find.byKey(const ValueKey('studio-language-dropdown')));
     await _pump(tester);
@@ -597,7 +605,13 @@ void main() {
       'Presentations',
       'PDF',
     ]);
-    await expectOrganizer(<String>['Mail', 'Calendar', 'Tasks', 'Contacts']);
+    await expectOrganizer(<String>[
+      'Mail',
+      'Calendar',
+      'Tasks',
+      'Contacts',
+      'Notes',
+    ]);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

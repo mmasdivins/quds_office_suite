@@ -63,6 +63,20 @@ void registerStudioLicenses() {
     );
   });
   LicenseRegistry.addLicense(() async* {
+    for (final (title, file) in const [
+      ('Ichkil 0.3.0 Arabic model (MIT, downloaded data)', 'ichkil'),
+      ('Nakdimon 2.0.0 Hebrew model (MIT, downloaded data)', 'nakdimon'),
+      (
+        'Ancient Greek accents model (CC BY-SA 4.0, downloaded data)',
+        'greek-accents',
+      ),
+    ]) {
+      yield LicenseEntryWithLineBreaks([
+        title,
+      ], await rootBundle.loadString('assets/licenses/marks/$file-LICENSE'));
+    }
+  });
+  LicenseRegistry.addLicense(() async* {
     const base = 'assets/licenses/harper';
     Future<String> load(String name) => rootBundle.loadString('$base/$name');
     yield LicenseEntryWithLineBreaks(const [
@@ -107,6 +121,20 @@ void registerStudioLicenses() {
       'installed with it and summarized in Analysis setup.\n\n'
       '${await load('de_core_news_sm-LICENSE')}',
     );
+  });
+  LicenseRegistry.addLicense(() async* {
+    const base = 'assets/licenses/kitab_fonts';
+    Future<String> load(String name) => rootBundle.loadString('$base/$name');
+    for (final font in const ['TashkeelKitab', 'PoetryKitab']) {
+      yield LicenseEntryWithLineBreaks(
+        [
+          font == 'PoetryKitab'
+              ? 'Poetry Kitab font (SIL Open Font License 1.1)'
+              : 'Tashkeel Kitab font (SIL Open Font License 1.1)',
+        ],
+        '${await load('$font-LICENSE')}\n\n${await load('OFL-ScheherazadeNew.txt')}',
+      );
+    }
   });
   LicenseRegistry.addLicense(() async* {
     const base = 'assets/licenses/language_id';

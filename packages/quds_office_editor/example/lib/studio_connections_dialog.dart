@@ -35,6 +35,7 @@ class _ConnectionsDialog extends StatefulWidget {
 class _ConnectionsDialogState extends State<_ConnectionsDialog> {
   final _storage = StudioCredentialStorage.instance;
   late var _accounts = _load();
+  late final _strings = StudioStrings(widget.language);
   bool _saving = false;
   String? _error;
 
@@ -133,7 +134,11 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
       if (mounted) setState(() => _defaults[service] = next);
     } on Object {
       if (mounted) {
-        setState(() => _error = 'The default account could not be saved.');
+        setState(
+          () => _error = _strings.productivity(
+            'The default account could not be saved.',
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -216,7 +221,11 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
       }
     } on Object {
       if (mounted) {
-        setState(() => _error = 'The service settings could not be saved.');
+        setState(
+          () => _error = _strings.productivity(
+            'The service settings could not be saved.',
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -247,12 +256,12 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
     final email = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Auto-detect server settings'),
+        title: Text(_strings.productivity('Auto-detect server settings')),
         content: TextField(
           key: const ValueKey('studio-discover-email-field'),
           controller: emailCtrl,
-          decoration: const InputDecoration(
-            labelText: 'Email address',
+          decoration: InputDecoration(
+            labelText: _strings.productivity('Email address'),
             hintText: 'name@example.org',
           ),
           autofocus: true,
@@ -260,12 +269,12 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
+            child: Text(_strings.productivity('Cancel')),
           ),
           FilledButton(
             key: const ValueKey('studio-discover-submit'),
             onPressed: () => Navigator.pop(context, emailCtrl.text.trim()),
-            child: const Text('Detect'),
+            child: Text(_strings.productivity('Detect')),
           ),
         ],
       ),
@@ -285,7 +294,11 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
       if (!mounted) return;
       switch (result) {
         case MailFailure(:final problem):
-          setState(() => _error = 'Auto-detect failed (${problem.code.name}).');
+          setState(
+            () => _error = _strings.filled('Auto-detect failed ({}).', [
+              problem.code.name,
+            ]),
+          );
         case MailSuccess(:final value):
           await showDialog<void>(
             context: context,
@@ -295,14 +308,19 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
                 width: 420,
                 child: value.endpoints.isEmpty
                     ? Text(
-                        'No HTTPS/TLS endpoints found for ${value.emailAddress}.',
+                        _strings.filled(
+                          'No HTTPS/TLS endpoints found for {}.',
+                          [value.emailAddress],
+                        ),
                       )
                     : Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            'Review these discovered endpoints before entering credentials:',
+                          Text(
+                            _strings.productivity(
+                              'Review these discovered endpoints before entering credentials:',
+                            ),
                           ),
                           const SizedBox(height: 8),
                           for (final ep in value.endpoints)
@@ -322,7 +340,7 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(context),
-                  child: const Text('Close'),
+                  child: Text(_strings.productivity('Close')),
                 ),
               ],
             ),
@@ -349,87 +367,101 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
         builder: (context, setDialogState) => AlertDialog(
           title: Text(
             isJmap
-                ? 'Add JMAP account'
+                ? _strings.productivity('Add JMAP account')
                 : isPop3
-                ? 'Add POP3 mail account'
-                : 'Add CardDAV contacts',
+                ? _strings.productivity('Add POP3 mail account')
+                : _strings.productivity('Add CardDAV contacts'),
           ),
           content: SizedBox(
             width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: urlCtrl,
-                  decoration: InputDecoration(
-                    labelText: isJmap
-                        ? 'JMAP session URL'
-                        : isPop3
-                        ? 'POP3 host'
-                        : 'CardDAV URL',
-                    hintText: isJmap
-                        ? 'https://api.fastmail.com/jmap/session'
-                        : isPop3
-                        ? 'pop3.mailbox.org'
-                        : 'https://dav.mailbox.org/',
-                  ),
-                ),
-                if (isPop3)
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(top: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 12,
+                children: [
                   TextField(
-                    controller: portCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Port (995 TLS / 110 STARTTLS)',
+                    controller: urlCtrl,
+                    decoration: InputDecoration(
+                      labelText: isJmap
+                          ? _strings.productivity('JMAP session URL')
+                          : isPop3
+                          ? _strings.productivity('POP3 host')
+                          : _strings.productivity('CardDAV URL'),
+                      hintText: isJmap
+                          ? 'https://api.fastmail.com/jmap/session'
+                          : isPop3
+                          ? 'pop3.mailbox.org'
+                          : 'https://dav.mailbox.org/',
                     ),
                   ),
-                TextField(
-                  controller: loginCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Username / Email',
+                  if (isPop3)
+                    TextField(
+                      controller: portCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: _strings.productivity(
+                          'Port (995 TLS / 110 STARTTLS)',
+                        ),
+                      ),
+                    ),
+                  TextField(
+                    controller: loginCtrl,
+                    decoration: InputDecoration(
+                      labelText: _strings.productivity('Username / Email'),
+                    ),
                   ),
-                ),
-                TextField(
-                  controller: secretCtrl,
-                  obscureText: true,
-                  decoration: InputDecoration(
-                    labelText: isJmap ? 'API Token / Password' : 'Password',
+                  TextField(
+                    controller: secretCtrl,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: isJmap
+                          ? _strings.productivity('API Token / Password')
+                          : _strings.productivity('Password'),
+                    ),
                   ),
-                ),
-                TextField(
-                  controller: labelCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Label (optional)',
+                  TextField(
+                    controller: labelCtrl,
+                    decoration: InputDecoration(
+                      labelText: _strings.productivity('Label (optional)'),
+                    ),
                   ),
-                ),
-                if (isJmap) ...[
-                  CheckboxListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    value: includeJmapCalendar,
-                    title: const Text('Enable JMAP Calendars (RFC 8984)'),
-                    onChanged: (v) =>
-                        setDialogState(() => includeJmapCalendar = v ?? false),
-                  ),
-                  CheckboxListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    value: includeJmapContacts,
-                    title: const Text('Enable JMAP Contacts (RFC 9610)'),
-                    onChanged: (v) =>
-                        setDialogState(() => includeJmapContacts = v ?? false),
-                  ),
+                  if (isJmap) ...[
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      value: includeJmapCalendar,
+                      title: Text(
+                        _strings.productivity('Enable JMAP calendars'),
+                      ),
+                      onChanged: (v) => setDialogState(
+                        () => includeJmapCalendar = v ?? false,
+                      ),
+                    ),
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      value: includeJmapContacts,
+                      title: Text(
+                        _strings.productivity('Enable JMAP contacts'),
+                      ),
+                      onChanged: (v) => setDialogState(
+                        () => includeJmapContacts = v ?? false,
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
+              child: Text(_strings.productivity('Cancel')),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Save'),
+              child: Text(_strings.productivity('Save')),
             ),
           ],
         ),
@@ -465,7 +497,9 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
           .convert(
             utf8.encode(
               jsonEncode(
-                isPop3 ? [provider, host, '$port', login] : [provider, url, login],
+                isPop3
+                    ? [provider, host, '$port', login]
+                    : [provider, url, login],
               ),
             ),
           )
@@ -515,7 +549,14 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
       }
     } on Object {
       if (mounted) {
-        setState(() => _error = 'Could not save the $provider account.');
+        setState(
+          () => _error = _strings.filled('Could not save the {} account.', [
+            switch (provider) {
+              'carddav' => 'CardDAV',
+              final name => name.toUpperCase(),
+            },
+          ]),
+        );
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -533,7 +574,9 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
         future: _accounts,
         builder: (context, snapshot) {
           if (snapshot.hasError) {
-            return const Text('Saved connections could not be read.');
+            return Text(
+              _strings.productivity('Saved connections could not be read.'),
+            );
           }
           final rows = snapshot.data;
           if (rows == null) return const LinearProgressIndicator();
@@ -545,8 +588,10 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
               if (_savedAccountsUnavailable)
                 ListTile(
                   dense: true,
-                  title: const Text(
-                    'Saved sign-ins are locked or unavailable.',
+                  title: Text(
+                    _strings.productivity(
+                      'Saved sign-ins are locked or unavailable.',
+                    ),
                   ),
                   trailing:
                       _storage.mode == StudioCredentialMode.encryptedVault &&
@@ -562,9 +607,9 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
                       : null,
                 ),
               if (rows.isEmpty && !_savedAccountsUnavailable)
-                const ListTile(
+                ListTile(
                   dense: true,
-                  title: Text('No accounts configured.'),
+                  title: Text(_strings.productivity('No accounts configured.')),
                 ),
               for (final row in rows)
                 ListTile(
@@ -583,7 +628,7 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
                     children: [
                       if (row.available.isNotEmpty)
                         IconButton(
-                          tooltip: 'Edit services',
+                          tooltip: _strings.productivity('Edit services'),
                           onPressed: _saving ? null : () => _edit(row),
                           icon: const Icon(Icons.settings_outlined),
                         ),
@@ -630,24 +675,50 @@ class _ConnectionsDialogState extends State<_ConnectionsDialog> {
         key: const ValueKey('studio-connections-discover'),
         onPressed: _saving ? null : _discoverServer,
         icon: const Icon(Icons.travel_explore_outlined, size: 18),
-        label: const Text('Auto-detect'),
+        label: Text(_strings.productivity('Auto-detect')),
       ),
       PopupMenuButton<String>(
         key: const ValueKey('studio-connections-add-more'),
         enabled: !_saving,
-        tooltip: 'Add CardDAV, JMAP, or POP3',
+        tooltip: _strings.productivity('Add CardDAV, JMAP, or POP3'),
         onSelected: (provider) => unawaited(_addCardDavOrJmap(provider)),
-        itemBuilder: (_) => const [
-          PopupMenuItem(value: 'carddav', child: Text('Add CardDAV contacts')),
+        itemBuilder: (_) => [
+          PopupMenuItem(
+            value: 'carddav',
+            child: Text(_strings.productivity('Add CardDAV contacts')),
+          ),
           PopupMenuItem(
             value: 'jmap',
-            child: Text('Add JMAP (mail, calendar, contacts)'),
+            child: Text(
+              _strings.productivity('Add JMAP (mail, calendar, contacts)'),
+            ),
           ),
-          PopupMenuItem(value: 'pop3', child: Text('Add POP3 mail')),
+          PopupMenuItem(
+            value: 'pop3',
+            child: Text(_strings.productivity('Add POP3 mail')),
+          ),
         ],
-        child: const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          child: Text('Add CardDAV / JMAP / POP3'),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 8,
+            children: [
+              Icon(
+                Icons.add,
+                size: 18,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              Flexible(
+                child: Text(
+                  _strings.productivity('Add another account'),
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
       TextButton(

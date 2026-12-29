@@ -176,4 +176,23 @@ void main() {
       expect(saved.query, 'participant:alice NOT recipient:team');
     },
   );
+
+  test('a host decides what makes texts comparable', () {
+    String normalize(String text) => text.toLowerCase().replaceAll('é', 'e');
+    const document = MailHeaderSearchDocument(
+      subject: 'Résumé',
+      sender: 'André',
+      tags: ['Privé'],
+    );
+    bool matches(String query) => MailHeaderSearchQuery.parse(
+      query,
+      normalize: normalize,
+    ).matches(document);
+    expect(matches('resume from:ANDRÉ'), isTrue);
+    expect(matches('NOT resume'), isFalse);
+    // Tags are names, which are the same or not.
+    expect(matches('tag:privé'), isTrue);
+    expect(matches('tag:prive'), isFalse);
+    expect(MailHeaderSearchQuery.parse('resume').matches(document), isFalse);
+  });
 }

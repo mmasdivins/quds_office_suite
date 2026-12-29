@@ -1,5 +1,6 @@
 import 'package:quds_mail_core/quds_mail_core.dart';
 
+import 'studio_mail_crypto_keyring.dart' show StudioMailKeyringLoader;
 import 'studio_mail_draft.dart';
 
 /// Optional capability of the account's existing draft-store owner. The same
@@ -11,7 +12,15 @@ abstract interface class StudioMailOutboxStore {
 
   /// Freezes the validated draft and atomically replaces its saved revision
   /// with a cleared tombstone. A failed transfer retains the original draft.
-  Future<MailOutboxEntry> enqueueOutbox(StudioMailDraft draft, String sender);
+  ///
+  /// A draft to be signed or encrypted is protected here, once, so that every
+  /// later attempt sends the protected message. It is refused with a
+  /// `MailProtectionException` when [keyring] lacks a key.
+  Future<MailOutboxEntry> enqueueOutbox(
+    StudioMailDraft draft,
+    String sender, {
+    StudioMailKeyringLoader? keyring,
+  });
 
   Future<MailOutboxEntry> beginOutboxAttempt(
     MailOutboxEntry entry, {

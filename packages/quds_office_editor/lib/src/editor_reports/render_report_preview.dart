@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 
 import '../embed/office_theme.dart';
+import 'report_designer_strings.dart';
 import 'report_layout_painter.dart';
 import 'report_pinch_zoom.dart';
 
@@ -17,6 +18,7 @@ class ReportPreviewSurface extends LeafRenderObjectWidget {
     super.key,
     required this.document,
     this.error,
+    this.strings = ReportDesignerStrings.english,
     this.zoom = 1,
     this.theme = OfficeTheme.light,
     this.onZoom,
@@ -28,6 +30,9 @@ class ReportPreviewSurface extends LeafRenderObjectWidget {
 
   /// Generation error message.
   final String? error;
+
+  /// Language of the status and the messages.
+  final ReportDesignerStrings strings;
 
   /// Logical pixels per point.
   final double zoom;
@@ -46,6 +51,7 @@ class ReportPreviewSurface extends LeafRenderObjectWidget {
       RenderReportPreview(
         document: document,
         error: error,
+        strings: strings,
         zoom: zoom,
         theme: theme,
         onZoom: onZoom,
@@ -60,6 +66,7 @@ class ReportPreviewSurface extends LeafRenderObjectWidget {
     renderObject
       ..document = document
       ..error = error
+      ..strings = strings
       ..zoom = zoom
       ..theme = theme
       ..onZoom = onZoom
@@ -73,6 +80,7 @@ class RenderReportPreview extends RenderBox {
   RenderReportPreview({
     ReportDocumentLayout? document,
     this._error,
+    this._strings = ReportDesignerStrings.english,
     this._zoom = 1,
     required this._theme,
     this.onZoom,
@@ -83,6 +91,20 @@ class RenderReportPreview extends RenderBox {
 
   ReportDocumentLayout? _layout;
   String? _error;
+  ReportDesignerStrings _strings;
+
+  /// Language of the status and the messages.
+  ReportDesignerStrings get strings => _strings;
+
+  set strings(ReportDesignerStrings value) {
+    if (identical(value, _strings)) {
+      return;
+    }
+    _strings = value;
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
   double _zoom;
   OfficeTheme _theme;
 
@@ -343,7 +365,7 @@ class RenderReportPreview extends RenderBox {
     );
     final ReportDocumentLayout? doc = _layout;
     if (doc == null) {
-      final String message = _error ?? 'Nothing to preview';
+      final String message = _error ?? _strings.t('Nothing to preview');
       _label(
         message,
         13,
@@ -381,7 +403,7 @@ class RenderReportPreview extends RenderBox {
               '${doc.warnings.length} warning'
               '${doc.warnings.length == 1 ? '' : 's'}: ${doc.warnings.first}';
     final TextPainter tp = _label(
-      status,
+      _strings.message(status),
       11,
       const Color(0xFFFFFFFF),
       size.width - 40,
@@ -437,7 +459,7 @@ class RenderReportPreview extends RenderBox {
     config
       ..isSemanticBoundary = true
       ..textDirection = TextDirection.ltr
-      ..label = 'Report preview'
+      ..label = _strings.t('Report preview')
       ..value = doc == null
           ? (_error ?? '')
           : '${doc.pages.length} page${doc.pages.length == 1 ? '' : 's'}';

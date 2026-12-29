@@ -31,6 +31,10 @@ Future<void> _open(
   StudioStrings strings = _strings,
   Size size = const Size(1100, 850),
 }) async {
+  tester.view
+    ..devicePixelRatio = 1
+    ..physicalSize = size;
+  addTearDown(tester.view.reset);
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(

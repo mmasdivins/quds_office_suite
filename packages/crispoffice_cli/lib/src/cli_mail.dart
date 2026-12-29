@@ -29,16 +29,14 @@ T _mailValue<T>(MailResult<T> result, {bool write = false}) {
 Future<T> _withMail<T>(
   _Context context,
   String? accountQuery,
-  Future<T> Function(MailProvider provider, MailAccountSession session) action, {
+  Future<T> Function(MailProvider provider, MailAccountSession session)
+  action, {
   String? mailboxOverride,
 }) async {
   final catalog = await context.catalog;
   var account = await catalog.findForService(accountQuery, 'mail');
   if (mailboxOverride != null && mailboxOverride.trim().isNotEmpty) {
-    account = Account({
-      ...account.record,
-      'mailbox': mailboxOverride.trim(),
-    });
+    account = Account({...account.record, 'mailbox': mailboxOverride.trim()});
   }
   final refresh = await catalog.refreshToken(account);
   final conn = context.connectMail(
@@ -111,13 +109,15 @@ final class _MailFolders extends _Command {
       ..addFlag(
         'public-folders',
         negatable: false,
-        help: 'List Exchange Public Folders instead of personal mailbox folders.',
+        help:
+            'List Exchange Public Folders instead of personal mailbox folders.',
       );
   }
   @override
   final name = 'folders';
   @override
-  final description = 'List mail folders (or Exchange Public Folders) for an account.';
+  final description =
+      'List mail folders (or Exchange Public Folders) for an account.';
 
   @override
   Future<void> run() => _withMail(
@@ -602,17 +602,32 @@ final class _MailRules extends _Command {
     argParser
       ..addOption('account', help: 'Account ID, label, or login.')
       ..addOption('delete', help: 'Delete server inbox rule by ID.')
-      ..addOption('create-name', help: 'Create a server inbox rule with this name.')
-      ..addOption('sender', help: 'Match sender substring when creating a rule.')
-      ..addOption('subject', help: 'Match subject substring when creating a rule.')
+      ..addOption(
+        'create-name',
+        help: 'Create a server inbox rule with this name.',
+      )
+      ..addOption(
+        'sender',
+        help: 'Match sender substring when creating a rule.',
+      )
+      ..addOption(
+        'subject',
+        help: 'Match subject substring when creating a rule.',
+      )
       ..addOption('move-to', help: 'Move matching messages to this folder.')
       ..addFlag(
         'mark-read',
         negatable: false,
         help: 'Mark matching messages as read when creating a rule.',
       )
-      ..addOption('sieve-host', help: 'Override ManageSieve host for IMAP accounts.')
-      ..addOption('sieve-port', help: 'Override ManageSieve port (default 4190).');
+      ..addOption(
+        'sieve-host',
+        help: 'Override ManageSieve host for IMAP accounts.',
+      )
+      ..addOption(
+        'sieve-port',
+        help: 'Override ManageSieve port (default 4190).',
+      );
   }
   @override
   final name = 'rules';
@@ -855,7 +870,7 @@ final class _MailSend extends _Command {
       ..addOption(
         'encrypt',
         allowed: const ['smime', 'pgp'],
-        help: 'Encrypt outbound MIME for the first --to recipient.',
+        help: 'Encrypt outbound MIME for the only recipient.',
       );
   }
   @override
@@ -870,6 +885,19 @@ final class _MailSend extends _Command {
     final cc = _parseAddressList(option('cc'));
     final bcc = _parseAddressList(option('bcc'));
     if (to.isEmpty) usageException('Provide at least one --to address.');
+    // The message is encrypted for one key. Everybody else would get something
+    // that they cannot read.
+    if (option('encrypt') != null &&
+        {
+              for (final address in [...to, ...cc, ...bcc])
+                address.toLowerCase(),
+            }.length !=
+            1) {
+      usageException(
+        'An encrypted message can have only one recipient, including --cc and '
+        '--bcc.',
+      );
+    }
     final smtpPort = option('smtp-port') == null
         ? null
         : int.tryParse(option('smtp-port')!);
@@ -888,99 +916,39 @@ final class _MailSend extends _Command {
         final body = option('body') ?? '';
         final signMode = option('sign');
         final encryptMode = option('encrypt');
-        Uint8List wire;
+        var wire = _buildSimpleMime(
+          from: from,
+          to: to,
+          cc: cc,
+          subject: subject,
+          body: body,
+        );
         if (signMode != null || encryptMode != null) {
           final stored = await _StoredCryptoKeyring.load(await context.store);
-          final ring = stored.toCryptoKeyring();
-          var payload = Uint8List.fromList(
-            utf8.encode(
-              'Content-Type: text/plain; charset=UTF-8\r\n\r\n'
-              '${body.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n')}',
-            ),
-          );
-          if (signMode == 'smime') {
-            final id =
-                ring.smimeIdentities
-                    .where(
-                      (i) =>
-                          i.certificate.identity.toLowerCase() ==
-                          from.toLowerCase(),
-                    )
-                    .firstOrNull ??
-                ring.smimeIdentities.firstOrNull ??
-                (throw const CliException(
-                  'No S/MIME identity in keyring. Run "mail keys generate --type smime".',
-                ));
-            payload = signSmimeMime(
-              payload,
-              identity: id,
-              from: encryptMode == null ? from : null,
-              to: encryptMode == null ? to.join(', ') : null,
-              subject: encryptMode == null ? subject : null,
+          MailDraftProtection mode(String? name) => name == null
+              ? MailDraftProtection.none
+              : MailDraftProtection.values.byName(name);
+          try {
+            wire = protectMailMime(
+              plainMime: wire,
+              keyring: stored.toCryptoKeyring(),
+              sender: from,
+              recipients: [...to, ...cc, ...bcc],
+              signMode: mode(signMode),
+              encryptMode: mode(encryptMode),
             );
-          } else if (signMode == 'pgp') {
-            final id =
-                ring.pgpIdentities
-                    .where(
-                      (i) => i.publicKey.userId.toLowerCase().contains(
-                        from.toLowerCase(),
-                      ),
-                    )
-                    .firstOrNull ??
-                ring.pgpIdentities.firstOrNull ??
-                (throw const CliException(
-                  'No OpenPGP identity in keyring. Run "mail keys generate --type pgp".',
-                ));
-            payload = signOpenPgpMime(
-              payload,
-              identity: id,
-              from: encryptMode == null ? from : null,
-              to: encryptMode == null ? to.join(', ') : null,
-              subject: encryptMode == null ? subject : null,
-            );
+          } on MailProtectionException catch (error) {
+            throw CliException(switch (error.problem) {
+              MailProtectionProblem.signingKey =>
+                'Not sent: no $signMode signing key for $from. Run '
+                    '"mail keys generate --type $signMode".',
+              MailProtectionProblem.recipientKey =>
+                'Not sent: no trusted $encryptMode key for ${to.first}.',
+              MailProtectionProblem.severalRecipients =>
+                'Not sent: an encrypted message can have only one recipient, '
+                    'including --cc and --bcc.',
+            });
           }
-          if (encryptMode == 'smime') {
-            final rcpt = to.first.toLowerCase();
-            final cert =
-                ring.trustedCertificates
-                    .where((c) => c.identity.toLowerCase() == rcpt)
-                    .firstOrNull ??
-                (throw CliException(
-                  'No trusted S/MIME certificate found for $rcpt.',
-                ));
-            payload = encryptSmimeMime(
-              payload,
-              recipientCert: cert,
-              from: from,
-              to: to.join(', '),
-              subject: subject,
-            );
-          } else if (encryptMode == 'pgp') {
-            final rcpt = to.first.toLowerCase();
-            final pub =
-                ring.pgpPublicKeys
-                    .where((k) => k.userId.toLowerCase().contains(rcpt))
-                    .firstOrNull ??
-                (throw CliException(
-                  'No trusted OpenPGP public key found for $rcpt.',
-                ));
-            payload = encryptOpenPgpMime(
-              payload,
-              recipientKey: pub,
-              from: from,
-              to: to.join(', '),
-              subject: subject,
-            );
-          }
-          wire = payload;
-        } else {
-          wire = _buildSimpleMime(
-            from: from,
-            to: to,
-            cc: cc,
-            subject: subject,
-            body: body,
-          );
         }
         final prepared = MailPreparedMessage(
           account: provider.account,

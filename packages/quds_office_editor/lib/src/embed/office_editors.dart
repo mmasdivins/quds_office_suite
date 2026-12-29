@@ -11,6 +11,7 @@ import 'package:flutter/widgets.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:super_drag_and_drop/super_drag_and_drop.dart';
 
+import '../l10n/office_language.dart';
 import '../editor_sheet/render_sheet_grid.dart';
 import '../editor_slide/render_slide_stage.dart';
 import '../editor_word/paint_run_text.dart';
@@ -20,6 +21,7 @@ import 'office_context_menu.dart';
 import 'office_controller.dart';
 import 'office_direction_keys.dart';
 import 'office_theme.dart';
+import 'sheet_filter_menu.dart';
 import 'word_image_import.dart';
 import 'word_notes_pane.dart';
 import 'word_proofing_dialog.dart';
@@ -228,6 +230,7 @@ class QudsWordEditor extends StatefulWidget {
     this.fileDropBuilder,
     this.onViewportChanged,
     this.trimTrailingPageWhitespace = false,
+    this.wrapsToWindow = false,
     this.onImageDropRejected,
     this.onSelectionChanged,
     this.onCommentContextMenuRequested,
@@ -277,6 +280,11 @@ class QudsWordEditor extends StatefulWidget {
   /// files/images. This lets Mail turn Cmd/Ctrl+V into attachments without
   /// changing text paste for other editors.
   final Future<void> Function({required bool keepTextOnly})? onPasteOverride;
+
+  /// Wraps the text to the width of the editor instead of showing the pages of
+  /// the document, whose page setup it keeps. Headers and footers are shown on
+  /// pages again while they are edited.
+  final bool wrapsToWindow;
 
   /// Allows importing images dragged onto the editable document canvas.
   final bool enableImageDrop;
@@ -357,6 +365,32 @@ class _QudsWordEditorState extends State<QudsWordEditor>
   WordEditorController get _c => widget.controller;
 
   var _readingImageDrop = false;
+
+  Widget _wrapped(Widget Function() canvas) {
+    void wrap(double? width) {
+      final wrapped = _c.wrapsToWindow;
+      _c.wrapToWindow(
+        width,
+        letterSize: MediaQuery.textScalerOf(context).scale(1),
+      );
+      if (_c.wrapsToWindow == wrapped) return;
+      // The host shows the zoom and the pages, but is being built.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _c.refreshView();
+      });
+    }
+
+    if (!widget.wrapsToWindow) {
+      wrap(null);
+      return _withImageDrop(canvas());
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        wrap(_c.isEditingHeaderFooter ? null : constraints.maxWidth);
+        return _withImageDrop(canvas());
+      },
+    );
+  }
 
   Widget _withImageDrop(Widget canvas) {
     if (!widget.enableImageDrop || !_c.config.allowsMutation) return canvas;
@@ -845,6 +879,28 @@ class _QudsWordEditorState extends State<QudsWordEditor>
         .firstOrNull;
   }
 
+  String _s(String english, String arabic) =>
+      OfficeUiLanguage.of(_c.config).label(english, arabic);
+
+  String _revisionCaption(WmlRevision revision) {
+    final kind = switch (revision.kind) {
+      WmlRevisionKind.insert => _s('Inserted', 'إدراج'),
+      WmlRevisionKind.delete => _s('Deleted', 'حذف'),
+      WmlRevisionKind.moveFrom => _s('Moved from', 'منقول من هنا'),
+      WmlRevisionKind.moveTo => _s('Moved to', 'منقول إلى هنا'),
+      WmlRevisionKind.runFormat => _s('Text formatting', 'تنسيق النص'),
+      WmlRevisionKind.paragraphFormat => _s(
+        'Paragraph formatting',
+        'تنسيق الفقرة',
+      ),
+    };
+    return OfficeUiLanguage.of(_c.config).phrase(
+      '$kind by ${revision.author}',
+      '$kind von ${revision.author}',
+      '$kind بواسطة ${revision.author}',
+    );
+  }
+
   void _showWordContext(
     OfficeContextHit hit, {
     bool reviewOnly = false,
@@ -917,51 +973,54 @@ class _QudsWordEditorState extends State<QudsWordEditor>
           OfficeContextAction(
             id: 'proofing:replace:$i',
             label: issue.finding.replacements[i].isEmpty
-                ? 'Delete'
+                ? _s('Delete', 'حذف')
                 : issue.finding.replacements[i],
             enabled: _c.canApplyProofingIssue(issue),
           ),
-        const OfficeContextAction(id: 'proofing:ignore', label: 'Ignore once'),
+        OfficeContextAction(
+          id: 'proofing:ignore',
+          label: _s('Ignore once', 'تجاهل مرة واحدة'),
+        ),
         if (issue.finding.category == OfficeProofingCategory.spelling)
-          const OfficeContextAction(
+          OfficeContextAction(
             id: 'proofing:ignoreWord',
-            label: 'Ignore this word',
+            label: _s('Ignore this word', 'تجاهل هذه الكلمة'),
           ),
         if (issue.finding.category == OfficeProofingCategory.spelling)
-          const OfficeContextAction(
+          OfficeContextAction(
             id: 'proofing:add',
-            label: 'Add to personal words',
+            label: _s('Add to personal words', 'إضافة إلى الكلمات الشخصية'),
           ),
       ],
       if (revision != null) ...[
         OfficeContextAction.caption(
-          '${revision.kind.label} by ${revision.author}',
+          _revisionCaption(revision),
           separatorBefore: issue != null,
         ),
         OfficeContextAction(
           id: 'revision:accept',
-          label: 'Accept change',
+          label: _s('Accept change', 'قبول التغيير'),
           enabled: canResolveRevision,
         ),
         OfficeContextAction(
           id: 'revision:reject',
-          label: 'Reject change',
+          label: _s('Reject change', 'رفض التغيير'),
           enabled: canResolveRevision,
         ),
-        const OfficeContextAction(
+        OfficeContextAction(
           id: 'revision:review',
-          label: 'Open changes pane',
+          label: _s('Open changes pane', 'فتح لوحة التغييرات'),
         ),
       ],
-      const OfficeContextAction(
+      OfficeContextAction(
         id: 'proofing:review',
-        label: 'Open writing pane',
+        label: _s('Open writing pane', 'فتح لوحة الكتابة'),
         shortcut: 'F7',
         separatorBefore: true,
       ),
-      const OfficeContextAction(
+      OfficeContextAction(
         id: 'thesaurus',
-        label: 'Thesaurus…',
+        label: _s('Thesaurus…', 'المكنز…'),
         shortcut: 'Shift+F7',
       ),
       if (!reviewOnly) ...OfficeContextMenu.word(hit: hit, controller: _c),
@@ -1786,10 +1845,11 @@ class _QudsWordEditorState extends State<QudsWordEditor>
                               value: semanticsValue,
                               readOnly: !config.allowsMutation,
                               textField: config.allowsMutation,
-                              child: _withImageDrop(
-                                WordCanvas(
+                              child: _wrapped(
+                                () => WordCanvas(
                                   key: _canvasKey,
-                                  document: _c.document,
+                                  document: _c.laidOutDocument,
+                                  wrapsToWindow: _c.wrapsToWindow,
                                   proofingLookup:
                                       _c.proofing.paintFindingsLookup,
                                   laidOut: _c.documentLaidOut,
@@ -2035,6 +2095,7 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
     _c.cellEditor.bridge.inputAllowed = _inputGuard;
     _c.cellEditor.bridge.detach();
     _c.addListener(_rebuild);
+    _c.measureColumn = _measureColumn;
     _focus.addListener(_onSheetFocus);
     if (widget.config != null) {
       _c.syncConfig(widget.config!);
@@ -2064,7 +2125,11 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
       _c.cellEditor.bridge.inputAllowed = _inputGuard;
       _c.cellEditor.bridge.detach();
       oldWidget.controller.removeListener(_rebuild);
+      if (oldWidget.controller.measureColumn == _measureColumn) {
+        oldWidget.controller.measureColumn = null;
+      }
       _c.addListener(_rebuild);
+      _c.measureColumn = _measureColumn;
       _stopNavRepeat();
       _dismissContextMenu();
     }
@@ -2121,6 +2186,7 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
     _stopNavRepeat();
     _focus.removeListener(_onSheetFocus);
     _c.removeListener(_rebuild);
+    if (_c.measureColumn == _measureColumn) _c.measureColumn = null;
     if (_ownsFocus) {
       _focus.dispose();
     }
@@ -2134,6 +2200,23 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
 
   void _showSheetContext(OfficeContextHit hit) {
     _dismissContextMenu();
+    // A menu is about what it was opened on, unless that is selected already.
+    if (hit.cell case final cell? when _c.config.allowsSelection) {
+      final selection = _c.selection;
+      if (hit.kind == OfficeContextKind.sheetColHeader) {
+        if (!selection.isFullColumnSelection || !selection.contains(cell)) {
+          selection.selectColumn(cell.col);
+          _c.refresh();
+        }
+      } else if (hit.kind == OfficeContextKind.sheetRowHeader) {
+        if (!selection.isFullRowSelection || !selection.contains(cell)) {
+          selection.selectRow(cell.row);
+          _c.refresh();
+        }
+      } else if (!_c.cellEditor.editing && !selection.contains(cell)) {
+        _c.moveSelectionTo(cell);
+      }
+    }
     _contextMenu = OfficeContextMenu.show(
       context: context,
       globalPosition: hit.globalPosition,
@@ -2143,6 +2226,119 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
         _runSheetContext(id);
       },
     );
+  }
+
+  final _gridKey = GlobalKey();
+
+  /// Shows the values of the filter or list that [cell] has an arrow for.
+  Future<void> _showList(SmlCellRef cell, Rect rect) async {
+    _dismissContextMenu();
+    try {
+      _c.commitPendingEdits();
+    } on StateError {
+      if (_c.lastValidationError == null) rethrow;
+      return;
+    }
+    final sheet = _c.sheet;
+    final filter = sheet.filterAt(cell);
+    if (filter == null) {
+      _c.moveSelectionTo(cell);
+      _contextMenu = OfficeContextMenu.show(
+        context: context,
+        globalPosition: rect.bottomLeft,
+        keyboardNavigation: true,
+        actions: [
+          for (final item in _c.validationItems(cell))
+            OfficeContextAction(id: item, label: item),
+        ],
+        onSelect: (value) {
+          _contextMenu = null;
+          _c.applyValidationChoice(value);
+          _focus.requestFocus();
+        },
+        onDismiss: () {
+          _contextMenu = null;
+          _focus.requestFocus();
+        },
+      );
+      return;
+    }
+    final column = cell.col - filter.range.minCol;
+    // The first cell with a value tells how it is written.
+    final labels = <String, String>{};
+    var blank = false;
+    for (var r = filter.range.minRow + 1; r <= filter.range.maxRow; r++) {
+      final at = sheet.cellOrNull(SmlCellRef(cell.col, r));
+      final value = SmlAutoFilter.valueOf(at);
+      if (value.isEmpty) {
+        blank = true;
+      } else {
+        labels[value] ??= _c.cellDisplayText(at!);
+      }
+    }
+    final choice = await showSheetFilterMenu(
+      context,
+      anchor: rect,
+      title: sheet.cellOrNull(cell)?.asString ?? '',
+      values: [
+        for (final value in filter.uniqueValues(sheet, column))
+          (value: value, label: labels[value] ?? value),
+        if (blank) (value: '', label: ''),
+      ],
+      hidden: filter.hiddenIn(sheet, column),
+      language: OfficeUiLanguage.of(widget.config ?? _c.config),
+    );
+    if (!mounted) return;
+    _focus.requestFocus();
+    if (choice == null || !identical(_c.sheet, sheet)) return;
+    if (choice.hidden case final hidden?) {
+      _c.hideFilterValues(column, hidden, filter: filter);
+    } else if (choice.ascending case final ascending?) {
+      // A filter from a file hides rows by their place, which sorting changes.
+      if (filter.retainsNativeSettings &&
+          sheet.hiddenRows.any(
+            (row) => row > filter.range.minRow && row <= filter.range.maxRow,
+          )) {
+        _c.hideFilterValues(
+          column,
+          filter.hiddenIn(sheet, column),
+          filter: filter,
+        );
+      }
+      _c.sortSelection(
+        column: cell.col,
+        ascending: ascending,
+        range: filter.range,
+      );
+    }
+  }
+
+  /// The column where Tab was first pressed, and the cell that it led to.
+  ({int column, SmlCellRef end})? _tabStart;
+
+  RenderSheetGrid? get _grid {
+    final grid = _gridKey.currentContext?.findRenderObject();
+    return grid is RenderSheetGrid ? grid : null;
+  }
+
+  double? _measureColumn(int col) => _grid?.contentWidth(col);
+
+  /// Makes a column, or all selected ones, as wide as its longest text.
+  void _fitColumns(int col) {
+    final grid = _grid;
+    if (grid == null) return;
+    _c.resizeColumns({
+      for (final col in _c.columnsForResize(col)) col: grid.contentWidth(col),
+    });
+  }
+
+  /// Makes a row, or all selected ones, as high as its text.
+  void _fitRows(int row) {
+    final grid = _grid;
+    if (grid == null) return;
+    _c.resizeRows({
+      for (final row in _c.rowsForResize(row)) row: grid.contentHeight(row),
+    });
   }
 
   void _runSheetContext(String id) {
@@ -2161,6 +2357,16 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
         _c.deleteSheetRows();
       case 'deleteSheetCol':
         _c.deleteSheetCols();
+      case 'fitColumns':
+        _fitColumns(_c.selection.focus.col);
+      case 'hideColumns':
+        _c.setColumnsHidden(true);
+      case 'showColumns':
+        _c.setColumnsHidden(false);
+      case 'hideRows':
+        _c.setRowsHidden(true);
+      case 'showRows':
+        _c.setRowsHidden(false);
       case 'clearCells':
         _c.clearSelectedCells();
       case 'mergeAndCenter':
@@ -2214,6 +2420,16 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
       _c.selectAll();
       return KeyEventResult.handled;
     }
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+        HardwareKeyboard.instance.isAltPressed &&
+        _c.config.allowsMutation) {
+      final grid = _gridKey.currentContext?.findRenderObject();
+      final cell = _c.activeCell;
+      if (grid is RenderSheetGrid && grid.hasList(cell)) {
+        grid.openList(cell);
+        return KeyEventResult.handled;
+      }
+    }
     if (_c.cellEditor.editing && _c.functionSuggestions.isNotEmpty) {
       if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
           event.logicalKey == LogicalKeyboardKey.arrowUp) {
@@ -2242,10 +2458,21 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
         editor.replaceRange(editor.selectionStart, editor.selectionEnd, '\n');
         return KeyEventResult.handled;
       }
+      if (ctrl && _c.cellEditor.editing) {
+        _c.commitEditToSelection();
+        return KeyEventResult.handled;
+      }
       if (ctrl || !_c.config.allowsSelection) return KeyEventResult.ignored;
       if (_c.cellEditor.editing && _c.functionSuggestions.isNotEmpty) {
         _c.applyFunctionSuggestion();
       } else {
+        if (_stepInSelection(across: false, back: keyboard.isShiftPressed)) {
+          return KeyEventResult.handled;
+        }
+        final start = _tabStart;
+        final row = _c.activeCell.row;
+        final tabbed = start != null && start.end.a1 == _c.activeCell.a1;
+        _tabStart = null;
         _moveSheet(
           0,
           keyboard.isShiftPressed ? -1 : 1,
@@ -2253,6 +2480,13 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
           leaveEdit: true,
           startRepeat: false,
         );
+        // Someone who fills in a table with Tab goes on in its next row.
+        if (tabbed &&
+            !keyboard.isShiftPressed &&
+            !_c.cellEditor.editing &&
+            _c.activeCell.row != row) {
+          _c.moveSelectionTo(SmlCellRef(start.column, _c.activeCell.row));
+        }
       }
       return KeyEventResult.handled;
     }
@@ -2285,6 +2519,13 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
       _c.cutToClipboard();
       return KeyEventResult.handled;
     }
+    if (ctrl &&
+        !_c.cellEditor.editing &&
+        (event.logicalKey == LogicalKeyboardKey.keyD ||
+            event.logicalKey == LogicalKeyboardKey.keyR)) {
+      _c.fillSelection(right: event.logicalKey == LogicalKeyboardKey.keyR);
+      return KeyEventResult.handled;
+    }
     if (ctrl && event.logicalKey == LogicalKeyboardKey.keyV) {
       _c.pasteFromClipboard(
         mode: HardwareKeyboard.instance.isShiftPressed
@@ -2292,6 +2533,30 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
             : OfficePasteMode.keepSource,
       );
       return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.f4 &&
+        _c.cellEditor.editing &&
+        !ctrl) {
+      _c.cycleEditReference();
+      return KeyEventResult.handled;
+    }
+    // AltGr counts as Ctrl and Alt on Windows, and types characters.
+    final alt = HardwareKeyboard.instance.isAltPressed;
+    if (alt && !ctrl && event.logicalKey == LogicalKeyboardKey.equal) {
+      _c.insertTotals();
+      return KeyEventResult.handled;
+    }
+    if (HardwareKeyboard.instance.isControlPressed && !alt) {
+      final key = event.logicalKey;
+      if (key == LogicalKeyboardKey.semicolon ||
+          key == LogicalKeyboardKey.period) {
+        _c.insertNow();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.colon) {
+        _c.insertNow(time: true);
+        return KeyEventResult.handled;
+      }
     }
     if (event.logicalKey == LogicalKeyboardKey.f2) {
       if (_c.cellEditor.editing) {
@@ -2330,11 +2595,44 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
         HardwareKeyboard.instance.isMetaPressed) {
       return KeyEventResult.ignored;
     }
-    if (ch.length == 1 && ch.codeUnitAt(0) >= 32) {
+    if (ch.isNotEmpty && ch.codeUnitAt(0) >= 32) {
       _c.beginCellEdit(initial: ch, replace: true);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  /// Keeps what is typed and goes on within the selected cells, if there are
+  /// several.
+  bool _stepInSelection({required bool across, required bool back}) {
+    if (_c.selection.range.isSingleCell) return false;
+    if (_c.cellEditor.editing) {
+      try {
+        _c.commitPendingEdits();
+      } on StateError {
+        if (_c.lastValidationError == null) rethrow;
+        return true;
+      }
+    }
+    return _c.stepInSelection(across: across, back: back);
+  }
+
+  void _fill(SmlRange source, SmlRange target, {required bool other}) {
+    final single =
+        target.minCol == source.minCol && target.maxCol == source.maxCol
+        ? source.minRow == source.maxRow
+        : source.minCol == source.maxCol;
+    final value = _c.sheet.cellOrNull(source.start)?.value;
+    _c.fillFrom(
+      source,
+      target,
+      // With Ctrl, 1 becomes 1, 2, 3, but Monday stays Monday.
+      mode: !other
+          ? SmlFillMode.auto
+          : single && value is num
+          ? SmlFillMode.series
+          : SmlFillMode.copy,
+    );
   }
 
   bool _isSheetNavKey(LogicalKeyboardKey key) {
@@ -2366,7 +2664,7 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
           key == LogicalKeyboardKey.pageUp ||
           key == LogicalKeyboardKey.tab && extend;
       try {
-        _c.setActiveSheet(_c.activeSheetIndex + (previous ? -1 : 1));
+        _c.showNextSheet(previous: previous);
       } on StateError {
         if (_c.lastValidationError == null) rethrow;
       }
@@ -2386,6 +2684,11 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
     }
     if (key == LogicalKeyboardKey.tab) {
       if (keyboard.isMetaPressed || keyboard.isAltPressed) return false;
+      if (_stepInSelection(across: true, back: extend)) return true;
+      final before = _c.activeCell;
+      final column = _tabStart?.end.a1 == before.a1
+          ? _tabStart!.column
+          : before.col;
       _moveSheet(
         extend ? -1 : 1,
         0,
@@ -2393,6 +2696,7 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
         leaveEdit: true,
         startRepeat: false,
       );
+      _tabStart = extend ? null : (column: column, end: _c.activeCell);
       return true;
     }
     if (event.logicalKey == LogicalKeyboardKey.pageDown) {
@@ -2668,6 +2972,7 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
                       value: _c.semanticsValue,
                       readOnly: !config.allowsMutation,
                       child: SheetGrid(
+                        key: _gridKey,
                         sheet: _c.sheet,
                         workbook: _c.workbook,
                         selection: _c.selection,
@@ -2710,6 +3015,10 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
                         onResizeColumn: _c.previewColumnWidth,
                         onResizeRow: _c.previewRowHeight,
                         onCommitResize: _c.commitResize,
+                        onFitColumn: _fitColumns,
+                        onFill: _fill,
+                        onFillDown: _c.fillDownBesideNeighbor,
+                        onFitRow: _fitRows,
                         onBeginDrawingTransform: _c.beginDrawingTransform,
                         onMoveDrawing: _c.previewDrawingMove,
                         onResizeDrawing: _c.previewDrawingResize,
@@ -2723,6 +3032,7 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
                         },
                         onActivate: _c.beginCellEdit,
                         onContextMenu: _showSheetContext,
+                        onOpenList: _showList,
                         onInsertRowAt: (int index) {
                           _c.insertSheetRows(after: false, index: index);
                         },
@@ -3444,7 +3754,7 @@ class _QudsSlideEditorState extends State<QudsSlideEditor>
                       }
                       final String? ch = event.character;
                       if (ch != null &&
-                          ch.length == 1 &&
+                          ch.isNotEmpty &&
                           ch.codeUnitAt(0) >= 32 &&
                           !ctrl) {
                         _c.beginTextEdit(initial: ch, replace: true);

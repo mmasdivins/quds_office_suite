@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_office_engine/quds_productivity_automation.dart';
 import 'package:quds_office_studio/studio_mail_draft.dart';
 import 'package:quds_office_studio/studio_mcp_mail_actions.dart';
+import 'package:quds_office_studio/studio_strings.dart';
 
 void main() {
   test(
@@ -9,6 +10,7 @@ void main() {
     () async {
       final calls = <StudioMailDraft>[];
       final send = studioMcpSendAction(
+        strings: const StudioStrings(StudioLanguage.en),
         sender: 'approved@example.test',
         send: (draft, current) async {
           expect(current(), isTrue);

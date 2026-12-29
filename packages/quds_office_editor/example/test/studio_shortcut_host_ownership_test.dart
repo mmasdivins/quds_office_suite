@@ -545,7 +545,11 @@ void main() {
       word.caret.paragraphIndex,
       word.caret.logicalIndex,
     );
-    await tester.tap(_switcher(_strings.mail));
+    await tester.tap(find.byKey(const ValueKey('studio-organizer-menu')));
+    await _frames(tester);
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<int>, _strings.mail),
+    );
     await _frames(tester);
     final field = find.byType(TextField);
     await tester.tap(field);

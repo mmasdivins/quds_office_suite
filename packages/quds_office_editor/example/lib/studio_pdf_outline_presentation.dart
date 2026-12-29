@@ -84,7 +84,7 @@ class StudioPdfOutlinePresentation {
   }
 
   bool _matches(PdfOutlineNode node, String needle) {
-    if (node.title.toLowerCase().contains(needle)) return true;
+    if (OfficeFind.contains(node.title, needle)) return true;
     final page = node.destination?.pageIndex ?? node.pageIndex;
     if (page == null) return false;
     final file = _document;

@@ -25,6 +25,8 @@ workspace:
   - packages/quds_mail_ui
   - packages/quds_mail_ui/example
   - packages/legacy_doc_parser
+  - packages/crisp_diacritics
+  - packages/crisp_marker
   - packages/quds_office_engine
   - packages/quds_proofing_harper
   - packages/quds_proofing_gector

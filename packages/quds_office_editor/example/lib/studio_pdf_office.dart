@@ -3,13 +3,15 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
 
+import 'studio_strings.dart';
+
 /// Runs [startPdfOfficeExport] behind a progress dialog.
 ///
 /// Returns null when the user cancels. The open PDF is read with [readBytes]
 /// after the dialog has painted, so that copy does not hide the dialog.
 Future<PdfOfficeExportResult?> studioPdfOfficeDialog({
   required BuildContext context,
-  required bool arabic,
+  required StudioStrings strings,
   required String extension,
   required Uint8List Function() readBytes,
 }) async {
@@ -25,7 +27,7 @@ Future<PdfOfficeExportResult?> studioPdfOfficeDialog({
     barrierDismissible: false,
     builder: (BuildContext dialogContext) {
       return _PdfOfficeProgressDialog(
-        arabic: arabic,
+        strings: strings,
         extension: extension,
         progress: progress,
         onCancel: () {
@@ -77,26 +79,34 @@ Future<PdfOfficeExportResult?> studioPdfOfficeDialog({
 
 class _PdfOfficeProgressDialog extends StatelessWidget {
   const _PdfOfficeProgressDialog({
-    required this.arabic,
+    required this.strings,
     required this.extension,
     required this.progress,
     required this.onCancel,
   });
 
-  final bool arabic;
+  final StudioStrings strings;
   final String extension;
   final ValueNotifier<PdfOfficeExportProgress> progress;
   final VoidCallback onCancel;
 
+  String _t(String en, String de, String ar) => strings.choose(en, de, ar);
+
   @override
   Widget build(BuildContext context) {
     final String format = switch (extension) {
-      'docx' => 'Document',
-      'xlsx' => 'Spreadsheet',
-      _ => 'Presentation',
+      'docx' => _t('Document', 'Dokument', 'مستند'),
+      'xlsx' => _t('Spreadsheet', 'Tabelle', 'جدول بيانات'),
+      _ => _t('Presentation', 'Präsentation', 'عرض تقديمي'),
     };
     return AlertDialog(
-      title: Text(arabic ? 'تحويل إلى $format' : 'Converting to $format'),
+      title: Text(
+        _t(
+          'Converting to $format',
+          'Umwandeln in: $format',
+          'تحويل إلى $format',
+        ),
+      ),
       content: ValueListenableBuilder<PdfOfficeExportProgress>(
         valueListenable: progress,
         builder:
@@ -125,7 +135,7 @@ class _PdfOfficeProgressDialog extends StatelessWidget {
       actions: <Widget>[
         TextButton(
           onPressed: onCancel,
-          child: Text(arabic ? 'إلغاء' : 'Cancel'),
+          child: Text(_t('Cancel', 'Abbrechen', 'إلغاء')),
         ),
       ],
     );
@@ -133,13 +143,18 @@ class _PdfOfficeProgressDialog extends StatelessWidget {
 
   String _label(PdfOfficeExportProgress step, String format) {
     return switch (step.stage) {
-      'page' when step.total > 0 =>
-        arabic
-            ? 'قراءة الصفحة ${step.current} من ${step.total}'
-            : 'Reading page ${step.current} of ${step.total}',
-      'write' => arabic ? 'كتابة $format' : 'Writing $format',
-      'open' => arabic ? 'فتح الملف' : 'Opening the PDF',
-      _ => arabic ? 'جارٍ التجهيز' : 'Preparing',
+      'page' when step.total > 0 => _t(
+        'Reading page ${step.current} of ${step.total}',
+        'Seite ${step.current} von ${step.total} wird gelesen',
+        'قراءة الصفحة ${step.current} من ${step.total}',
+      ),
+      'write' => _t(
+        'Writing $format',
+        '$format wird geschrieben',
+        'كتابة $format',
+      ),
+      'open' => _t('Opening the PDF', 'PDF wird geöffnet', 'فتح الملف'),
+      _ => _t('Preparing', 'Wird vorbereitet', 'جارٍ التجهيز'),
     };
   }
 }

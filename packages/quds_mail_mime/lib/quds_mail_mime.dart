@@ -5,3 +5,4 @@ export 'src/codec.dart';
 export 'src/crypto_engine.dart';
 export 'src/ical_invite.dart';
 export 'src/mbox.dart';
+export 'src/protect.dart';

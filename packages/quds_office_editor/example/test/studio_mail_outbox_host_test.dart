@@ -10,6 +10,8 @@ import 'package:quds_mail_mime/quds_mail_mime.dart';
 import 'package:quds_mail_store/quds_mail_store.dart';
 import 'package:quds_mail_transport/quds_mail_transport.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
+import 'package:quds_office_studio/studio_mail_crypto_keyring.dart'
+    show StudioMailKeyringLoader;
 import 'package:quds_office_studio/studio_mail_compose.dart';
 import 'package:quds_office_studio/studio_mail_credentials.dart';
 import 'package:quds_office_studio/studio_mail_draft_store.dart';
@@ -79,8 +81,11 @@ final class _GatedOutboxOwner
   Future<List<MailOutboxEntry>> loadOutbox() => delegate.loadOutbox();
 
   @override
-  Future<MailOutboxEntry> enqueueOutbox(StudioMailDraft draft, String sender) =>
-      delegate.enqueueOutbox(draft, sender);
+  Future<MailOutboxEntry> enqueueOutbox(
+    StudioMailDraft draft,
+    String sender, {
+    StudioMailKeyringLoader? keyring,
+  }) => delegate.enqueueOutbox(draft, sender, keyring: keyring);
 
   @override
   Future<MailOutboxEntry> beginOutboxAttempt(
@@ -157,6 +162,16 @@ final class _Client extends Fake implements mail.MailClient {
   final appendRequests = <bool>[];
   Future<void> Function()? onSend;
   int disconnects = 0;
+
+  @override
+  mail.MailAccount get account => mail.MailAccount.fromManualSettings(
+    name: 'fixture',
+    email: 'sender@example.test',
+    userName: 'sender@example.test',
+    password: 'fixture',
+    incomingHost: 'imap.example.test',
+    outgoingHost: 'smtp.example.test',
+  );
 
   @override
   mail.Mailbox get selectedMailbox => inbox;

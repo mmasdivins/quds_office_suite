@@ -1,0 +1,72 @@
+name: Prepare a CI job
+description: >-
+  Finds out whether the change can affect the parts of this job. Only then it
+  installs Flutter and resolves the workspace. Needs a checkout with
+  fetch-depth 2.
+
+inputs:
+  parts:
+    description: Names of the parts in tool/ci/plan.py, separated by spaces
+    required: true
+  full:
+    description: Run everything
+    default: 'false'
+  check:
+    description: >-
+      Name of the job. A push to main does nothing if this check already passed
+      in the pull request with exactly the same files.
+    default: ''
+
+outputs:
+  run:
+    description: Whether any of the parts must run
+    value: ${{ steps.plan.outputs.run }}
+  packages:
+    description: The affected light packages
+    value: ${{ steps.plan.outputs.packages }}
+  report_studio:
+    value: ${{ steps.plan.outputs.report_studio }}
+    description: Whether Report Studio must run
+  credentials:
+    value: ${{ steps.plan.outputs.credentials }}
+    description: Whether the credential store must be tested
+  hosted_mcp:
+    value: ${{ steps.plan.outputs.hosted_mcp }}
+    description: Whether the hosted document MCP must be tested
+
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        PARTS: ${{ inputs.parts }}
+        FULL: ${{ inputs.full == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+        BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        CHECK: ${{ inputs.check }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if [[ -n $BEFORE && -n $CHECK && $(python3 tool/ci/tested.py --check "$CHECK") == true ]]; then
+          echo "::notice::$CHECK passed in the pull request with the same files"
+          echo 'run=false' >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # HEAD is the merge of the pull request into its base branch.
+        base=${BEFORE:-HEAD^1}
+        if [[ $FULL == true ]]; then
+          base=
+        elif [[ -n $BEFORE ]] && ! git fetch --quiet --depth=1 --filter=blob:none origin "$BEFORE"; then
+          base=
+        fi
+        if [[ -z $base ]] || ! python3 tool/ci/plan.py --parts "$PARTS" --base "$base"; then
+          python3 tool/ci/plan.py --parts "$PARTS" --full
+        fi
+    - uses: subosito/flutter-action@v2
+      if: steps.plan.outputs.run == 'true'
+      with:
+        channel: stable
+        flutter-version: 3.47.8
+        cache: true
+    - if: steps.plan.outputs.run == 'true'
+      shell: bash
+      run: flutter pub get --enforce-lockfile

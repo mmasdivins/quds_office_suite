@@ -91,50 +91,56 @@ final class _FakeNotesProvider implements EwsNotesProvider {
   }
 }
 
+/// Shows the page with one account and one note in it.
+Future<_FakeNotesProvider> _pumpNotes(WidgetTester tester, Size size) async {
+  await tester.binding.setSurfaceSize(size);
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  SharedPreferences.setMockInitialValues({});
+  final storage = StudioCredentialStorage(
+    systemStorageFactory: () async => InMemorySecureStorage(),
+  );
+  addTearDown(storage.dispose);
+
+  final identity = StudioMailDraftAccount(
+    provider: 'ews',
+    endpoint: 'https://mail.example.test/Microsoft-Server-ActiveSync',
+    login: 'reader',
+    sender: 'reader@example.test',
+  );
+  final unregister = registerStudioOrganizerExchange(
+    StudioOrganizerExchangeRoute(
+      identity,
+      'reader',
+      '',
+      MailEwsAuthentication.basic,
+      () async => 'secret',
+    ),
+  );
+  addTearDown(unregister);
+
+  late _FakeNotesProvider provider;
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: StudioNotesPage(
+          chromeBuilder: (_) => const SizedBox(height: 32),
+          openConnections: () {},
+          credentialStorage: storage,
+          providerFactory: (account, configuration, credentials) =>
+              provider = _FakeNotesProvider(account),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return provider;
+}
+
 void main() {
   testWidgets(
     'StudioNotesPage lists, searches, creates, edits, and deletes Exchange notes',
     (tester) async {
-      await tester.binding.setSurfaceSize(const Size(1280, 800));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      SharedPreferences.setMockInitialValues({});
-      final storage = StudioCredentialStorage(
-        systemStorageFactory: () async => InMemorySecureStorage(),
-      );
-      addTearDown(storage.dispose);
-
-      final identity = StudioMailDraftAccount(
-        provider: 'ews',
-        endpoint: 'https://mail.example.test/Microsoft-Server-ActiveSync',
-        login: 'reader',
-        sender: 'reader@example.test',
-      );
-      final unregister = registerStudioOrganizerExchange(
-        StudioOrganizerExchangeRoute(
-          identity,
-          'reader',
-          '',
-          MailEwsAuthentication.basic,
-          () async => 'secret',
-        ),
-      );
-      addTearDown(unregister);
-
-      late _FakeNotesProvider provider;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: StudioNotesPage(
-              chromeBuilder: (_) => const SizedBox(height: 32),
-              openConnections: () {},
-              credentialStorage: storage,
-              providerFactory: (account, configuration, credentials) =>
-                  provider = _FakeNotesProvider(account),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
+      final provider = await _pumpNotes(tester, const Size(1280, 800));
 
       // Existing note is loaded and selected.
       expect(find.text('Meeting Notes'), findsWidgets);
@@ -142,6 +148,19 @@ void main() {
         find.text('Discuss Q4 roadmap and ActiveSync rollout.'),
         findsWidgets,
       );
+
+      // One category at a time, chosen from the icon in the search field.
+      await tester.tap(find.byKey(const ValueKey('studio-notes-category')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(MenuItemButton, 'Work'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.label), findsOneWidget);
+      expect(find.text('Meeting Notes'), findsWidgets);
+      await tester.tap(find.byKey(const ValueKey('studio-notes-category')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(MenuItemButton, 'All categories'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.label), findsNothing);
 
       // Create a new note.
       await tester.tap(find.byKey(const ValueKey('studio-notes-new')));
@@ -199,4 +218,44 @@ void main() {
       expect(find.text('Release Checklist'), findsNothing);
     },
   );
+
+  testWidgets('a phone shows the list or a note, not both', (tester) async {
+    final provider = await _pumpNotes(tester, const Size(360, 640));
+    final row = find.byKey(const ValueKey('studio-note-row-n-1'));
+    final search = find.byKey(const ValueKey('studio-notes-search'));
+    expect(tester.getSize(search).width, greaterThan(300));
+    expect(find.byKey(const ValueKey('studio-note-edit')), findsNothing);
+
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+    expect(
+      tester.getSize(find.text('Meeting Notes')).width,
+      greaterThan(170),
+      reason: 'the title has room beside the commands',
+    );
+
+    await tester.tap(find.byKey(const ValueKey('studio-note-back')));
+    await tester.pumpAndSettle();
+    expect(row, findsOneWidget);
+
+    // A new note is opened, and a deleted one leads back to the list.
+    await tester.tap(find.byKey(const ValueKey('studio-notes-new')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('studio-note-subject-input')),
+      'Shopping',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('studio-note-save')));
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+    expect(find.text('Shopping'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('studio-note-delete')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('studio-note-delete-confirm')));
+    await tester.pumpAndSettle();
+    expect(provider.items, hasLength(1));
+    expect(row, findsOneWidget);
+  });
 }

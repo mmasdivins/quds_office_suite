@@ -1,16 +1,48 @@
+import 'package:flutter/widgets.dart';
+import 'package:quds_office_editor/quds_office_editor.dart'
+    show SheetEditorController;
+
 import 'studio_de_strings.dart';
+import 'studio_language_tools_strings.dart';
+import 'studio_mail_setup_strings.dart';
+import 'studio_productivity_strings.dart';
 
 /// User-facing Studio chrome in English, German and Arabic.
-enum StudioLanguage { en, de, ar }
+enum StudioLanguage {
+  en,
+  de,
+  ar;
+
+  /// The first of the user's [locales] that Studio speaks, English if none.
+  /// Studio starts in it until a language is chosen.
+  static StudioLanguage ofDevice([List<Locale>? locales]) {
+    final names = values.asNameMap();
+    for (final locale
+        in locales ?? WidgetsBinding.instance.platformDispatcher.locales) {
+      if (names[locale.languageCode] case final language?) return language;
+    }
+    return en;
+  }
+}
 
 final class StudioStrings {
   const StudioStrings(this.language);
+
+  /// In the language that [context] is shown in.
+  factory StudioStrings.of(BuildContext context) => StudioStrings(
+    StudioLanguage.values.asNameMap()[Localizations.localeOf(
+          context,
+        ).languageCode] ??
+        StudioLanguage.en,
+  );
 
   final StudioLanguage language;
 
   static String de(String english) => studioGerman[english] ?? english;
 
-  String _t(String en, String de, String ar) => switch (language) {
+  String _t(String en, String de, String ar) => choose(en, de, ar);
+
+  String choose(String en, String de, String ar) => switch (language) {
     StudioLanguage.en => en,
     StudioLanguage.de => de,
     StudioLanguage.ar => ar,
@@ -102,8 +134,32 @@ final class StudioStrings {
       'Automatisierungsdaten exportieren',
       'تصدير لقطة الأتمتة',
     ),
-    _ => text,
+    _ => switch ((
+      language,
+      studioProductivityTexts[text] ??
+          studioMailSetupTexts[text] ??
+          studioLanguageToolsTexts[text],
+    )) {
+      (StudioLanguage.de, (final de, _)) => de,
+      (StudioLanguage.ar, (_, final ar)) => ar,
+      _ => text,
+    },
   };
+
+  /// [productivity] with [values] in the places marked `{}`. In Arabic each
+  /// name or size is isolated, so that `7.4 MB` keeps its order.
+  String filled(String text, List<Object> values) {
+    final parts = productivity(text).split('{}');
+    return [
+      for (final (index, part) in parts.indexed) ...[
+        part,
+        if (index < values.length)
+          language == StudioLanguage.ar && values[index] is! num
+              ? '\u2068${values[index]}\u2069'
+              : '${values[index]}',
+      ],
+    ].join();
+  }
 
   String get appTitle => 'CrispOffice';
   String get documents => _t('Documents', 'Dokumente', 'المستندات');
@@ -267,6 +323,9 @@ final class StudioStrings {
   String get subject => _t('Subject', 'Betreff', 'الموضوع');
   String get messageBody => _t('Message', 'Nachricht', 'الرسالة');
   String get send => _t('Send', 'Senden', 'إرسال');
+  String get mailCryptoSign => _t('Sign', 'Signieren', 'التوقيع');
+  String get mailCryptoEncrypt => _t('Encrypt', 'Verschlüsseln', 'التشفير');
+  String get mailCryptoOff => _t('off', 'aus', 'معطّل');
   String get sending => _t('Sending…', 'Wird gesendet …', 'جارٍ الإرسال…');
   String get messageSent =>
       _t('Message sent', 'Nachricht gesendet', 'تم إرسال الرسالة');
@@ -281,4 +340,90 @@ final class StudioStrings {
     'تعذّر إغلاق اتصال الإرسال بشكل سليم.',
   );
   String get cancel => _t('Cancel', 'Abbrechen', 'إلغاء');
+}
+
+/// Why a sheet refused something, or what one of its rules says. Messages by
+/// the author of the sheet are shown as they are.
+String studioSheetProblem(StudioLanguage language, String message) {
+  final strings = StudioStrings(language);
+  return switch (message) {
+    SheetEditorController.protectedMessage => strings.choose(
+      'The sheet is protected.',
+      'Das Blatt ist geschützt.',
+      'الورقة محمية.',
+    ),
+    SheetEditorController.invalidMessage => strings.choose(
+      'This cell does not allow that value.',
+      'Diese Zelle lässt den Wert nicht zu.',
+      'لا تسمح هذه الخلية بهذه القيمة.',
+    ),
+    SheetEditorController.lockedStructureMessage => strings.choose(
+      message,
+      'Die Blätter dieser Datei sind geschützt.',
+      'أوراق هذا الملف محمية.',
+    ),
+    SheetEditorController.noNumbersMessage => strings.choose(
+      message,
+      'Markieren Sie zuerst die Zellen mit den Zahlen.',
+      'حدد أولًا الخلايا التي فيها الأرقام.',
+    ),
+    SheetEditorController.pivotSourceMessage => strings.choose(
+      message,
+      'Die Zellen, die diese Pivot-Tabelle zusammenfasst, fehlen oder sind '
+          'leer.',
+      'الخلايا التي يلخصها هذا الجدول المحوري محذوفة أو فارغة.',
+    ),
+    SheetEditorController.pivotUnknownMessage => strings.choose(
+      message,
+      'Nur das Programm, aus dem diese Pivot-Tabelle stammt, kann sie '
+          'berechnen.',
+      'لا يمكن حساب هذا الجدول المحوري إلا بالبرنامج الذي أنشأه.',
+    ),
+    SheetEditorController.tableOverlapMessage => strings.choose(
+      message,
+      'Tabellen können sich nicht überschneiden.',
+      'لا يمكن أن تتداخل الجداول.',
+    ),
+    SheetEditorController.tableMergedMessage => strings.choose(
+      message,
+      'Eine Tabelle kann keine verbundenen Zellen enthalten.',
+      'لا يمكن أن يحتوي الجدول على خلايا مدمجة.',
+    ),
+    SheetEditorController.tableTooSmallMessage => strings.choose(
+      message,
+      'Eine Tabelle braucht eine Zeile unter der Kopfzeile.',
+      'يحتاج الجدول إلى صف تحت الرأس.',
+    ),
+    SheetEditorController.tableNoRoomMessage => strings.choose(
+      message,
+      'Die Zeile unter der Tabelle ist nicht leer.',
+      'الصف أسفل الجدول ليس فارغًا.',
+    ),
+    SheetEditorController.occupiedMessage => strings.choose(
+      message,
+      'Die Zellen für das Ergebnis sind nicht leer.',
+      'خلايا النتيجة ليست فارغة.',
+    ),
+    'This would move cells off the end of the sheet.' => strings.choose(
+      message,
+      'Dadurch würden Zellen über das Ende des Blatts hinausgeschoben.',
+      'سيؤدي ذلك إلى دفع خلايا خارج نهاية الورقة.',
+    ),
+    'This would delete the header or all rows of a table.' => strings.choose(
+      message,
+      'Dadurch würden die Kopfzeile oder alle Zeilen einer Tabelle gelöscht.',
+      'سيؤدي ذلك إلى حذف رأس جدول أو كل صفوفه.',
+    ),
+    'This would change a pivot table.' => strings.choose(
+      message,
+      'Dadurch würde eine Pivot-Tabelle verändert.',
+      'سيؤدي ذلك إلى تغيير جدول محوري.',
+    ),
+    'Incorrect password.' => strings.choose(
+      message,
+      'Falsches Passwort.',
+      'كلمة المرور غير صحيحة.',
+    ),
+    _ => message,
+  };
 }

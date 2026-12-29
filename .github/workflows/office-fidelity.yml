@@ -37,15 +37,11 @@ jobs:
           python-version: '3.12'
       - name: Install image comparison dependency
         run: python3 -m pip install Pillow==13.0.0
-      - name: Engine suite and line coverage
+      # First what fails quickest: the lists of tests and files, then the oracles.
+      - name: Engine oracles
         id: engine
         working-directory: packages/quds_office_engine
-        run: |
-          dart analyze
-          python3 tool/fidelity/collect_coverage.py --dart "$FLUTTER_ROOT/bin/cache/dart-sdk/bin/dart" coverage/vm -- --concurrency="$(nproc)"
-          python3 tool/fidelity/feature_matrix.py run footnotes endnotes headings styles paragraphs images tables tocs textflow placement drawings references comments spreadsheets slides
-          bash tool/fidelity/check.sh
-          python3 tool/fidelity/coverage_report.py coverage/vm --require-receipt
+        run: bash tool/fidelity/check.sh
       - name: Editor suite and reviewed visual goldens
         id: editor
         working-directory: packages/quds_office_editor
@@ -93,6 +89,16 @@ jobs:
         run: |
           python3 -m unittest discover -s tool/office-validation -p 'test_*.py'
           python3 tool/office-validation/render.py build/office-evidence build/external-render --schema-report build/external/schema-report.json
+      # Half an hour, for tests that ci.yml runs in ten minutes. So line coverage
+      # is measured once a week (full-ci.yml) or by hand.
+      - name: Engine suite and line coverage
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        working-directory: packages/quds_office_engine
+        run: |
+          dart analyze
+          python3 tool/fidelity/collect_coverage.py --dart "$FLUTTER_ROOT/bin/cache/dart-sdk/bin/dart" coverage/vm -- --concurrency="$(nproc)"
+          python3 tool/fidelity/feature_matrix.py run footnotes endnotes headings styles paragraphs images tables tocs textflow placement drawings references comments spreadsheets slides
+          python3 tool/fidelity/coverage_report.py coverage/vm --require-receipt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

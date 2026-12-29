@@ -500,14 +500,10 @@ void main() {
         final controller = await _studio(tester, desktop, fakeMail: true);
         final document = controller.document;
         final beforeData = WordZoteroDocumentData.read(document);
-        final openMail = tester
-            .widget<StudioAppSwitcher>(
-              find.byWidgetPredicate(
-                (widget) =>
-                    widget is StudioAppSwitcher && widget.label == 'Mail',
-              ),
-            )
-            .onTap;
+        final menu = tester.widget<PopupMenuButton<int>>(
+          find.byKey(const ValueKey('studio-organizer-menu')),
+        );
+        void openMail() => menu.onSelected!(0);
         _binding(tester, LogicalKeyboardKey.keyR)();
         for (var tick = 0; tick < 30 && desktop.requests.length < 3; tick++) {
           await tester.pump(const Duration(milliseconds: 10));

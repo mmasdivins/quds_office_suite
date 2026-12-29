@@ -1,4 +1,5 @@
 import 'package:quds_mail_core/quds_mail_core.dart';
+import 'package:quds_mail_mime/quds_mail_mime.dart' show MailProtectionProblem;
 
 import 'studio_strings.dart';
 
@@ -45,6 +46,27 @@ extension StudioMailOutboxStrings on StudioStrings {
     'Die Nachricht konnte nicht eingereiht werden. Ihr gespeicherter Entwurf bleibt erhalten. Der lokale Postausgang fasst bis zu 100 Einträge innerhalb des Kontospeicherlimits.',
     'تعذرت إضافة الرسالة. احتُفظ بالمسودة المحفوظة. يتسع صندوق الصادر المحلي لما يصل إلى 100 إدخال ضمن حد تخزين الحساب.',
   );
+
+  /// Every text says that nothing was sent.
+  String mailProtectionProblem(
+    MailProtectionProblem problem,
+  ) => switch (problem) {
+    MailProtectionProblem.signingKey => _outboxText(
+      'Not sent: there is no signing key for the sender. Add one in the key list, or turn signing off. Your draft is retained.',
+      'Nicht gesendet: Für den Absender gibt es keinen Signaturschlüssel. Fügen Sie in der Schlüsselliste einen hinzu, oder schalten Sie das Signieren aus. Ihr Entwurf bleibt erhalten.',
+      'لم تُرسل: لا يوجد مفتاح توقيع للمرسل. أضف مفتاحًا في قائمة المفاتيح أو أوقف التوقيع. احتُفظ بالمسودة.',
+    ),
+    MailProtectionProblem.recipientKey => _outboxText(
+      'Not sent: there is no key for the recipient. Import it in the key list, or turn encryption off. Your draft is retained.',
+      'Nicht gesendet: Für den Empfänger gibt es keinen Schlüssel. Importieren Sie ihn in der Schlüsselliste, oder schalten Sie die Verschlüsselung aus. Ihr Entwurf bleibt erhalten.',
+      'لم تُرسل: لا يوجد مفتاح للمستلم. استورده في قائمة المفاتيح أو أوقف التشفير. احتُفظ بالمسودة.',
+    ),
+    MailProtectionProblem.severalRecipients => _outboxText(
+      'Not sent: an encrypted message can have only one recipient, including Cc and Bcc. Your draft is retained.',
+      'Nicht gesendet: Eine verschlüsselte Nachricht kann nur einen Empfänger haben, Cc und Bcc eingeschlossen. Ihr Entwurf bleibt erhalten.',
+      'لم تُرسل: يمكن أن يكون للرسالة المشفّرة مستلم واحد فقط، بما في ذلك نسخة ونسخة مخفية. احتُفظ بالمسودة.',
+    ),
+  };
   String get mailOutboxSend =>
       _outboxText('Send now', 'Jetzt senden', 'إرسال الآن');
   String get mailOutboxRetry =>

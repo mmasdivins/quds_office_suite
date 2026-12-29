@@ -449,6 +449,10 @@ class RenderReportInspector extends RenderBox
     }
     final RegExpMatch? n = _numbered.firstMatch(english);
     if (n != null) {
+      final String whole = _s.message(english);
+      if (whole != english) {
+        return whole;
+      }
       final String head = _s.t(n[1]!);
       if (head != n[1]) {
         return '$head ${n[2]}';
@@ -2327,7 +2331,7 @@ class RenderReportInspector extends RenderBox
       final String tail = raw.substring(colon + 2);
       return '${_s.t(head)}: ${head == 'Band' ? _s.t(_spaced(tail)) : tail}';
     }
-    return _s.t(raw);
+    return _s.element(raw);
   }
 
   (ReportToolbarIcon, String) get _titleBadge {
@@ -3503,7 +3507,7 @@ class RenderReportInspector extends RenderBox
     final String faces = dot < 0 ? card : card.substring(0, dot);
     final String bytes = dot < 0 ? '' : card.substring(dot + 3);
     final TextPainter info = _text(
-      bytes.isEmpty ? _tr(faces) : '${_tr(faces)} · $bytes',
+      bytes.isEmpty ? _faces(faces) : '${_faces(faces)} · $bytes',
       11,
       _muted,
       w,
@@ -3520,6 +3524,8 @@ class RenderReportInspector extends RenderBox
       _paintIconButton(canvas, h, hot);
     }
   }
+
+  String _faces(String faces) => faces.split(' + ').map(_tr).join(' + ');
 
   String _usesText(String raw) {
     final int? n = int.tryParse(raw);

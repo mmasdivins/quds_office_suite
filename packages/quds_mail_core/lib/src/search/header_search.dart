@@ -71,21 +71,27 @@ final class MailHeaderSearchDocument {
 final class MailHeaderSearchQuery {
   MailHeaderSearchQuery._(
     this._expression,
-    this._termCount, {
+    this._termCount,
+    this._normalize, {
     required this.searchesBody,
     required this.searchesAttachments,
     required this.searchesAttachmentContents,
     required this.searchesTags,
   });
 
-  factory MailHeaderSearchQuery.parse(String input) {
+  /// [normalize] makes the text of terms and messages comparable. It is lower
+  /// case by default; a host can also ignore vowel signs, for example.
+  factory MailHeaderSearchQuery.parse(
+    String input, {
+    String Function(String text) normalize = _lowerCase,
+  }) {
     if (input.length > maxCodeUnits) {
       throw const MailHeaderSearchException(
         MailHeaderSearchError.queryTooLong,
         maxCodeUnits,
       );
     }
-    return _HeaderSearchParser(input).parse();
+    return _HeaderSearchParser(input, normalize).parse();
   }
 
   static const int maxCodeUnits = 1024;
@@ -100,6 +106,9 @@ final class MailHeaderSearchQuery {
 
   final _HeaderSearchTerm? _expression;
   final int _termCount;
+  final String Function(String text) _normalize;
+
+  static String _lowerCase(String text) => text.toLowerCase();
 
   /// True when the expression contains a `body:` term. Hosts use this to decide
   /// whether retained body text must be supplied to [matches].
@@ -121,7 +130,8 @@ final class MailHeaderSearchQuery {
   bool matches(MailHeaderSearchDocument document) {
     final expression = _expression;
     if (expression == null) return true;
-    return expression.matches(_SearchDocumentView(document)) == true;
+    return expression.matches(_SearchDocumentView(document, _normalize)) ==
+        true;
   }
 }
 
@@ -173,16 +183,17 @@ enum _DateRelation { before, after, on }
 
 /// Normalize each inspected field at most once while matching one candidate.
 final class _SearchDocumentView {
-  _SearchDocumentView(this.source);
+  _SearchDocumentView(this.source, this.normalize);
 
   final MailHeaderSearchDocument source;
-  late final String subject = source.subject.toLowerCase();
-  late final String sender = source.sender.toLowerCase();
-  late final String to = source.to.toLowerCase();
-  late final String cc = source.cc.toLowerCase();
-  late final String body = source.body.toLowerCase();
-  late final String attachmentNames = source.attachmentNames.toLowerCase();
-  late final String attachmentText = source.attachmentText.toLowerCase();
+  final String Function(String text) normalize;
+  late final String subject = normalize(source.subject);
+  late final String sender = normalize(source.sender);
+  late final String to = normalize(source.to);
+  late final String cc = normalize(source.cc);
+  late final String body = normalize(source.body);
+  late final String attachmentNames = normalize(source.attachmentNames);
+  late final String attachmentText = normalize(source.attachmentText);
   late final Set<String> tags = {
     for (final tag in source.tags) tag.toLowerCase(),
   };
@@ -299,9 +310,10 @@ final class _BooleanTerm extends _HeaderSearchTerm {
 }
 
 final class _HeaderSearchParser {
-  _HeaderSearchParser(this.input);
+  _HeaderSearchParser(this.input, this.normalize);
 
   final String input;
+  final String Function(String text) normalize;
   int offset = 0;
   int _termCount = 0;
   int _operatorCount = 0;
@@ -316,6 +328,7 @@ final class _HeaderSearchParser {
       return MailHeaderSearchQuery._(
         null,
         0,
+        normalize,
         searchesBody: false,
         searchesAttachments: false,
         searchesAttachmentContents: false,
@@ -328,6 +341,7 @@ final class _HeaderSearchParser {
     return MailHeaderSearchQuery._(
       expression,
       _termCount,
+      normalize,
       searchesBody: _searchesBody,
       searchesAttachments: _searchesAttachments,
       searchesAttachmentContents: _searchesAttachmentContents,
@@ -445,11 +459,11 @@ final class _HeaderSearchParser {
   _HeaderSearchTerm _term() {
     final start = offset;
     if (input.codeUnitAt(offset) == 0x22) {
-      return _TextTerm(_TextField.any, _quoted().toLowerCase());
+      return _TextTerm(_TextField.any, normalize(_quoted()));
     }
     final word = _bare(stopAtColon: true);
     if (offset == input.length || input.codeUnitAt(offset) != 0x3a) {
-      return _TextTerm(_TextField.any, word.toLowerCase());
+      return _TextTerm(_TextField.any, normalize(word));
     }
 
     final field = word.toLowerCase();
@@ -488,7 +502,11 @@ final class _HeaderSearchParser {
     final value = input.codeUnitAt(offset) == 0x22
         ? _quoted()
         : _bare(stopAtColon: false);
-    final normalized = value.toLowerCase();
+    // The names of tags and states are the same or not.
+    final normalized =
+        const {'tag', 'is', 'before', 'after', 'on'}.contains(field)
+        ? value.toLowerCase()
+        : normalize(value);
     return switch (field) {
       'from' => _TextTerm(_TextField.sender, normalized),
       'subject' => _TextTerm(_TextField.subject, normalized),

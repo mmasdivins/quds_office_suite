@@ -5,6 +5,7 @@ import 'package:quds_office_editor/quds_office_editor.dart';
 import 'package:quds_office_studio/main.dart';
 import 'package:quds_office_studio/studio_chrome.dart';
 import 'package:quds_office_studio/studio_find_pane.dart';
+import 'package:quds_office_studio/studio_strings.dart';
 import 'package:quds_office_studio/studio_print_dialog.dart';
 
 const _error = 'Correct the current cell before continuing.';
@@ -62,7 +63,7 @@ Future<void> _pane(
       home: Scaffold(
         body: StudioFindPane(
           controller: controller,
-          arabic: false,
+          strings: const StudioStrings(StudioLanguage.en),
           accent: Colors.green,
           replaceMode: false,
           onReplaceMode: (_) {},
@@ -530,35 +531,65 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  for (final command in ['New', 'Reload sample']) {
-    testWidgets('studio $command explicitly resets a same-index worksheet', (
-      tester,
-    ) async {
-      final controller = await _studio(tester);
-      final previous = controller.workbook;
-      controller.selection.selectCell(const SmlCellRef(2, 3));
-      controller.beginCellEdit();
-      _type(controller, 'draft to discard');
-      controller.viewport.origin = const Offset(70, 80);
-      await tester.tap(find.byKey(const ValueKey('ribbon-tab-file')));
-      await tester.pump();
-      await tester.tap(find.byTooltip(command));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Save changes?'), findsOneWidget);
-      expect(controller.workbook, same(previous));
-      await tester.tap(find.widgetWithText(TextButton, 'Don’t Save'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 250));
-      await tester.pump();
-      expect(tester.takeException(), isNull);
-      expect(controller.workbook, isNot(same(previous)));
-      expect(controller.activeSheetIndex, 0);
-      expect(controller.selection.focus.a1, 'A1');
-      expect(controller.cellEditor.editing, isFalse);
-      expect(controller.viewport.origin, Offset.zero);
-      expect(controller.selectedDrawingIndex, isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-    });
-  }
+  testWidgets('studio Reload sample explicitly resets a same-index worksheet', (
+    tester,
+  ) async {
+    final controller = await _studio(tester);
+    final previous = controller.workbook;
+    controller.selection.selectCell(const SmlCellRef(2, 3));
+    controller.beginCellEdit();
+    _type(controller, 'draft to discard');
+    controller.viewport.origin = const Offset(70, 80);
+    await tester.tap(find.byKey(const ValueKey('ribbon-tab-file')));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Reload sample'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('Save changes?'), findsOneWidget);
+    expect(controller.workbook, same(previous));
+    await tester.tap(find.widgetWithText(TextButton, 'Don’t Save'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(controller.workbook, isNot(same(previous)));
+    expect(controller.activeSheetIndex, 0);
+    expect(controller.selection.focus.a1, 'A1');
+    expect(controller.cellEditor.editing, isFalse);
+    expect(controller.viewport.origin, Offset.zero);
+    expect(controller.selectedDrawingIndex, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('studio New leaves the open workbook and its draft alone', (
+    tester,
+  ) async {
+    final controller = await _studio(tester);
+    final previous = controller.workbook;
+    controller.selection.selectCell(const SmlCellRef(2, 3));
+    controller.beginCellEdit();
+    _type(controller, 'draft to keep');
+    controller.viewport.origin = const Offset(70, 80);
+    await tester.tap(find.byKey(const ValueKey('ribbon-tab-file')));
+    await tester.pump();
+    await tester.tap(find.byTooltip('New'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Save changes?'), findsNothing);
+
+    final fresh = tester
+        .widget<QudsSheetEditor>(find.byType(QudsSheetEditor))
+        .controller;
+    expect(fresh, isNot(same(controller)));
+    expect(fresh.selection.focus.a1, 'A1');
+    expect(fresh.cellEditor.editing, isFalse);
+    expect(fresh.viewport.origin, Offset.zero);
+    expect(controller.workbook, same(previous));
+    final draft = controller.cellEditor.editing
+        ? controller.formulaBarText
+        : controller.sheet.cell(const SmlCellRef(2, 3)).value;
+    expect(draft, 'draft to keep');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

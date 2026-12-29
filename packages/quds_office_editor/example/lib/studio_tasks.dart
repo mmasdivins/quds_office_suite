@@ -13,6 +13,7 @@ import 'package:quds_office_engine/quds_productivity_automation.dart'
         ProductivityApprovalOutcome;
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_transport/quds_mail_transport.dart';
+import 'package:quds_office_engine/quds_office_engine.dart' show OfficeFind;
 import 'package:quds_tasks_caldav/quds_tasks_caldav_native.dart';
 import 'package:quds_tasks_core/quds_tasks_core.dart';
 import 'package:quds_tasks_graph/quds_tasks_graph_native.dart';
@@ -833,7 +834,7 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
   Future<void> _connect() async {
     final proposed = await showDialog<Map<String, Object?>>(
       context: context,
-      builder: (_) => const _TaskConnectionDialog(),
+      builder: (_) => _TaskConnectionDialog(_label),
     );
     if (!mounted || proposed == null) return;
     _run(() async {
@@ -1018,16 +1019,20 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(switch (fields.status) {
-                TaskStatus.notStarted => 'Not started',
-                TaskStatus.inProgress => 'In progress',
-                TaskStatus.completed => 'Completed',
-                TaskStatus.waitingOnOthers => 'Waiting on others',
-                TaskStatus.deferred => 'Deferred',
-                TaskStatus.cancelled => 'Cancelled',
-              }),
+              Text(
+                _label(switch (fields.status) {
+                  TaskStatus.notStarted => 'Not started',
+                  TaskStatus.inProgress => 'In progress',
+                  TaskStatus.completed => 'Completed',
+                  TaskStatus.waitingOnOthers => 'Waiting on others',
+                  TaskStatus.deferred => 'Deferred',
+                  TaskStatus.cancelled => 'Cancelled',
+                }),
+              ),
               if (fields.due case final due?)
-                Text('Due ${studioTaskDueDate(due)}'),
+                Text(
+                  _label('Due {}').replaceFirst('{}', studioTaskDueDate(due)),
+                ),
               if (fields.notes case TaskText(
                 :final value,
               ) when value.isNotEmpty)
@@ -1042,7 +1047,7 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
+          child: Text(_label('Close')),
         ),
       ],
     ),
@@ -1065,6 +1070,7 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
       context,
       kind: ProductivityKind.tasks,
       scope: 'the currently displayed task list and filter',
+      translate: _label,
       isCurrent: () =>
           mounted &&
           _selected == list &&
@@ -1158,10 +1164,10 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
               title: TaskFieldPatch.set(title),
             ).applyTo(fields);
             return ProductivityActionPlan(
-              label: 'Approve and rename task',
+              label: _label('Approve and rename task'),
               destination: destination,
               subject: fields.title,
-              details: 'New title: $title',
+              details: _label('New title: {}').replaceFirst('{}', title),
               execute: (current) => save(updated, current),
             );
           },
@@ -1183,12 +1189,14 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
             subject: fields.title,
             fields: const {},
             prepare: (_) => ProductivityActionPlan(
-              label: 'Approve and ${label.toLowerCase()}',
+              label: _label('Approve and ${label.toLowerCase()}'),
               destination: destination,
               subject: fields.title,
-              details: completed
-                  ? 'Set the task to not started.'
-                  : 'Set the task to completed.',
+              details: _label(
+                completed
+                    ? 'Set the task to not started.'
+                    : 'Set the task to completed.',
+              ),
               execute: (current) => save(updated, current),
             ),
           );
@@ -1202,10 +1210,10 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
             subject: fields.title,
             fields: const {},
             prepare: (_) => ProductivityActionPlan(
-              label: 'Approve and delete task',
+              label: _label('Approve and delete task'),
               destination: destination,
               subject: fields.title,
-              details: 'Delete this task.',
+              details: _label('Delete this task.'),
               execute: (current) => save(null, current),
             ),
           );
@@ -1253,7 +1261,9 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
     final liveScope = _liveScope();
     final live = StudioLiveProductivityButton(
       kind: ProductivityKind.tasks,
-      scope: '${_selection.list.name} and its current filter',
+      scope: StudioStrings(
+        widget.language,
+      ).filled('{} and its current filter', [_selection.list.name]),
       scopeKey: liveScope,
       scopeIsCurrent: () => mounted && liveScope == _liveScope(),
       readRows: () => _taskDisplayRows(exportable),
@@ -1272,7 +1282,7 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
       approval: !ready || busy || _selection.list.readOnly
           ? null
           : (
-              label: 'Approve and add task',
+              label: _label('Approve and add task'),
               destination: _selection.list.name,
               apply: (proposal, current) async {
                 if (!current() ||
@@ -1326,12 +1336,21 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
                     onPressed: busy ? null : _disconnect,
                     child: Text(_label('Disconnect')),
                   ),
-                TextButton(
-                  onPressed: !ready || busy ? null : _connect,
-                  child: Text(
-                    _label(connected ? 'Add account' : 'Connect account'),
+                if (MediaQuery.sizeOf(context).width < 600)
+                  IconButton(
+                    onPressed: !ready || busy ? null : _connect,
+                    tooltip: _label(
+                      connected ? 'Add account' : 'Connect account',
+                    ),
+                    icon: const Icon(Icons.person_add_alt),
+                  )
+                else
+                  TextButton(
+                    onPressed: !ready || busy ? null : _connect,
+                    child: Text(
+                      _label(connected ? 'Add account' : 'Connect account'),
+                    ),
                   ),
-                ),
                 IconButton(
                   tooltip: _label('Sync now'),
                   onPressed: busy || !connected ? null : () => _refresh(),
@@ -1372,7 +1391,7 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
           if (_notice case final notice?)
             Padding(
               padding: const EdgeInsets.all(12),
-              child: Text(notice, key: const ValueKey('tasks-status')),
+              child: Text(_label(notice), key: const ValueKey('tasks-status')),
             ),
           if (widget.chromeBuilder == null)
             Padding(
@@ -1399,8 +1418,7 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
                     style: theme.textTheme.bodyLarge?.copyWith(
                       color: colors.onSurface,
                     ),
-                    onChanged: (value) =>
-                        setState(() => _query = value.trim().toLowerCase()),
+                    onChanged: (value) => setState(() => _query = value.trim()),
                     decoration: InputDecoration(
                       prefixIcon: const Icon(Icons.search),
                       hintText: _label('Search tasks'),
@@ -1526,71 +1544,55 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
           foreground: scheme.onSurface,
           onPressed: action,
         );
-    return StudioRibbonSurface(
-      child: StudioRibbonStyle(
-        compact: widget.compactRibbon,
-        showCommandLabels: widget.showCommandLabels,
-        showGroupLabels: widget.showGroupLabels,
-        child: SizedBox(
-          height: StudioRibbonStrip.preferredHeight(
-            context,
-            compact: widget.compactRibbon,
-            showCommandLabels: widget.showCommandLabels,
-            showGroupLabels: widget.showGroupLabels,
-          ),
-          child: StudioRibbonStrip(
-            showDividers: false,
-            groups: [
-              StudioRibbonGroup(
-                id: 'task-actions',
-                title: _label('Tasks'),
-                children: [
-                  command(
-                    Icons.add_task,
-                    'Add task',
-                    !ready || _selection.list.readOnly
-                        ? null
-                        : () => _edit(null),
-                  ),
-                  _listSelector(busy),
-                  command(
-                    Icons.file_download_outlined,
-                    studioProductivityExportLabel,
-                    export,
-                  ),
-                  live,
-                ],
-              ),
-              StudioRibbonGroup(
-                id: 'task-connection',
-                title: _label('Accounts'),
-                children: [
-                  if (widget.openConnections case final open?)
-                    command(Icons.settings_outlined, 'Connections', open),
-                  if (_taskAccounts.isNotEmpty) _accountSelector(busy),
-                  if (connected &&
-                      !_mailExchange.containsKey(_syncLease?.account))
-                    command(
-                      Icons.link_off,
-                      'Disconnect',
-                      busy ? null : _disconnect,
-                    ),
-                  command(
-                    Icons.person_add_alt,
-                    connected ? 'Add account' : 'Connect account',
-                    !ready || busy ? null : _connect,
-                  ),
-                  command(
-                    Icons.sync,
-                    'Sync now',
-                    busy || !connected ? null : () => _refresh(),
-                  ),
-                ],
-              ),
-            ],
-          ),
+    return StudioRibbon(
+      compact: widget.compactRibbon,
+      showCommandLabels: widget.showCommandLabels,
+      showGroupLabels: widget.showGroupLabels,
+      previousTooltip: _label('Previous commands'),
+      nextTooltip: _label('More commands'),
+      allTooltip: _label('All commands'),
+      showDividers: false,
+      groups: [
+        StudioRibbonGroup(
+          id: 'task-actions',
+          title: _label('Tasks'),
+          children: [
+            command(
+              Icons.add_task,
+              'Add task',
+              !ready || _selection.list.readOnly ? null : () => _edit(null),
+            ),
+            _listSelector(busy),
+            command(
+              Icons.file_download_outlined,
+              studioProductivityExportLabel,
+              export,
+            ),
+            live,
+          ],
         ),
-      ),
+        StudioRibbonGroup(
+          id: 'task-connection',
+          title: _label('Accounts'),
+          children: [
+            if (widget.openConnections case final open?)
+              command(Icons.settings_outlined, 'Connections', open),
+            if (_taskAccounts.isNotEmpty) _accountSelector(busy),
+            if (connected && !_mailExchange.containsKey(_syncLease?.account))
+              command(Icons.link_off, 'Disconnect', busy ? null : _disconnect),
+            command(
+              Icons.person_add_alt,
+              connected ? 'Add account' : 'Connect account',
+              !ready || busy ? null : _connect,
+            ),
+            command(
+              Icons.sync,
+              'Sync now',
+              busy || !connected ? null : () => _refresh(),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -1598,8 +1600,8 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
     if (fields == null) return _query.isEmpty;
     return _view.includes(fields, today) &&
         (_query.isEmpty ||
-            fields.title.toLowerCase().contains(_query) ||
-            (fields.notes?.value.toLowerCase().contains(_query) ?? false));
+            OfficeFind.contains(fields.title, _query) ||
+            OfficeFind.contains(fields.notes?.value ?? '', _query));
   }
 
   Widget _row(TaskFields? fields, {LocalTaskEdit? edit, RemoteTask? remote}) {
@@ -1647,15 +1649,18 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
         value: completed,
         onChanged: editable ? (checked) => toggle(checked == true) : null,
       ),
-      title: Text(fields?.title ?? 'Deleted task'),
+      title: Text(fields?.title ?? _label('Deleted task')),
       subtitle: status == null && due == null && !assigned
           ? null
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (due != null) Text('Due ${studioTaskDueDate(due)}'),
-                if (assigned) const Text('Assigned in Google Docs or Chat'),
-                if (status != null) Text(status),
+                if (due != null)
+                  Text(
+                    _label('Due {}').replaceFirst('{}', studioTaskDueDate(due)),
+                  ),
+                if (assigned) Text(_label('Assigned in Google Docs or Chat')),
+                if (status != null) Text(_label(status)),
               ],
             ),
       onTap: fields == null
@@ -1666,13 +1671,19 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
       trailing: edit?.state == TaskEditState.blocked
           ? PopupMenuButton<bool>(
               onSelected: (keep) => _resolve(edit!, keep),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: true, child: Text('Keep my changes')),
-                PopupMenuItem(value: false, child: Text('Use server version')),
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: true,
+                  child: Text(_label('Keep my changes')),
+                ),
+                PopupMenuItem(
+                  value: false,
+                  child: Text(_label('Use server version')),
+                ),
               ],
             )
           : IconButton(
-              tooltip: 'Delete task',
+              tooltip: _label('Delete task'),
               onPressed: canDelete ? () => _save(null, edit, remote) : null,
               icon: const Icon(Icons.delete_outline),
             ),
@@ -1689,14 +1700,14 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
         color: colors.secondaryContainer,
         foreground: colors.onSecondaryContainer,
         icon: completed ? Icons.undo : Icons.check,
-        label: completed ? 'Reopen' : 'Complete',
+        label: _label(completed ? 'Reopen' : 'Complete'),
       ),
       secondaryBackground: _swipeAction(
         leading: false,
         color: colors.errorContainer,
         foreground: colors.onErrorContainer,
         icon: Icons.delete_outline,
-        label: 'Delete',
+        label: _label('Delete'),
       ),
       confirmDismiss: (direction) async {
         if (!mounted || _selected != list) return false;
@@ -1740,16 +1751,16 @@ final class _StudioTasksPageState extends State<StudioTasksPage>
       await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Delete task?'),
+          title: Text(_label('Delete task?')),
           content: Text(title),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
+              child: Text(_label('Cancel')),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Delete task'),
+              child: Text(_label('Delete task')),
             ),
           ],
         ),
@@ -1806,7 +1817,11 @@ String _problemText(TaskProblemCode code) => switch (code) {
 };
 
 class _TaskConnectionDialog extends StatefulWidget {
-  const _TaskConnectionDialog();
+  const _TaskConnectionDialog(this.text);
+
+  /// A text in the language of the window, by its English.
+  final String Function(String) text;
+
   @override
   State<_TaskConnectionDialog> createState() => _TaskConnectionDialogState();
 }
@@ -1862,11 +1877,11 @@ class _TaskConnectionDialogState extends State<_TaskConnectionDialog> {
   }
 
   String? _required(String? value) =>
-      value == null || value.trim().isEmpty ? 'Required' : null;
+      value == null || value.trim().isEmpty ? widget.text('Required') : null;
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Connect a task account'),
+    title: Text(widget.text('Connect a task account')),
     content: SizedBox(
       width: 460,
       child: Form(
@@ -1876,6 +1891,7 @@ class _TaskConnectionDialogState extends State<_TaskConnectionDialog> {
             mainAxisSize: MainAxisSize.min,
             children: [
               DropdownButton<String>(
+                isExpanded: true,
                 value: _provider,
                 onChanged: (value) => setState(() => _provider = value!),
                 items: const [
@@ -1893,20 +1909,22 @@ class _TaskConnectionDialogState extends State<_TaskConnectionDialog> {
               ),
               if (!_graph && !_google) ...[
                 CheckboxListTile(
-                  title: const Text('Tasks'),
+                  title: Text(widget.text('Tasks')),
                   value: _useTasks,
                   onChanged: (value) => setState(() => _useTasks = value!),
                 ),
                 CheckboxListTile(
-                  title: const Text('Calendar'),
+                  title: Text(widget.text('Calendar')),
                   value: _useCalendar,
                   onChanged: (value) => setState(() => _useCalendar = value!),
                 ),
                 if (_ews)
                   CheckboxListTile(
-                    title: const Text('Mail'),
-                    subtitle: const Text(
-                      'Use this Exchange login in Mail. Provide a mailbox email address or email login.',
+                    title: Text(widget.text('Mail')),
+                    subtitle: Text(
+                      widget.text(
+                        'Use this Exchange login in Mail. Provide a mailbox email address or email login.',
+                      ),
                     ),
                     value: _useMail,
                     onChanged: (value) => setState(() => _useMail = value!),
@@ -1914,32 +1932,34 @@ class _TaskConnectionDialogState extends State<_TaskConnectionDialog> {
               ],
               TextFormField(
                 controller: _label,
-                decoration: const InputDecoration(
-                  labelText: 'Account name (optional)',
+                decoration: InputDecoration(
+                  labelText: widget.text('Account name (optional)'),
                 ),
               ),
               if (_graph) ...[
                 TextFormField(
                   controller: _client,
                   validator: _required,
-                  decoration: const InputDecoration(
-                    labelText: 'Microsoft application client ID',
+                  decoration: InputDecoration(
+                    labelText: widget.text('Microsoft application client ID'),
                   ),
                 ),
                 CheckboxListTile(
                   value: _graphWrites,
                   onChanged: (v) => setState(() => _graphWrites = v!),
-                  title: const Text('Allow Microsoft task edits'),
-                  subtitle: const Text(
-                    'Microsoft writes can race with edits made in another app.',
+                  title: Text(widget.text('Allow Microsoft task edits')),
+                  subtitle: Text(
+                    widget.text(
+                      'Microsoft writes can race with edits made in another app.',
+                    ),
                   ),
                 ),
               ] else if (_google) ...[
                 TextFormField(
                   controller: _googleClient,
                   validator: _required,
-                  decoration: const InputDecoration(
-                    labelText: 'Google desktop client ID',
+                  decoration: InputDecoration(
+                    labelText: widget.text('Google desktop client ID'),
                   ),
                 ),
                 TextFormField(
@@ -1947,15 +1967,17 @@ class _TaskConnectionDialogState extends State<_TaskConnectionDialog> {
                   obscureText: true,
                   autocorrect: false,
                   enableSuggestions: false,
-                  decoration: const InputDecoration(
-                    labelText: 'Google desktop client secret (if issued)',
+                  decoration: InputDecoration(
+                    labelText: widget.text(
+                      'Google desktop client secret (if issued)',
+                    ),
                   ),
                 ),
                 CheckboxListTile(
                   value: _googleWrites,
                   onChanged: (value) => setState(() => _googleWrites = value!),
-                  title: const Text('Allow Google task edits'),
-                  subtitle: const Text('Assigned tasks stay read-only.'),
+                  title: Text(widget.text('Allow Google task edits')),
+                  subtitle: Text(widget.text('Assigned tasks stay read-only.')),
                 ),
               ] else ...[
                 if (_ews) ...[
@@ -1963,43 +1985,50 @@ class _TaskConnectionDialogState extends State<_TaskConnectionDialog> {
                     controller: _ewsUrl,
                     validator: _required,
                     keyboardType: TextInputType.url,
-                    decoration: const InputDecoration(
-                      labelText: 'EWS endpoint',
+                    decoration: InputDecoration(
+                      labelText: widget.text('EWS endpoint'),
                       hintText: 'https://mail.example.com/EWS/Exchange.asmx',
                     ),
                   ),
                   TextFormField(
                     controller: _domain,
-                    decoration: const InputDecoration(
-                      labelText: 'Windows domain (optional)',
+                    decoration: InputDecoration(
+                      labelText: widget.text('Windows domain (optional)'),
                     ),
                   ),
                   TextFormField(
                     controller: _mailbox,
                     keyboardType: TextInputType.emailAddress,
-                    decoration: const InputDecoration(
-                      labelText: 'Mailbox address (optional)',
+                    decoration: InputDecoration(
+                      labelText: widget.text('Mailbox address (optional)'),
                     ),
                   ),
                   CheckboxListTile(
                     value: _ewsDeletes,
                     onChanged: (value) => setState(() => _ewsDeletes = value!),
-                    title: const Text('Allow deleting Exchange tasks'),
-                    subtitle: const Text(
-                      'Moves tasks to Deleted Items. Concurrent edits can race with deletion.',
+                    title: Text(widget.text('Allow deleting Exchange tasks')),
+                    subtitle: Text(
+                      widget.text(
+                        'Moves tasks to Deleted Items. Concurrent edits can race with deletion.',
+                      ),
                     ),
                   ),
                   CheckboxListTile(
                     value: _ewsCalendarDeletes,
                     onChanged: (value) =>
                         setState(() => _ewsCalendarDeletes = value!),
-                    title: const Text('Allow deleting Exchange appointments'),
-                    subtitle: const Text(
-                      'Moves appointments to Deleted Items. Concurrent edits can race with deletion.',
+                    title: Text(
+                      widget.text('Allow deleting Exchange appointments'),
+                    ),
+                    subtitle: Text(
+                      widget.text(
+                        'Moves appointments to Deleted Items. Concurrent edits can race with deletion.',
+                      ),
                     ),
                   ),
                 ] else ...[
                   DropdownButton<CalDavServerProfile>(
+                    isExpanded: true,
                     value: _davProfile,
                     onChanged: (value) => setState(() {
                       if (_url.text.isEmpty ||
@@ -2020,20 +2049,24 @@ class _TaskConnectionDialogState extends State<_TaskConnectionDialog> {
                     controller: _url,
                     validator: _required,
                     keyboardType: TextInputType.url,
-                    decoration: const InputDecoration(labelText: 'DAV URL'),
+                    decoration: InputDecoration(
+                      labelText: widget.text('DAV URL'),
+                    ),
                   ),
                   TextFormField(
                     controller: _collection,
                     keyboardType: TextInputType.url,
-                    decoration: const InputDecoration(
-                      labelText: 'Exact task-list URL (optional)',
+                    decoration: InputDecoration(
+                      labelText: widget.text('Exact task-list URL (optional)'),
                     ),
                   ),
                 ],
                 TextFormField(
                   controller: _login,
                   validator: _required,
-                  decoration: const InputDecoration(labelText: 'Username'),
+                  decoration: InputDecoration(
+                    labelText: widget.text('Username'),
+                  ),
                 ),
                 TextFormField(
                   controller: _password,
@@ -2042,7 +2075,7 @@ class _TaskConnectionDialogState extends State<_TaskConnectionDialog> {
                   autocorrect: false,
                   enableSuggestions: false,
                   decoration: InputDecoration(
-                    labelText: _ews ? 'Password' : 'App password',
+                    labelText: widget.text(_ews ? 'Password' : 'App password'),
                   ),
                 ),
               ],
@@ -2054,7 +2087,7 @@ class _TaskConnectionDialogState extends State<_TaskConnectionDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
+        child: Text(widget.text('Cancel')),
       ),
       FilledButton(
         onPressed: () {
@@ -2076,8 +2109,10 @@ class _TaskConnectionDialogState extends State<_TaskConnectionDialog> {
                   }) ==
                   null) {
             ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-              const SnackBar(
-                content: Text('Enter a mailbox email address to enable Mail.'),
+              SnackBar(
+                content: Text(
+                  widget.text('Enter a mailbox email address to enable Mail.'),
+                ),
               ),
             );
             return;
@@ -2128,7 +2163,7 @@ class _TaskConnectionDialogState extends State<_TaskConnectionDialog> {
                   },
           );
         },
-        child: Text(_graph ? 'Authorize Tasks' : 'Connect'),
+        child: Text(widget.text(_graph ? 'Authorize Tasks' : 'Connect')),
       ),
     ],
   );

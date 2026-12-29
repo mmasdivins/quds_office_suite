@@ -107,7 +107,10 @@ class _StudioVaultUnlockDialogState extends State<StudioVaultUnlockDialog> {
     if (_busy) return;
     final password = _password.text;
     if (password.isEmpty) {
-      setState(() => _error = 'Enter the master password.');
+      setState(
+        () =>
+            _error = widget.strings.productivity('Enter the master password.'),
+      );
       return;
     }
     setState(() {
@@ -120,7 +123,9 @@ class _StudioVaultUnlockDialogState extends State<StudioVaultUnlockDialog> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = 'Incorrect master password or damaged vault.';
+          _error = widget.strings.productivity(
+            'Incorrect master password or damaged vault.',
+          );
         });
       }
       return;
@@ -174,7 +179,7 @@ class _StudioVaultUnlockDialogState extends State<StudioVaultUnlockDialog> {
   Widget build(BuildContext context) => PopScope<StudioVaultUnlockOutcome>(
     canPop: !_busy,
     child: AlertDialog(
-      title: const Text('Unlock saved accounts'),
+      title: Text(widget.strings.productivity('Unlock saved accounts')),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
         child: SingleChildScrollView(
@@ -182,10 +187,10 @@ class _StudioVaultUnlockDialogState extends State<StudioVaultUnlockDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'Saved mail accounts use the encrypted credential vault. '
-                'Enter its master password. Wrong passwords or damaged vaults '
-                'leave the saved accounts untouched.',
+              Text(
+                widget.strings.productivity(
+                  'Saved mail accounts use the encrypted credential vault. Enter its master password. Wrong passwords or damaged vaults leave the saved accounts untouched.',
+                ),
               ),
               if (_notice != null)
                 Padding(
@@ -206,8 +211,8 @@ class _StudioVaultUnlockDialogState extends State<StudioVaultUnlockDialog> {
                   autofocus: true,
                   enabled: !_busy,
                   onSubmitted: (_) => _unlock(),
-                  decoration: const InputDecoration(
-                    labelText: 'Master password',
+                  decoration: InputDecoration(
+                    labelText: widget.strings.productivity('Master password'),
                   ),
                 ),
               ),
@@ -244,7 +249,7 @@ class _StudioVaultUnlockDialogState extends State<StudioVaultUnlockDialog> {
               : () => Navigator.of(
                   context,
                 ).pop(StudioVaultUnlockOutcome.cancelled),
-          child: const Text('Cancel'),
+          child: Text(widget.strings.productivity('Cancel')),
         ),
         if (_retryTouchId)
           TextButton.icon(
@@ -256,7 +261,11 @@ class _StudioVaultUnlockDialogState extends State<StudioVaultUnlockDialog> {
         FilledButton(
           key: const ValueKey('studio-mail-vault-unlock'),
           onPressed: _busy ? null : _unlock,
-          child: Text(_busy ? 'Unlocking…' : 'Unlock'),
+          child: Text(
+            _busy
+                ? widget.strings.productivity('Unlocking…')
+                : widget.strings.productivity('Unlock'),
+          ),
         ),
       ],
     ),

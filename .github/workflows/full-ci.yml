@@ -11,6 +11,8 @@ on:
 
 permissions:
   contents: read
+  checks: read
+  pull-requests: read
 
 jobs:
   ci:
@@ -21,9 +23,6 @@ jobs:
   fidelity:
     if: github.event_name != 'pull_request' || github.event.label.name == 'full-ci'
     uses: ./.github/workflows/office-fidelity.yml
-  macros:
+  credentials:
     if: github.event_name != 'pull_request' || github.event.label.name == 'full-ci'
-    uses: ./.github/workflows/office-macros.yml
-  parsers:
-    if: github.event_name != 'pull_request' || github.event.label.name == 'full-ci'
-    uses: ./.github/workflows/parser-security.yml
+    uses: ./.github/workflows/credentials.yml

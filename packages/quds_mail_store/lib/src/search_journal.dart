@@ -107,7 +107,7 @@ extension MailStoreLocalOperations on SqliteMailRepository {
     MailEnvelope envelope,
     String? plain,
   ) async {
-    final text = _indexText(envelope, plain);
+    final text = withoutOptionalMarks(_indexText(envelope, plain));
     await _db.customStatement(
       'DELETE FROM mail_fts WHERE account=? AND message=?',
       [account.value, message.value],
@@ -129,7 +129,7 @@ extension MailStoreLocalOperations on SqliteMailRepository {
     final terms = RegExp(
       r'[\p{L}\p{N}_]+',
       unicode: true,
-    ).allMatches(query).map((m) => m.group(0)!).toList();
+    ).allMatches(withoutOptionalMarks(query)).map((m) => m.group(0)!).toList();
     if (terms.length > limits.maxQueryTerms) {
       SqliteMailRepository._fail(MailProblemCode.invalidInput);
     }
@@ -138,6 +138,76 @@ extension MailStoreLocalOperations on SqliteMailRepository {
     return terms.map((term) => '"$term"').join(' AND ');
   }
 
+  /// Brings what older versions have indexed for [account] to letters without
+  /// marks, once, when a [query] first asks for such letters. It takes short
+  /// steps so that other work does not wait for all of them, and another search
+  /// goes over what is left if one fails. That must not fail the search:
+  /// without this, words with marks are missing from its result as before.
+  Future<void> _indexLetters(MailAccountId account, String query) async {
+    if (!hasOptionalMarks(query)) return;
+    // The table lists the accounts that are done. Older versions ignore it.
+    Future<bool> has(String sql, String value) async =>
+        (await _rows(sql, [value])).isNotEmpty;
+    if (await has(
+          'SELECT 1 FROM sqlite_master WHERE name=?',
+          'mail_fts_letters',
+        ) &&
+        await has(
+          'SELECT 1 FROM mail_fts_letters WHERE account=?',
+          account.value,
+        )) {
+      return;
+    }
+    // No notification: neither the messages nor the pages of a search change.
+    Future<bool> step(Future<void> Function() body) async =>
+        await _run(
+              () => _db.transaction(() async {
+                await body();
+                await _db.fault(MailStoreCheckpoint.beforeCommit);
+              }),
+            )
+            is MailSuccess<void>;
+    final end =
+        (await _rows(
+          'SELECT max(rowid) AS n FROM mail_fts',
+        )).single.readNullable<int>('n') ??
+        0;
+    const size = 200;
+    for (var start = 0; start < end; start += size) {
+      final done = await step(() async {
+        final rows = await _rows(
+          'SELECT rowid,content FROM mail_fts '
+          'WHERE rowid>? AND rowid<=? AND account=? AND content GLOB ?',
+          [start, start + size, account.value, marksGlob],
+        );
+        for (final row in rows) {
+          final content = row.read<String>('content');
+          final letters = withoutOptionalMarks(content);
+          if (letters == content) continue;
+          await _db.customStatement(
+            'UPDATE mail_fts SET content=? WHERE rowid=?',
+            [letters, row.read<int>('rowid')],
+          );
+        }
+      });
+      if (!done) return;
+      await Future<void>.delayed(Duration.zero);
+    }
+    await step(() async {
+      await _db.customStatement(
+        'CREATE TABLE IF NOT EXISTS mail_fts_letters ('
+        'account TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) '
+        'ON DELETE CASCADE)',
+      );
+      await _db.customStatement(
+        'INSERT OR IGNORE INTO mail_fts_letters VALUES(?)',
+        [account.value],
+      );
+    });
+  }
+
+  /// The previews show Hebrew, Greek, Arabic and Syriac words without marks, as
+  /// they are indexed.
   Future<MailResult<List<MailSearchHit>>> search(
     MailAccountId account,
     String query, {
@@ -152,6 +222,7 @@ extension MailStoreLocalOperations on SqliteMailRepository {
     }
     final match = _mailFtsLiteralMatch(query);
     if (match == null) return const <MailSearchHit>[];
+    await _indexLetters(account, query);
     final rows = await _rows(
       'SELECT m.*,snippet(mail_fts,2,\'\',\'\',\'…\',16) AS preview,bm25(mail_fts) AS rank '
       'FROM mail_fts JOIN messages m ON m.account=mail_fts.account AND m.id=mail_fts.message '

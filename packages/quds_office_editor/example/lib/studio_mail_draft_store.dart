@@ -3,10 +3,13 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
+import 'package:quds_mail_mime/quds_mail_mime.dart'
+    show MailCryptoKeyring, protectMailMime;
 import 'package:quds_mail_store/quds_mail_store.dart';
 
 import 'studio_mail_archive_settings_store.dart';
 import 'studio_mail_compose_tools.dart';
+import 'studio_mail_crypto_keyring.dart' show StudioMailKeyringLoader;
 import 'studio_mail_draft.dart';
 import 'studio_mail_flag_journal.dart';
 import 'studio_mail_mailbox_store.dart';
@@ -471,6 +474,8 @@ final class SqliteStudioMailDraftStore
         submissionUncertain: uncertain,
         format: draft.format,
         serverCopy: serverCopy,
+        signing: draft.signMode,
+        encryption: draft.encryptMode,
       ),
     );
   }
@@ -543,6 +548,8 @@ final class SqliteStudioMailDraftStore
                 submissionUncertain: editor.submissionUncertain,
                 format: editor.format,
                 serverCopy: copy,
+                signing: editor.signing,
+                encryption: editor.encryption,
               ),
             ),
             expectedRevision: stored.revision,
@@ -714,8 +721,9 @@ final class SqliteStudioMailDraftStore
   @override
   Future<MailOutboxEntry> enqueueOutbox(
     StudioMailDraft draft,
-    String sender,
-  ) => _serializeSelection(() async {
+    String sender, {
+    StudioMailKeyringLoader? keyring,
+  }) => _serializeSelection(() async {
     _requireLoaded();
     // Save the exact editor snapshot before validation or queue admission, so
     // even an invalid recipient or full queue leaves the user's work durable.
@@ -729,14 +737,27 @@ final class SqliteStudioMailDraftStore
     final sourceRevision = _revision!;
     // Generate Date, Message-ID, boundaries and attachment encodings once.
     // Every later attempt uses this immutable wire/envelope pair.
-    final message = buildStudioMailMessage(draft, sender);
+    final author = draft.sender?.address ?? sender;
+    var wire = utf8.encode(
+      buildStudioMailMessage(draft, sender).renderMessage(),
+    );
+    if (draft.isProtected) {
+      wire = protectMailMime(
+        plainMime: wire,
+        keyring: await keyring?.call() ?? MailCryptoKeyring(),
+        sender: author,
+        recipients: draft.recipients.envelope,
+        signMode: draft.signMode,
+        encryptMode: draft.encryptMode,
+      );
+    }
     final prepared = MailPreparedMessage(
       account: account,
       draftId: _selectedDraftId,
       draftRevision: sourceRevision,
-      wire: MailBytes(utf8.encode(message.renderMessage())),
+      wire: MailBytes(wire),
       envelope: MailTransportEnvelope(
-        sender: draft.sender?.address ?? sender,
+        sender: author,
         recipients: draft.recipients.envelope,
       ),
     );
@@ -1038,6 +1059,8 @@ final class SqliteStudioMailDraftStore
         body: stored.body.plainText ?? '',
         richBody: richBody,
         format: editor.format,
+        signMode: editor.signing,
+        encryptMode: editor.encryption,
         sender: sender,
         thread: thread,
         attachments: StudioMailAttachments.from([

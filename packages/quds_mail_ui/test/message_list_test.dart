@@ -1761,4 +1761,62 @@ void main() {
       expect(_row('three'), findsOneWidget);
     },
   );
+
+  testWidgets('the host decides the order of senders and subjects', (
+    tester,
+  ) async {
+    const items = [
+      MailMessageListItem(id: 'z', subject: 'Z', sender: 'Zoe'),
+      MailMessageListItem(id: 'o', subject: 'Ö', sender: 'Özlem'),
+    ];
+    await tester.pumpWidget(
+      _app(
+        MailMessageList(
+          items: items,
+          strings: _strings,
+          onOpen: (_) {},
+          compareText: (a, b) =>
+              a.replaceAll('Ö', 'O').compareTo(b.replaceAll('Ö', 'O')),
+        ),
+      ),
+    );
+    for (final sort in [
+      MailMessageListSort.senderAscending,
+      MailMessageListSort.subjectAscending,
+    ]) {
+      await _sortBy(tester, sort);
+      expect(_rowOrder(tester, ['z', 'o']), ['o', 'z']);
+    }
+  });
+
+  testWidgets('the host decides what makes texts comparable', (tester) async {
+    await tester.pumpWidget(
+      _app(
+        MailMessageList(
+          items: const [
+            MailMessageListItem(
+              id: 'one',
+              subject: 'Résumé',
+              sender: 'a@b.test',
+            ),
+            MailMessageListItem(
+              id: 'two',
+              subject: 'Report',
+              sender: 'a@b.test',
+            ),
+          ],
+          strings: _strings,
+          onOpen: (_) {},
+          normalizeSearch: (text) => text.toLowerCase().replaceAll('é', 'e'),
+        ),
+      ),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('mail-list-search')),
+      'resume',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Résumé'), findsOneWidget);
+    expect(find.text('Report'), findsNothing);
+  });
 }

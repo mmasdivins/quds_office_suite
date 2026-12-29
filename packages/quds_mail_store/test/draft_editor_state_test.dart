@@ -92,6 +92,49 @@ void main() {
     );
   });
 
+  test('the choice to sign or encrypt survives and is never guessed', () {
+    for (final copy in [
+      null,
+      MailDraftServerCopy(itemId: 'item', changeKey: 'key'),
+    ]) {
+      final stored = MailStoreCodec.encodeDraft(
+        _draft(
+          MailDraftEditorState(
+            to: 'reader@example.test',
+            serverCopy: copy,
+            signing: MailDraftProtection.pgp,
+            encryption: MailDraftProtection.smime,
+          ),
+        ),
+      );
+      expect(_object(stored.data)['version'], 5);
+      final editor = _decode(stored.data).editorState!;
+      expect(editor.signing, MailDraftProtection.pgp);
+      expect(editor.encryption, MailDraftProtection.smime);
+      expect(editor.serverCopy?.itemId, copy?.itemId);
+      expect(
+        MailStoreCodec.encodeDraft(_decode(stored.data)).data,
+        stored.data,
+      );
+      for (final mutate in <void Function(Map<String, Object?>)>[
+        (state) => state.remove('encryption'),
+        (state) => state['encryption'] = 'unknown',
+        (state) => state['signing'] = state['encryption'] = 'none',
+      ]) {
+        final broken = _object(stored.data);
+        mutate(broken['editorState']! as Map<String, Object?>);
+        expect(() => _decode(jsonEncode(broken)), throwsFormatException);
+      }
+    }
+    expect(
+      () => MailDraftEditorState(
+        isCleared: true,
+        encryption: MailDraftProtection.pgp,
+      ),
+      throwsArgumentError,
+    );
+  });
+
   test('editor fields are validated even for a body-only projection', () {
     final payload = MailStoreCodec.encodeDraft(_draft(MailDraftEditorState()));
     for (final mutate in <void Function(Map<String, Object?>)>[

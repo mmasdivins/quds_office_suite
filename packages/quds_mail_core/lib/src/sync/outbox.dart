@@ -70,6 +70,9 @@ final class MailDraftServerCopy {
   String toString() => 'MailDraftServerCopy(redacted)';
 }
 
+/// How the author wants a message to be signed or encrypted.
+enum MailDraftProtection { none, smime, pgp }
+
 /// Lossless editor input that is not yet a validated transport envelope.
 ///
 /// Incomplete recipient text must survive autosave without being promoted to an
@@ -85,6 +88,8 @@ final class MailDraftEditorState {
     this.isCleared = false,
     this.format,
     this.serverCopy,
+    this.signing = MailDraftProtection.none,
+    this.encryption = MailDraftProtection.none,
   }) {
     if (isCleared &&
         (to.isNotEmpty ||
@@ -92,7 +97,8 @@ final class MailDraftEditorState {
             bcc.isNotEmpty ||
             submissionUncertain ||
             format != null ||
-            serverCopy != null)) {
+            serverCopy != null ||
+            isProtected)) {
       throw ArgumentError('A cleared draft cannot contain editor input.');
     }
   }
@@ -104,6 +110,14 @@ final class MailDraftEditorState {
   final bool isCleared;
   final MailComposeFormat? format;
   final MailDraftServerCopy? serverCopy;
+
+  /// The author's choice. A reopened draft must not lose it silently.
+  final MailDraftProtection signing;
+  final MailDraftProtection encryption;
+
+  bool get isProtected =>
+      signing != MailDraftProtection.none ||
+      encryption != MailDraftProtection.none;
 }
 
 /// A local draft revision. All attachment payloads are already frozen snapshots.

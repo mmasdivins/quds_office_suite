@@ -8,6 +8,7 @@ import 'package:quds_office_editor/quds_office_editor.dart';
 import 'package:quds_office_studio/studio_about.dart';
 import 'package:quds_office_studio/studio_ribbon_preferences.dart';
 import 'package:quds_office_studio/studio_settings.dart';
+import 'package:quds_office_studio/studio_strings.dart';
 import 'package:quds_office_studio/studio_settings_backend_io.dart';
 import 'package:quds_office_studio/studio_shortcuts.dart';
 import 'package:quds_office_studio/studio_web_data_store.dart';
@@ -37,6 +38,7 @@ StudioSettings _changed() => StudioSettings.defaults().copyWith({
   StudioSettingKeys.look: 'dark',
   StudioSettingKeys.lengthUnit: 'inches',
   StudioSettingKeys.wordRulers: false,
+  StudioSettingKeys.wordWrapsToWindow: true,
   StudioSettingKeys.showComments: true,
   StudioSettingKeys.pdfFitPolicy: 'page',
   StudioSettingKeys.pdfNightMode: true,
@@ -49,6 +51,9 @@ StudioSettings _changed() => StudioSettings.defaults().copyWith({
   StudioSettingKeys.pauseMilliseconds: 2700,
   StudioSettingKeys.backgroundCheck: false,
   StudioSettingKeys.hideTypingErrors: false,
+  StudioSettingKeys.arabicSpellings: {'malik': 'مالك'},
+  // The second is not a reading of its word.
+  StudioSettingKeys.markReadings: {'νους': 'νοῦς', 'λογος': 'νόμος'},
   StudioSettingKeys.personalWords: {
     'de-DE': ['Quds', 'CrispOffice'],
     'ar': ['قدس'],
@@ -172,6 +177,8 @@ void main() {
         ),
         SuiteLook.dark,
       );
+      expect(loaded.arabicSpellings, {'malik': 'مالك'});
+      expect(loaded.markReadings, {'νους': 'νοῦς'});
       expect(loaded.personalWords, {
         'ar': ['قدس'],
         'de-DE': ['CrispOffice', 'Quds'],
@@ -604,6 +611,59 @@ void main() {
       expect(restored.isVisible('tabs.word', 'review'), isFalse);
       restored.dispose();
     });
+  });
+
+  test('Studio speaks the first language of the device that it knows', () {
+    StudioLanguage of(List<String> codes) =>
+        StudioLanguage.ofDevice([for (final code in codes) Locale(code)]);
+    expect(of(['de']), StudioLanguage.de);
+    expect(of(['fr', 'ar', 'de']), StudioLanguage.ar);
+    expect(of(['en', 'de']), StudioLanguage.en);
+    expect(of(['fr']), StudioLanguage.en);
+    expect(of([]), StudioLanguage.en);
+  });
+
+  testWidgets('the first start is in the language of the device', (
+    tester,
+  ) async {
+    tester.platformDispatcher.localesTestValue = const [Locale('de', 'AT')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    await tester.binding.setSurfaceSize(const Size(1440, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    Future<TextDirection> start(String? stored, String tab) async {
+      final ribbon = StudioRibbonPreferences(persist: false);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SuiteWorkspace(
+            key: UniqueKey(),
+            ribbonPreferences: ribbon,
+            settingsStore: StudioSettingsStore(
+              backend: MemoryStudioSettingsBackend(stored),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(tab), findsWidgets);
+      final direction = Directionality.of(tester.element(find.text(tab).first));
+      await tester.pumpWidget(const SizedBox.shrink());
+      ribbon.dispose();
+      return direction;
+    }
+
+    String chosen(String language) => StudioSettingsStore.encode(
+      StudioSettings.defaults().copyWith({
+        StudioSettingKeys.language: language,
+      }),
+    );
+
+    // Also when what was stored cannot be read.
+    expect(await start(null, 'Einfügen'), TextDirection.ltr);
+    expect(await start('{', 'Einfügen'), TextDirection.ltr);
+    // A choice stays.
+    expect(await start(chosen('en'), 'Insert'), TextDirection.ltr);
+    expect(await start(chosen('ar'), 'إدراج'), TextDirection.rtl);
   });
 
   testWidgets('the workspace restores stored settings and saves changes', (

@@ -11,6 +11,8 @@ import 'package:quds_office_editor/quds_office_editor.dart';
 
 import 'studio_files.dart';
 import 'studio_pdf_ocr_response.dart';
+import 'studio_private_folder_web.dart'
+    if (dart.library.io) 'studio_private_folder_io.dart';
 
 const _pdfArchiveChannel = MethodChannel('com.crispoffice/pdf_archive');
 
@@ -47,11 +49,8 @@ Future<Uint8List?> studioBuildPdfArchive({
   final snapshot = await readBytes();
   if (!shouldContinue()) return null;
   _checkInputSize(snapshot.length);
-  final staging = await Directory.systemTemp.createTemp('office-pdf-archive-');
+  final staging = await createPrivateTemporaryFolder('office-pdf-archive-');
   try {
-    if (!Platform.isWindows && (await staging.stat()).mode & 0x3f != 0) {
-      throw const FileSystemException('Archive staging is not private');
-    }
     final source = File.fromUri(staging.uri.resolve('source.pdf'));
     if (!shouldContinue()) return null;
     await source.writeAsBytes(snapshot);

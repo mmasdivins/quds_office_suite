@@ -65,9 +65,12 @@ void main() {
     expect(tester.takeException(), isNull);
     await binding.takeScreenshot('02-spreadsheets');
 
-    final presentations = find.byTooltip(strings.presentations).hitTestable();
+    final presentations = find.byTooltip(strings.presentations);
     expect(presentations, findsWidgets);
-    await tester.tap(presentations.first);
+    await tester.ensureVisible(presentations.first);
+    await tester.pump();
+    expect(presentations.hitTestable(), findsWidgets);
+    await tester.tap(presentations.hitTestable().first);
     final slides = find.byType(QudsSlideEditor);
     await _waitFor(tester, slides);
     await binding.takeScreenshot('03-presentations');

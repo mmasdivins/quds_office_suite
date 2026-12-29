@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -40,6 +41,9 @@ enum WordHeaderFooterVariant { standard, firstPage, evenPage }
 
 /// Selection in a Notes pane, measured in [WordNotes.editableText] offsets.
 /// The automatic note marker and its hidden separator are not editable text.
+/// A line of the body and how far below the top edge of the view it is.
+typedef _TopOfView = ({int paragraph, int offset, double below});
+
 typedef WordNoteEditingTarget = ({
   WmlNote note,
   TextSelection selection,
@@ -211,6 +215,30 @@ final class WordThesaurusLookup {
   final int _generation;
 }
 
+/// One replacement inside a text, in UTF-16 offsets. An empty range inserts.
+typedef OfficeTextChange = ({int start, int end, String text});
+
+/// The paragraphs a whole-text conversion covers, as they were when captured.
+///
+/// [texts] holds each paragraph in full, so that a converter sees the words
+/// around a selection; [ranges] says which part of it may change.
+@immutable
+final class WordTextScope {
+  const WordTextScope._(
+    this._paragraphs,
+    this.texts,
+    this.ranges, {
+    required this.isSelection,
+  });
+
+  final List<WmlParagraph> _paragraphs;
+  final List<String> texts;
+  final List<({int start, int end})> ranges;
+
+  /// False when nothing was selected and the scope is the whole text.
+  final bool isSelection;
+}
+
 /// Live find/replace cursor shared by every host.
 class OfficeFindSession {
   /// OfficeFindSession API.
@@ -275,6 +303,18 @@ abstract class OfficeController extends ChangeNotifier {
   /// Only focused document surfaces call this hook; native text fields keep
   /// their own editing actions. Null preserves standalone editor shortcuts.
   bool Function(KeyEvent event)? onShortcutKeyEvent;
+
+  /// The text between the start of the edited paragraph or cell and the
+  /// caret. Empty when a selection would be replaced, or when typing starts a
+  /// new cell or shape text. Null when nothing takes typed text right now.
+  String? get textBeforeCaret => null;
+
+  /// Types [text] as a keyboard would, first deleting [delete] UTF-16 units
+  /// before the caret. A selection is replaced and [delete] is ignored.
+  ///
+  /// Keyboards drawn by the host use this. They must not rely on the platform
+  /// input method, which knows only its own layout.
+  void typeText(String text, {int delete = 0}) {}
 
   /// Fired after [find] / [findNext] updates [findSession].
   void Function(OfficeFindHit? hit)? onFindResult;
@@ -478,8 +518,17 @@ abstract class OfficeController extends ChangeNotifier {
 
   /// find API.
   List<OfficeFindHit> find(OfficeFindOptions options) {
-    final List<OfficeFindHit> hits = collectFindHits(options);
-    final OfficeFindHit? hit = hits.isEmpty ? null : hits.first;
+    final hits = collectFindHits(options);
+    _showHits(options, hits, 0);
+    return hits;
+  }
+
+  void _showHits(
+    OfficeFindOptions options,
+    List<OfficeFindHit> hits,
+    int index,
+  ) {
+    final hit = hits.elementAtOrNull(index);
     if (hit != null) {
       revealFindHit(hit);
     }
@@ -489,10 +538,9 @@ abstract class OfficeController extends ChangeNotifier {
       ..active = true
       ..options = options
       ..hits = hits
-      ..index = hits.isEmpty ? -1 : 0;
+      ..index = hit == null ? -1 : index;
     onFindResult?.call(hit);
     notifyListeners();
-    return hits;
   }
 
   /// findNext API.
@@ -556,9 +604,14 @@ abstract class OfficeController extends ChangeNotifier {
     if (!config.allowsMutation) {
       return 0;
     }
+    final before = findSession.hits;
+    final at = only == null ? -1 : before.indexOf(only);
     final int count = applyReplace(options, only: only);
     if (count > 0) {
-      find(options);
+      final hits = collectFindHits(options);
+      // Goes on behind the new text, which may have what was looked for, too.
+      final next = at < 0 ? 0 : at + 1 + hits.length - before.length;
+      _showHits(options, hits, next < hits.length ? math.max(0, next) : 0);
     }
     return count;
   }
@@ -614,7 +667,15 @@ abstract class OfficeController extends ChangeNotifier {
     if (hit == null || options == null) {
       return 0;
     }
-    return replace(options, only: hit);
+    final count = replace(options, only: hit);
+    // Such as the result of a formula. The others can still be replaced.
+    if (count == 0 &&
+        config.allowsMutation &&
+        identical(findSession.current, hit) &&
+        hit.kind != OpcPackageKindHint.word) {
+      findNext();
+    }
+    return count;
   }
 
   void _onCommands() {
@@ -914,6 +975,7 @@ class WordEditorController extends OfficeController {
 
   @override
   void dispose() {
+    _windowWrapTimer?.cancel();
     _proofing?.removeListener(_onProofingChanged);
     _proofing?.dispose();
     _timedListeners.clear();
@@ -1076,6 +1138,179 @@ class WordEditorController extends OfficeController {
       !_documentReplaced &&
       identical(layout, _documentLaidOut);
 
+  /// The text is wrapped to the width of its window, not to the pages of the
+  /// document ([wrapToWindow]).
+  bool get wrapsToWindow => _windowPageWidth != null;
+
+  /// The document [documentLaidOut] was laid out from: [document], or while
+  /// [wrapsToWindow] one with the same content on other pages.
+  WmlDocument get laidOutDocument => switch (_windowPageWidth) {
+    final width? => _windowView.of(document, width),
+    null => document,
+  };
+
+  double? _windowPageWidth;
+  late final _windowView = WordWindowView();
+  late final WordLayoutEngine _windowEngine = _newPaintMetricsEngine(
+    fitsNarrowPages: true,
+  );
+  LaidOutDocument? _windowLaidOut;
+  Timer? _windowWrapTimer;
+  double? _windowScale;
+  var _windowViewWidth = 0.0;
+  ({double scale, ViewportFit fit})? _pagesZoom;
+  ({WmlDocument document, int revision, LaidOutDocument layout})? _pagesLaidOut;
+  int? _pagesCount;
+
+  /// The layout on the pages of the document, whichever way it is shown. What
+  /// is measured for the document itself belongs to this one.
+  LaidOutDocument get pagedLayout {
+    if (!wrapsToWindow) return documentLaidOut;
+    if (_pagesLaidOut case final last?
+        when identical(last.document, document) &&
+            last.revision == contentRevision) {
+      return last.layout;
+    }
+    return _layoutPages();
+  }
+
+  LaidOutDocument _layoutPages() {
+    final layout = _layoutWordDocument(document);
+    _applyContentFitGrids(layout);
+    _pagesLaidOut = (
+      document: document,
+      revision: contentRevision,
+      layout: layout,
+    );
+    return layout;
+  }
+
+  /// Wraps the text to a view of [viewWidth] pixels at its present zoom, or
+  /// lays it out on the pages of the document again when that is null.
+  ///
+  /// The editor calls this while it builds; nothing is notified. The line at
+  /// the top of the view stays there. The text first has the zoom [letterSize],
+  /// and later the one it had last.
+  void wrapToWindow(double? viewWidth, {double letterSize = 1}) {
+    if (viewWidth == null) {
+      _showPages();
+      return;
+    }
+    if (viewWidth <= 0 || documentLaidOut.isPreview) return;
+    final entering = !wrapsToWindow;
+    if (entering) {
+      _pagesZoom = (scale: viewport.scale, fit: viewport.fit);
+    }
+    double pageWidth() {
+      final room = viewWidth - 14 - VirtualViewport.pageGutter(viewWidth) * 2;
+      return math.max(120, room / (viewport.scale * 96 / 72));
+    }
+
+    final top = _topOfView();
+    if (entering) {
+      viewport.setScale(math.max(_windowScale ?? letterSize, 0.5));
+    }
+    final width = pageWidth();
+    final current = identical(_windowLaidOut, _documentLaidOut);
+    if (!entering && current && (width - _windowPageWidth!).abs() < 0.5) {
+      _windowViewWidth = viewWidth;
+      return;
+    }
+    if (!entering && current && _windowViewWidth == viewWidth) {
+      // Only the zoom changed: wait until it is chosen, as with a pinch.
+      _windowWrapTimer?.cancel();
+      _windowWrapTimer = Timer(const Duration(milliseconds: 200), () {
+        if (isDisposed || !wrapsToWindow) return;
+        _wrapTo(pageWidth(), _topOfView());
+        notifyListeners();
+      });
+      return;
+    }
+    _windowViewWidth = viewWidth;
+    _wrapTo(width, top);
+  }
+
+  void _wrapTo(double width, _TopOfView? top) {
+    _windowWrapTimer?.cancel();
+    _windowScale = viewport.scale;
+    _windowPageWidth = width;
+    _publishDocumentLayout(_layoutWindow(), onPages: false);
+    _restoreTopOfView(top);
+  }
+
+  LaidOutDocument _layoutWindow() =>
+      _windowEngine.layout(laidOutDocument, updateFields: false);
+
+  void _showPages() {
+    if (!wrapsToWindow) return;
+    _windowWrapTimer?.cancel();
+    final top = _topOfView();
+    final layout = pagedLayout;
+    _windowScale = viewport.scale;
+    _windowPageWidth = null;
+    _windowLaidOut = null;
+    _pagesLaidOut = null;
+    if (_pagesZoom case final zoom?) {
+      viewport
+        ..setScale(zoom.scale)
+        ..fit = zoom.fit;
+    }
+    _publishDocumentLayout(layout);
+    _restoreTopOfView(top);
+  }
+
+  /// The first line in view, by its place in the text.
+  _TopOfView? _topOfView() {
+    final layout = _documentLaidOut;
+    final scale = viewport.scale * (96 / 72);
+    if (layout.pages.isEmpty || viewport.origin.dy <= 0) return null;
+    for (
+      var index = layout.pageIndexAtContentY(viewport.origin.dy, scale);
+      index < layout.pages.length;
+      index++
+    ) {
+      final top = layout.pageStackTop(index, scale);
+      for (final line in layout.pages[index].lines) {
+        final y = top + line.y * scale;
+        if (y < viewport.origin.dy || line.isRepeatedTableHeader) continue;
+        return (
+          paragraph: line.paragraphIndex,
+          offset: _firstOffsetOf(line),
+          below: y - viewport.origin.dy,
+        );
+      }
+    }
+    return null;
+  }
+
+  static int _firstOffsetOf(LaidOutLine line) => line.glyphs.fold(
+    line.glyphs.isEmpty ? 0 : line.glyphs.first.glyph.logicalIndex,
+    (first, glyph) => math.min(first, glyph.glyph.logicalIndex),
+  );
+
+  void _restoreTopOfView(_TopOfView? top) {
+    if (top == null) {
+      viewport.origin = Offset.zero;
+      return;
+    }
+    final layout = _documentLaidOut;
+    final scale = viewport.scale * (96 / 72);
+    double? found;
+    search:
+    for (final (index, page) in layout.pages.indexed) {
+      for (final line in page.lines) {
+        if (line.isRepeatedTableHeader ||
+            line.paragraphIndex != top.paragraph) {
+          continue;
+        }
+        if (found != null && _firstOffsetOf(line) > top.offset) break search;
+        found = layout.pageStackTop(index, scale) + line.y * scale;
+      }
+    }
+    if (found == null) return;
+    viewport.origin = Offset(0, math.max(0, found - top.below));
+  }
+
   set documentLaidOut(LaidOutDocument value) {
     _publishDocumentLayout(value, sourceParagraphsAreLive: false);
   }
@@ -1083,21 +1318,31 @@ class WordEditorController extends OfficeController {
   void _publishDocumentLayout(
     LaidOutDocument value, {
     bool sourceParagraphsAreLive = true,
+    bool onPages = true,
   }) {
     documentCaret.preferVisualLine(null);
-    if (sourceParagraphsAreLive) {
-      for (final entry in value.contentFitGrids.entries) {
-        final table = entry.key;
-        if (table.properties.reflowsToContents &&
-            !listEquals(table.grid, entry.value)) {
-          WordTable.applyContentFitGrid(table, entry.value);
-        }
-      }
+    _pagesLaidOut = null;
+    if (onPages) {
+      if (sourceParagraphsAreLive) _applyContentFitGrids(value);
+      _pagesCount = value.pages.length;
+      _windowLaidOut = null;
+    } else {
+      _windowLaidOut = value;
     }
     _documentLaidOut = value;
     _layoutSourceParagraphsAreLive = sourceParagraphsAreLive;
     _bodyVisualNavigation = null;
     _caretDisplayParagraph = null;
+  }
+
+  static void _applyContentFitGrids(LaidOutDocument layout) {
+    for (final entry in layout.contentFitGrids.entries) {
+      final table = entry.key;
+      if (table.properties.reflowsToContents &&
+          !listEquals(table.grid, entry.value)) {
+        WordTable.applyContentFitGrid(table, entry.value);
+      }
+    }
   }
 
   late LaidOutDocument _documentLaidOut;
@@ -1120,9 +1365,11 @@ class WordEditorController extends OfficeController {
 
   WordLayoutEngine _newPaintMetricsEngine({
     void Function(WordLayoutProgress progress)? onProgress,
+    bool fitsNarrowPages = false,
   }) => WordLayoutEngine(
     font: null,
     onProgress: onProgress,
+    fitsNarrowPages: fitsNarrowPages,
     measureFont: (codePoint, sizePoints, props) => OfficeHostFonts.wordMetrics(
       codePoint,
       sizePoints,
@@ -1415,6 +1662,16 @@ class WordEditorController extends OfficeController {
     }
     clearNoteEditingTarget();
     endCommentEdit();
+    if (wrapsToWindow) {
+      // Pages as wide as the window have no headers and footers.
+      final section = pageIndex >= 0 && pageIndex < documentLaidOut.pages.length
+          ? documentLaidOut.pages[pageIndex].sectionIndex
+          : sectionIndexAtCaret;
+      _showPages();
+      pageIndex = documentLaidOut.pages.indexWhere(
+        (page) => page.sectionIndex == section,
+      );
+    }
     final int sectionIndex =
         pageIndex >= 0 && pageIndex < documentLaidOut.pages.length
         ? documentLaidOut.pages[pageIndex].sectionIndex
@@ -1494,6 +1751,19 @@ class WordEditorController extends OfficeController {
     final double nextY =
         nextPageTop + offset * (nextScale / oldScale) - viewH * 0.35;
     viewport.origin = Offset(viewport.origin.dx, nextY < 0 ? 0 : nextY);
+    notifyListeners();
+  }
+
+  /// Zooms so that the pages fill the width of the view, and keeps it so when
+  /// that changes, until another zoom is chosen.
+  void fitPageWidth() {
+    viewport.fit = ViewportFit.width;
+    final scale = viewport.fitScale(
+      pageWidth: documentLaidOut.maxPageWidth * 96 / 72,
+      available: viewport.extent.width - 14,
+    );
+    if (scale != null) setZoomPreservingPage(scale);
+    viewport.fit = ViewportFit.width;
     notifyListeners();
   }
 
@@ -1779,8 +2049,7 @@ class WordEditorController extends OfficeController {
     final Uint8List bytes = WordSerializer().writeBytes(
       document,
       password: password,
-      docxPictureHorizontalOffsets: documentLaidOut
-          .docxPictureHorizontalOffsets(),
+      docxPictureHorizontalOffsets: _savedPictureOffsets(),
     );
     markClean();
     return bytes;
@@ -1794,9 +2063,18 @@ class WordEditorController extends OfficeController {
     return OfficeIsolateSave.word(
       document,
       password: password,
-      docxPictureHorizontalOffsets: documentLaidOut
-          .docxPictureHorizontalOffsets(),
+      docxPictureHorizontalOffsets: _savedPictureOffsets(),
     );
+  }
+
+  /// The offsets that saving needs, and the widths of tables that fit their
+  /// contents. Without either, no pages have to be laid out for it.
+  Map<OfficeVisual, double> _savedPictureOffsets() {
+    final shown = documentLaidOut;
+    final offsets = shown.docxPictureHorizontalOffsets();
+    return !wrapsToWindow || offsets.isEmpty && shown.contentFitGrids.isEmpty
+        ? offsets
+        : pagedLayout.docxPictureHorizontalOffsets();
   }
 
   /// Host opens web / file targets. Internal anchors stay in the editor.
@@ -1821,6 +2099,7 @@ class WordEditorController extends OfficeController {
       // The previous layout belongs to another document: nothing in it can
       // be reused, so lay the new one out in full.
       _documentReplaced = false;
+      _pagesCount = null;
       localEdit = false;
     }
     try {
@@ -1872,11 +2151,14 @@ class WordEditorController extends OfficeController {
         _listLabelDirty.isEmpty;
     _listLabelDirty.clear();
     if (!incremental) {
-      _publishDocumentLayout(_layoutWordDocument(document));
+      wrapsToWindow
+          ? _publishDocumentLayout(_layoutWindowDocument(), onPages: false)
+          : _publishDocumentLayout(_layoutWordDocument(document));
       _layoutComment();
       return;
     }
-    final WordLayoutEngine engine = _engine;
+    final WordLayoutEngine engine = wrapsToWindow ? _windowEngine : _engine;
+    final model = laidOutDocument;
     final int fromSection = sectionIndexAtCaret;
     if (WordLayoutEngine.incrementalLayout) {
       final LaidOutDocument previous = documentLaidOut;
@@ -1887,17 +2169,18 @@ class WordEditorController extends OfficeController {
       _publishDocumentLayout(
         previous.supportsIncrementalReuse
             ? engine.layout(
-                document,
+                model,
                 updateFields: false,
                 fromSectionIndex: fromSection,
                 reuse: previous,
                 dirtyParagraphs: Set<WmlParagraph>.identity()
                   ..addAll(dirty ?? _localEditParagraphs()),
               )
-            : engine.layout(document, updateFields: false),
+            : engine.layout(model, updateFields: false),
         sourceParagraphsAreLive:
             !previous.supportsIncrementalReuse ||
             _layoutSourceParagraphsAreLive,
+        onPages: !wrapsToWindow,
       );
     } else {
       // The section-level path reuses earlier pages as they are (fitted),
@@ -1907,17 +2190,33 @@ class WordEditorController extends OfficeController {
       }
       _publishDocumentLayout(
         engine.layout(
-          document,
+          model,
           updateFields: false,
           fromSectionIndex: fromSection,
           reuse: documentLaidOut,
         ),
         sourceParagraphsAreLive: _layoutSourceParagraphsAreLive,
+        onPages: !wrapsToWindow,
       );
     }
     if (isEditingComment) {
       _layoutComment();
     }
+  }
+
+  /// What laying out the pages of the document would change in it, with the
+  /// number of pages that were counted last.
+  LaidOutDocument _layoutWindowDocument() {
+    WordLink.ensureHeadingBookmarks(document);
+    WordToc.refreshEmpty(document);
+    WordToc.rebindHeadings(document);
+    final pages = _pagesCount;
+    if (pages == null || _needsTocPageSync(document)) {
+      _pagesCount = _layoutPages().pages.length;
+    } else {
+      WordFields.update(document, pageCount: pages);
+    }
+    return _layoutWindow();
   }
 
   /// Paragraphs a local edit may have changed: the caret selection after it.
@@ -2088,6 +2387,12 @@ class WordEditorController extends OfficeController {
   }
 
   void _relayoutTocPages() {
+    if (wrapsToWindow) {
+      _pagesCount = _layoutPages().pages.length;
+      _publishDocumentLayout(_layoutWindow(), onPages: false);
+      _layoutComment();
+      return;
+    }
     _publishDocumentLayout(_engine.layout(document));
     if (WordToc.syncPageNumbers(document, documentLaidOut)) {
       _publishDocumentLayout(_engine.layout(document));
@@ -2641,7 +2946,10 @@ class WordEditorController extends OfficeController {
         current.line.y * scale;
     final bottom = top + current.line.height * scale;
     final origin = viewport.origin;
-    final margin = config.showRulers ? WordRuler.size + 8 : 8.0;
+    final rulers = config.effectiveShowRulers(
+      Size(viewport.extent.width, double.infinity),
+    );
+    final margin = rulers ? WordRuler.size + 8 : 8.0;
     final screenBottom = origin.dy + viewport.extent.height;
     if (top < origin.dy + margin) {
       viewport.origin = Offset(origin.dx, math.max(0.0, top - margin));
@@ -2897,12 +3205,15 @@ class WordEditorController extends OfficeController {
     if (line && !isEditingHeaderFooter && !isEditingComment) {
       final current = _contentLineOfCaret(laidOut);
       if (current != null) {
-        final stops = CaretEngine.visualStops(current.line);
-        if (stops.isNotEmpty) {
+        // Not the leftmost or rightmost place: an Arabic or Hebrew line begins
+        // on the right.
+        if (current.line.glyphs.isNotEmpty) {
           _moveTextCaret(
             paras,
             index,
-            end ? stops.last.index : stops.first.index,
+            end
+                ? CaretEngine.lineEnd(current.line)
+                : CaretEngine.logicalSpan(current.line).min,
             extend,
             visualLine: current.line,
           );
@@ -3157,7 +3468,7 @@ class WordEditorController extends OfficeController {
           _moveTextCaret(
             paragraphs,
             line.paragraphIndex,
-            CaretEngine.visualStops(line).firstOrNull?.index ?? 0,
+            CaretEngine.logicalSpan(line).min,
             extend,
           );
           viewport.origin = Offset(
@@ -3689,7 +4000,7 @@ class WordEditorController extends OfficeController {
         (total, column) => total + column,
       );
       if (width > position.section.contentWidth + 0.000001 ||
-          documentLaidOut.pages.any(
+          pagedLayout.pages.any(
             (page) => page.frames.any(
               (frame) =>
                   (identical(frame.table, table) ||
@@ -3989,7 +4300,7 @@ class WordEditorController extends OfficeController {
     if (target == null) return;
     var section = document.sections.firstOrNull;
     var available = _tableContentWidth;
-    for (final page in documentLaidOut.pages) {
+    for (final page in pagedLayout.pages) {
       final frame = page.frames
           .where(
             (box) =>
@@ -4435,7 +4746,7 @@ class WordEditorController extends OfficeController {
           18.0,
           (maxHeight, row) => math.max(maxHeight, row.height ?? 0),
         );
-        for (final page in documentLaidOut.pages) {
+        for (final page in pagedLayout.pages) {
           for (final frame in page.frames) {
             if (identical(frame.table, table)) {
               height = math.max(
@@ -4473,7 +4784,7 @@ class WordEditorController extends OfficeController {
     if (widths.isEmpty) {
       return widths;
     }
-    for (final page in documentLaidOut.pages) {
+    for (final page in pagedLayout.pages) {
       var left = double.infinity;
       var right = double.negativeInfinity;
       for (final frame in page.frames) {
@@ -6482,73 +6793,115 @@ class WordEditorController extends OfficeController {
     notifyListeners();
   }
 
-  /// Cycles the selected text (or current word) through upper, lower and title case.
-  void cycleTextCase() {
-    if (!config.allowsMutation || document.trackRevisions) return;
+  /// What the last change of case began with and ended in, so that the next one
+  /// brings back what capital letters do not show, such as Greek accents.
+  ({List<(WmlParagraph, int, int)> parts, List<String> from, List<String> to})?
+  _lastTextCase;
+
+  /// The selected parts of paragraphs, or the word at the caret.
+  List<(WmlParagraph, int, int)> _textCaseParts() {
     final paras = _paragraphs;
-    if (paras.isEmpty) return;
     final range = caret.normalizedRange;
     final first = range.startPara;
     final last = range.endPara;
-    if (first < 0 || last >= paras.length) return;
+    if (paras.isEmpty || first < 0 || last >= paras.length) return const [];
     final word = caret.isCollapsed
         ? CaretEngine.wordBounds(paras[first].text, range.startIdx)
         : null;
-    final selected = <(WmlParagraph, int, int)>[];
-    final buffer = StringBuffer();
+    final parts = <(WmlParagraph, int, int)>[];
     for (var p = first; p <= last; p++) {
       final paragraph = paras[p];
       final from = p == first ? word?.start ?? range.startIdx : 0;
       final to = p == last ? word?.end ?? range.endIdx : paragraph.text.length;
       final bounds = WmlRunEdit.normalizeRange(paragraph, from, to);
       if (bounds.start == bounds.end) continue;
-      selected.add((paragraph, bounds.start, bounds.end));
-      buffer.writeln(paragraph.text.substring(bounds.start, bounds.end));
+      parts.add((paragraph, bounds.start, bounds.end));
     }
-    final text = buffer.toString();
-    if (text == text.toLowerCase() && text == text.toUpperCase()) return;
-    final title = text == text.toLowerCase();
-    final upper = !title && text != text.toUpperCase();
-    final before = [for (final (para, _, _) in selected) _cloneInlines(para)];
+    return parts;
+  }
+
+  /// Whether the case of letters can be changed: not in a protected document,
+  /// nor while changes are tracked.
+  bool get canChangeTextCase =>
+      config.allowsMutation && !document.trackRevisions;
+
+  /// Cycles the selected text (or current word) through capital letters, small
+  /// ones, and capitals at the beginning of words.
+  void cycleTextCase() {
+    if (!canChangeTextCase) return;
+    final parts = _textCaseParts();
+    bool isAll(OfficeTextCase kind) => parts.every((part) {
+      final (paragraph, start, end) = part;
+      final text = paragraph.text;
+      return officeTextCase(text, kind, start: start, end: end) ==
+          text.substring(start, end);
+    });
+    final lower = isAll(OfficeTextCase.lower);
+    final upper = isAll(OfficeTextCase.upper);
+    if (lower && upper) return;
+    setTextCase(
+      lower
+          ? OfficeTextCase.words
+          : upper
+          ? OfficeTextCase.lower
+          : OfficeTextCase.upper,
+    );
+  }
+
+  /// Writes the selected text (or current word) in small or capital letters.
+  void setTextCase(OfficeTextCase kind) {
+    if (!canChangeTextCase) return;
+    final parts = _textCaseParts();
+    var from = [for (final (paragraph, _, _) in parts) paragraph.text];
+    final previous = _lastTextCase;
+    if (previous != null &&
+        listEquals(previous.parts, parts) &&
+        listEquals(previous.to, from)) {
+      from = previous.from;
+    }
+    final to = <String>[
+      for (final (index, (_, start, end)) in parts.indexed)
+        from[index].replaceRange(
+          start,
+          end,
+          officeTextCase(from[index], kind, start: start, end: end),
+        ),
+    ];
+    if (parts.indexed.every((e) => e.$2.$1.text == to[e.$1])) return;
+    final before = [for (final (para, _, _) in parts) _cloneInlines(para)];
     commands.commit(
       _CallbackCommand(
         executeFn: () {
-          for (final (index, (para, from, to)) in selected.indexed) {
+          for (final (index, (para, start, end)) in parts.indexed) {
             para.inlines
               ..clear()
               ..addAll(_cloneInlinesFrom(before[index]));
-            WmlRunEdit.splitAt(para, to);
-            WmlRunEdit.splitAt(para, from);
+            WmlRunEdit.splitAt(para, end);
+            WmlRunEdit.splitAt(para, start);
             var offset = 0;
-            var atWordStart = true;
             for (final inline in para.inlines.whereType<WmlRun>()) {
-              final end = offset + inline.text.length;
-              if (!inline.isAtomic && offset >= from && end <= to) {
-                final result = StringBuffer();
-                for (final rune in inline.text.runes) {
-                  final letter = String.fromCharCode(rune);
-                  final next = upper || title && atWordStart
-                      ? letter.toUpperCase()
-                      : letter.toLowerCase();
-                  // Preserve caret and annotation offsets for length-changing folds.
-                  result.write(next.length == letter.length ? next : letter);
-                  atWordStart = letter.trim().isEmpty;
-                }
-                inline.text = result.toString();
+              final next = offset + inline.text.length;
+              if (!inline.isAtomic && offset >= start && next <= end) {
+                inline.text = to[index].substring(offset, next);
               }
-              offset = end;
+              offset = next;
             }
             WmlRunEdit.coalesce(para);
           }
         },
         undoFn: () {
-          for (final (index, (para, _, _)) in selected.indexed) {
+          for (final (index, (para, _, _)) in parts.indexed) {
             para.inlines
               ..clear()
               ..addAll(_cloneInlinesFrom(before[index]));
           }
         },
       ),
+    );
+    _lastTextCase = (
+      parts: parts,
+      from: from,
+      to: [for (final (para, _, _) in parts) para.text],
     );
     relayout();
     _syncImeSelection();
@@ -6837,7 +7190,7 @@ class WordEditorController extends OfficeController {
   void insertText(String text) =>
       _coalescingNotifications(() => _insertText(text));
 
-  void _insertText(String text) {
+  void _insertText(String text, {WmlRunProps? properties}) {
     if (!config.allowsMutation || text.isEmpty) {
       return;
     }
@@ -6850,7 +7203,7 @@ class WordEditorController extends OfficeController {
     }
     _assertSelectionCanChange();
     final String previous = _activeParagraph.text;
-    final replacementProperties = _selectionTypingProperties();
+    final replacementProperties = properties ?? _selectionTypingProperties();
     commands.beginBatch();
     if (!caret.isCollapsed) {
       _deleteNormalizedSelection();
@@ -6891,6 +7244,249 @@ class WordEditorController extends OfficeController {
     _markLocalEdit(previousText: previous);
     _syncImeSelection();
     notifyListeners();
+  }
+
+  @override
+  String? get textBeforeCaret {
+    if (!config.allowsMutation ||
+        selectedVisual != null ||
+        (selectedFrame != null && !editingFrame) ||
+        selectedTableBand != null ||
+        selectedTable != null) {
+      return null;
+    }
+    if (selectedEquation != null || !caret.isCollapsed) return '';
+    final text = _paragraphForCaretDisplay.text;
+    return text.substring(0, caret.logicalIndex.clamp(0, text.length));
+  }
+
+  @override
+  void typeText(String text, {int delete = 0}) {
+    final before = textBeforeCaret;
+    if (before == null) return;
+    final count = math.min(delete, before.length);
+    if (count == 0) {
+      insertText(text);
+      _keepBodyCaretInView();
+      return;
+    }
+    _coalescingNotifications(() {
+      final properties = WmlRunEdit.propsAt(
+        _activeParagraph,
+        before.length - count,
+      ).copy();
+      commands.beginBatch();
+      try {
+        caret
+          ..selectionAnchorParagraph = caret.paragraphIndex
+          ..selectionAnchor = before.length - count;
+        if (text.isEmpty) {
+          _deleteSelectionOr(backward: true);
+        } else {
+          _insertText(text, properties: properties);
+        }
+      } finally {
+        commands.endBatch();
+      }
+      _keepBodyCaretInView();
+    });
+  }
+
+  /// The selected text, or all text of the document, header, footer or comment
+  /// being edited, for a conversion such as adding vowel points.
+  ///
+  /// Null when the text cannot be changed as a whole: in a read-only document,
+  /// or while changes are tracked, where every point would become a revision.
+  WordTextScope? captureTextScope() {
+    if (!config.allowsMutation || document.trackRevisions) return null;
+    if (selectedVisual != null || selectedEquation != null) return null;
+    final paragraphs = _paragraphs;
+    if (paragraphs.isEmpty) return null;
+    final range = caret.normalizedRange;
+    final selected =
+        !caret.isCollapsed &&
+        range.startPara >= 0 &&
+        range.endPara < paragraphs.length;
+    final own = <WmlParagraph>[];
+    final texts = <String>[];
+    final ranges = <({int start, int end})>[];
+    final from = selected ? range.startPara : 0;
+    final to = selected ? range.endPara : paragraphs.length - 1;
+    for (var index = from; index <= to; index++) {
+      final text = paragraphs[index].text;
+      final start = selected && index == from ? range.startIdx : 0;
+      final end = selected && index == to ? range.endIdx : text.length;
+      if (start >= end) continue;
+      own.add(paragraphs[index]);
+      texts.add(text);
+      ranges.add((
+        start: start.clamp(0, text.length),
+        end: end.clamp(0, text.length),
+      ));
+    }
+    return WordTextScope._(own, texts, ranges, isSelection: selected);
+  }
+
+  /// Applies [changes], one ordered list per paragraph of [scope], as a single
+  /// undo step. Each change takes the formatting of the letter it belongs to.
+  ///
+  /// Changes that would split a field, a note mark or a content control are
+  /// left out. Returns the number applied, or null when the text has changed
+  /// since [captureTextScope] and nothing was done.
+  int? applyTextChanges(
+    WordTextScope scope,
+    List<List<OfficeTextChange>> changes,
+  ) {
+    if (changes.length != scope.texts.length) {
+      throw ArgumentError.value(changes.length, 'changes', 'One list each');
+    }
+    if (!config.allowsMutation || document.trackRevisions) return null;
+    final live = Set<WmlParagraph>.identity()..addAll(_paragraphs);
+    for (final (index, paragraph) in scope._paragraphs.indexed) {
+      if (!live.contains(paragraph) || paragraph.text != scope.texts[index]) {
+        return null;
+      }
+    }
+    final edits = <(WmlParagraph, List<OfficeTextChange>)>[];
+    var count = 0;
+    for (final (index, paragraph) in scope._paragraphs.indexed) {
+      final usable = [
+        for (final change in changes[index])
+          if (_canChangeText(paragraph, change)) change,
+      ];
+      if (usable.isEmpty) continue;
+      count += usable.length;
+      edits.add((paragraph, usable));
+    }
+    if (count == 0) return 0;
+    final before = [
+      for (final (paragraph, _) in edits) _cloneInlines(paragraph),
+    ];
+    final revisions = WordRevisions.capture(document);
+    final previous = _activeParagraph.text;
+    void restore() {
+      for (final (index, (paragraph, _)) in edits.indexed) {
+        paragraph.inlines
+          ..clear()
+          ..addAll(_cloneInlinesFrom(before[index]));
+      }
+      revisions.restore(document);
+    }
+
+    int moved(WmlParagraph paragraph, int offset) {
+      for (final (edited, list) in edits) {
+        if (!identical(edited, paragraph)) continue;
+        var shift = 0;
+        for (final change in list) {
+          if (change.end > offset) break;
+          shift += change.text.length - (change.end - change.start);
+        }
+        return offset + shift;
+      }
+      return offset;
+    }
+
+    final paragraphs = _paragraphs;
+    final caretOffset = moved(
+      paragraphs[caret.paragraphIndex.clamp(0, paragraphs.length - 1)],
+      caret.logicalIndex,
+    );
+    final anchorOffset = moved(
+      paragraphs[caret.selectionAnchorParagraph.clamp(
+        0,
+        paragraphs.length - 1,
+      )],
+      caret.selectionAnchor,
+    );
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          restore();
+          for (final (paragraph, list) in edits) {
+            if (document.revisions.isNotEmpty) {
+              for (final change in list.reversed) {
+                WordRevisions.rebaseEdit(
+                  document,
+                  paragraph,
+                  start: change.start,
+                  end: change.end,
+                  insertedLength: change.text.length,
+                );
+              }
+            }
+            _changeRunTexts(paragraph, list);
+          }
+        },
+        undoFn: restore,
+      ),
+    );
+    caret
+      ..logicalIndex = caretOffset
+      ..selectionAnchor = anchorOffset;
+    relayout();
+    _markLocalEdit(previousText: previous);
+    _syncImeSelection();
+    notifyListeners();
+    return count;
+  }
+
+  static bool _canChangeText(WmlParagraph paragraph, OfficeTextChange change) {
+    try {
+      final range = WmlRunEdit.normalizeRange(
+        paragraph,
+        change.start,
+        change.end,
+      );
+      if (range.start != change.start || range.end != change.end) return false;
+      WordContentControls.assertCanEdit(paragraph, change.start, change.end);
+      return true;
+    } on UnsupportedError {
+      return false;
+    }
+  }
+
+  /// Rewrites the runs of [paragraph] in place. A mark joins the run of the
+  /// letter before it, and a letter that is replaced keeps its own run.
+  static void _changeRunTexts(
+    WmlParagraph paragraph,
+    List<OfficeTextChange> changes,
+  ) {
+    var offset = 0;
+    var next = 0;
+    // Part of a change that reaches beyond the run it started in.
+    var deleteUntil = 0;
+    final runs = [
+      for (final run in paragraph.inlines.whereType<WmlRun>())
+        if (run.paragraphAnchoredPicture == null && run.text.isNotEmpty) run,
+    ];
+    for (final run in runs) {
+      final text = run.text;
+      final end = offset + text.length;
+      if (!run.isAtomic) {
+        final out = StringBuffer();
+        var at = math.min(math.max(offset, deleteUntil), end);
+        while (next < changes.length) {
+          final change = changes[next];
+          final inserts = change.start == change.end;
+          // An insertion at a run's end belongs to that run.
+          if (inserts ? change.start > end : change.start >= end) break;
+          if (change.start > at) {
+            out.write(text.substring(at - offset, change.start - offset));
+          }
+          out.write(change.text);
+          at = math.min(math.max(at, change.end), end);
+          deleteUntil = math.max(deleteUntil, change.end);
+          next++;
+        }
+        if (at < end) out.write(text.substring(at - offset));
+        run.text = out.toString();
+      }
+      offset = end;
+    }
+    paragraph.inlines.removeWhere(
+      (inline) =>
+          inline is WmlRun && inline.text.isEmpty && runs.contains(inline),
+    );
   }
 
   /// Deletes the selection, or the character next to the caret. With [byWord]
@@ -6952,7 +7548,10 @@ class WordEditorController extends OfficeController {
       }
       start = byWord
           ? _wordBoundary(text, index, forward: false)
-          : _clusterStartBefore(text, index);
+          // A tracked deletion keeps letters whole, so that both can be shown.
+          : document.trackRevisions
+          ? GraphemeClusters.before(text, index)
+          : GraphemeClusters.backspace(text, index);
       end = index;
     } else {
       if (index >= text.length) {
@@ -6966,7 +7565,7 @@ class WordEditorController extends OfficeController {
       start = index;
       end = byWord
           ? _wordBoundary(text, index, forward: true)
-          : _clusterEndAfter(text, index);
+          : GraphemeClusters.after(text, index);
     }
     if (end <= start) {
       return;
@@ -7622,25 +8221,6 @@ class WordEditorController extends OfficeController {
         incoming == _textBeforeLocalEdit;
   }
 
-  static int _clusterStartBefore(String text, int index) {
-    final List<GraphemeCluster> clusters = GraphemeClusters.segment(text);
-    for (int i = clusters.length - 1; i >= 0; i--) {
-      if (clusters[i].start < index) {
-        return clusters[i].start;
-      }
-    }
-    return 0;
-  }
-
-  static int _clusterEndAfter(String text, int index) {
-    for (final GraphemeCluster cluster in GraphemeClusters.segment(text)) {
-      if (cluster.end > index) {
-        return cluster.end;
-      }
-    }
-    return text.length;
-  }
-
   TextEditingValue _autocorrectImeValue(TextEditingValue value, String old) {
     if (!value.selection.isCollapsed ||
         value.composing.isValid && !value.composing.isCollapsed ||
@@ -8293,7 +8873,7 @@ class WordEditorController extends OfficeController {
             adjustment.mirrorsHorizontalOffset);
     final moveAlignedY = dy != 0 && adjustment.verticalAlignment != null;
     if (resolveHorizontalPosition || moveAlignedY) {
-      final hit = documentLaidOut.pages
+      final hit = pagedLayout.pages
           .expand(
             (page) => page.frames
                 .where((box) => identical(box.visual, visual))
@@ -9850,47 +10430,16 @@ class WordEditorController extends OfficeController {
     if (visual == null || !config.allowsMutation) {
       return;
     }
-    final OfficeVisual before = visual.visual;
-    final OfficeVisualKind prevKind = before.kind;
-    final String prevTitle = before.title;
-    final List<ChartPoint> prevPoints = List<ChartPoint>.from(before.points);
-    final double prevW = before.width;
-    final double prevH = before.height;
-    commands.commit(
-      _CallbackCommand(
-        executeFn: () {
-          if (title != null) {
-            before.title = title;
-          }
-          if (kind != null) {
-            before.kind = kind;
-          }
-          if (points != null) {
-            before.points
-              ..clear()
-              ..addAll(points);
-          }
-          if (width != null) {
-            before.width = width;
-          }
-          if (height != null) {
-            before.height = height;
-          }
-        },
-        undoFn: () {
-          before
-            ..kind = prevKind
-            ..title = prevTitle
-            ..width = prevW
-            ..height = prevH;
-          before.points
-            ..clear()
-            ..addAll(prevPoints);
-        },
-      ),
-    );
-    relayout();
-    notifyListeners();
+    mutateSelectedVisual((edited) {
+      edited
+        ..title = title ?? edited.title
+        ..kind = kind ?? edited.kind
+        ..width = width ?? edited.width
+        ..height = height ?? edited.height;
+      if (points != null) edited.points = [...points];
+      // One that had no title so far shows it from now on.
+      if (title != null && title.isNotEmpty) edited.chart.showTitle = true;
+    });
   }
 
   /// Whether this picture has pixels that can be traced in the editor.
@@ -10104,7 +10653,7 @@ class WordEditorController extends OfficeController {
     final box =
         toPagePosition ||
             ((detachLine || detachCharacter) && wrap != PictureWrap.inline)
-        ? documentLaidOut.pages
+        ? pagedLayout.pages
               .expand((page) => page.frames)
               .where((item) => identical(item.visual, visual))
               .firstOrNull
@@ -10198,6 +10747,7 @@ class WordEditorController extends OfficeController {
     final OfficeVisual visual = wrap.visual;
     final OfficeVisual before = visual.copy();
     edit(visual);
+    if (visual.isChart) NativeCharts.refresh(visual);
     final crop = WordPictureOutline.cropOf(visual.picture);
     if (crop != WordPictureOutline.cropOf(before.picture)) {
       visual.picture.wrapOutline = WordPictureOutline.recrop(
@@ -10678,7 +11228,7 @@ class WordEditorController extends OfficeController {
   @override
   /// documentStats API.
   OfficeTextStats get documentStats =>
-      OfficeTextStats.ofWord(document, laidOut: documentLaidOut);
+      OfficeTextStats.ofWord(document, laidOut: pagedLayout);
 
   @override
   /// collectFindHits API.
@@ -12019,8 +12569,12 @@ class WordEditorController extends OfficeController {
     final fields = zoteroFields
         .where((field) => citations.containsKey(field.citation?.citationId))
         .toList();
+    // A duplicated ID can otherwise hide a missing citation after preview.
+    final seen = <String>{};
     if (fields.length != citations.length ||
-        fields.any((field) => !field.canEdit)) {
+        fields.any(
+          (field) => !field.canEdit || !seen.add(field.citation!.citationId),
+        )) {
       throw UnsupportedError(
         'Some citations changed or cannot be refreshed safely.',
       );
@@ -15270,8 +15824,51 @@ class SheetEditorController extends OfficeController {
   /// functionSuggestions API.
   List<FormulaFnDoc> functionSuggestions = const <FormulaFnDoc>[];
 
+  static const protectedMessage = 'The sheet is protected.';
+  static const occupiedMessage = 'The cells for the result are not empty.';
+  static const noNumbersMessage = 'Select the cells with numbers first.';
+  static const pivotSourceMessage =
+      'The cells that this pivot table summarizes are gone or empty.';
+  static const pivotUnknownMessage =
+      'Only the program that made this pivot table can calculate it.';
+  static const tableOverlapMessage = 'Tables cannot overlap.';
+  static const tableMergedMessage = 'A table cannot have merged cells.';
+  static const tableTooSmallMessage = 'A table needs a row below its header.';
+  static const tableNoRoomMessage = 'The row below the table is not empty.';
+  static const lockedStructureMessage =
+      'The sheets of this file are protected.';
+  static const invalidMessage =
+      'This value does not match the data validation restrictions.';
+
   /// Last data-validation failure, or null.
-  String? lastValidationError;
+  String? get lastValidationError => _lastValidationError;
+  String? _lastValidationError;
+  set lastValidationError(String? message) {
+    _lastValidationError = message;
+    if (message != null) onInputProblem?.call(message, refused: true);
+  }
+
+  /// Tells the host why input was refused, or what a rule of the sheet says
+  /// about a value that was kept all the same. The message is one of this
+  /// class and of [SmlStructureError], or was written by the sheet's author.
+  void Function(String message, {required bool refused})? onInputProblem;
+
+  /// The width in pixels that shows every text of a column, or null if it is
+  /// empty. The editor that shows this sheet sets it.
+  double? Function(int col)? measureColumn;
+
+  /// Makes the columns of [range] as wide as their texts, but none narrower.
+  void _widenColumns(SmlRange range) {
+    final measure = measureColumn;
+    if (measure == null || _protectionForbids('formatColumns')) return;
+    final widths = <int, double?>{};
+    for (var col = range.minCol; col <= range.maxCol; col++) {
+      if (sheet.columnWidth(col) <= 0) continue;
+      final width = math.min(measure(col) ?? 0, 400.0);
+      if (width > sheet.columnWidth(col)) widths[col] = width;
+    }
+    resizeColumns(widths);
+  }
 
   /// functionSuggestionIndex API.
   var functionSuggestionIndex = 0;
@@ -15297,14 +15894,51 @@ class SheetEditorController extends OfficeController {
   /// kind API.
   OpcPackageKind get kind => OpcPackageKind.sheet;
 
-  /// Top-left cell of the selection, or the merge origin when the focus is merged.
-  SmlCellRef get activeCell {
-    final SmlMerge? merge = sheet.mergeAtRef(selection.focus);
-    if (merge != null) {
-      return merge.origin;
+  /// The selected cell that typing goes into, or the origin of its merge.
+  SmlCellRef get activeCell =>
+      sheet.mergeAtRef(selection.active)?.origin ?? selection.active;
+
+  /// Goes to the next cell of the selection, as Enter and Tab do: down its
+  /// columns, or [across] its rows. False if only one cell is selected.
+  bool stepInSelection({required bool across, bool back = false}) {
+    final range = selection.range;
+    final merge = sheet.mergeAt(range.minCol, range.minRow);
+    if (range.isSingleCell ||
+        merge != null && merge.c1 >= range.maxCol && merge.r1 >= range.maxRow) {
+      return false;
     }
-    final SmlRange range = selection.range;
-    return SmlCellRef(range.minCol, range.minRow);
+    final step = back ? -1 : 1;
+    var SmlCellRef(:col, :row) = activeCell;
+    // Everything may be hidden or merged; the selection may be a whole sheet.
+    for (var i = 0; i < 100000; i++) {
+      if (across) {
+        col += step;
+        if (col < range.minCol || col > range.maxCol) {
+          col = back ? range.maxCol : range.minCol;
+          row += step;
+        }
+      } else {
+        row += step;
+        if (row < range.minRow || row > range.maxRow) {
+          row = back ? range.maxRow : range.minRow;
+          col += step;
+        }
+      }
+      if (row < range.minRow) row = range.maxRow;
+      if (row > range.maxRow) row = range.minRow;
+      if (col < range.minCol) col = range.maxCol;
+      if (col > range.maxCol) col = range.minCol;
+      if (sheet.isRowHidden(row) ||
+          sheet.isColumnHidden(col) ||
+          sheet.isCovered(col, row)) {
+        continue;
+      }
+      selection.active = SmlCellRef(col, row);
+      ensureCellVisible(selection.active);
+      notifyListeners();
+      break;
+    }
+    return true;
   }
 
   /// Name-box address: a merged block uses its origin cell only.
@@ -15374,11 +16008,12 @@ class SheetEditorController extends OfficeController {
     return _editableCellText(sheet.cell(activeCell));
   }
 
-  static String _editableCellText(SmlCell cell) {
-    final formula = cell.formula;
-    if (formula == null || formula.isEmpty) return cell.asString;
-    return formula.startsWith('=') ? formula : '=$formula';
-  }
+  /// The formula of [cell], or its value as someone would type it here.
+  String _editableCellText(SmlCell cell) => typedCellText(
+    workbook,
+    cell,
+    locale: workbook.formulaLocale ?? Intl.getCurrentLocale(),
+  );
 
   /// cellDisplayText API.
   String cellDisplayText(SmlCell cell) {
@@ -15635,11 +16270,190 @@ class SheetEditorController extends OfficeController {
     notifyListeners();
   }
 
+  /// Shows the next sheet that is not hidden, or the one before.
+  void showNextSheet({bool previous = false}) {
+    final next = _visibleSheetFrom(_activeSheet, previous ? -1 : 1);
+    if (next != null) setActiveSheet(next);
+  }
+
+  int? _visibleSheetFrom(int index, int step) {
+    for (
+      var at = index + step;
+      at >= 0 && at < workbook.sheets.length;
+      at += step
+    ) {
+      if (!workbook.sheets[at].hidden) return at;
+    }
+    return null;
+  }
+
+  /// Whether sheets can be added, moved, renamed, hidden and deleted.
+  bool get allowsSheetChanges =>
+      config.allowsMutation && !workbook.locksStructure;
+
+  bool _refusesSheetChanges() {
+    if (!config.allowsMutation) return true;
+    if (!workbook.locksStructure) return false;
+    lastValidationError = lockedStructureMessage;
+    notifyListeners();
+    return true;
+  }
+
+  /// Adds an empty sheet behind the active one, or at [index], and shows it.
+  /// Without a [name] it is numbered, after [baseName] if no other sheet is.
+  void addSheet({String? name, String baseName = 'Sheet', int? index}) {
+    if (_refusesSheetChanges()) return;
+    final sheet = SmlWorksheet(
+      name: name ?? SmlSheets.newName(workbook, base: baseName),
+      sheetId: SmlSheets.nextId(workbook),
+      rightToLeft: this.sheet.rightToLeft,
+    );
+    commitPendingEdits();
+    _commitSheets(
+      SmlSheetsEdit.insert(workbook, sheet, index ?? _activeSheet + 1),
+      show: sheet,
+    );
+  }
+
+  /// Puts a copy of a sheet behind it, and shows the copy.
+  void duplicateSheet(int index) {
+    if (_refusesSheetChanges()) return;
+    commitPendingEdits();
+    final source = workbook.sheets[index];
+    final copy = SmlSheets.copy(
+      workbook,
+      source,
+      SmlSheets.copyName(workbook, source),
+    );
+    _commitSheets(
+      SmlSheetsEdit.insert(
+        workbook,
+        copy,
+        index + 1,
+        localNames: SmlSheets.copyLocalNames(workbook, source, copy),
+      ),
+      show: copy,
+    );
+  }
+
+  /// Moves the sheet at [from] so that it is at [to] afterwards.
+  void moveSheet(int from, int to) {
+    if (from == to || _refusesSheetChanges()) return;
+    commitPendingEdits();
+    final moved = workbook.sheets[from];
+    _commitSheets(
+      SmlSheetsEdit.move(
+        workbook,
+        moved,
+        to.clamp(0, workbook.sheets.length - 1),
+      ),
+      show: moved,
+    );
+  }
+
+  /// Whether the sheet at [index] is not the only one that can be seen.
+  bool canRemoveSheet(int index) =>
+      allowsSheetChanges &&
+      workbook.sheets.indexed.any((it) => it.$1 != index && !it.$2.hidden);
+
+  /// Deletes a sheet. What referred to it becomes `#REF!`.
+  void deleteSheet(int index) {
+    if (_refusesSheetChanges() || !canRemoveSheet(index)) return;
+    commitPendingEdits();
+    final next = index == _activeSheet
+        ? _visibleSheetFrom(index, 1) ?? _visibleSheetFrom(index, -1)!
+        : _activeSheet;
+    _commitSheets(
+      SmlSheetsEdit.delete(workbook, workbook.sheets[index]),
+      show: workbook.sheets[next],
+    );
+  }
+
+  void _commitSheets(SmlSheetsEdit edit, {required SmlWorksheet show}) {
+    final before = sheet;
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          final shown = sheet;
+          edit.apply();
+          recalculateWorkbook();
+          _showSheet(show, shown: shown);
+        },
+        undoFn: () {
+          final shown = sheet;
+          edit.undo();
+          recalculateWorkbook();
+          _showSheet(before, shown: shown);
+        },
+      ),
+    );
+    notifyListeners();
+  }
+
+  /// Shows [target] after the list of sheets changed. Its number may be that of
+  /// another one before.
+  void _showSheet(SmlWorksheet target, {required SmlWorksheet shown}) {
+    final index = workbook.sheets.indexOf(target);
+    if (index < 0) return;
+    if (!identical(shown, target)) {
+      selectedDrawingIndex = null;
+      selection.selectCell(const SmlCellRef(0, 0));
+      viewport.origin = Offset.zero;
+    }
+    _activeSheet = index;
+  }
+
+  /// Hides a sheet or shows it again. One always stays visible.
+  void setSheetHidden(int index, bool hidden) {
+    final target = workbook.sheets[index];
+    if (target.hidden == hidden ||
+        _refusesSheetChanges() ||
+        hidden && !canRemoveSheet(index)) {
+      return;
+    }
+    commitPendingEdits();
+    final before = sheet;
+    final next = !hidden
+        ? target
+        : !identical(before, target)
+        ? before
+        : workbook.sheets[_visibleSheetFrom(index, 1) ??
+              _visibleSheetFrom(index, -1)!];
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          target.hidden = hidden;
+          _showSheet(next, shown: sheet);
+        },
+        undoFn: () {
+          target.hidden = !hidden;
+          _showSheet(before, shown: sheet);
+        },
+      ),
+    );
+    notifyListeners();
+  }
+
+  /// Colors the tab of a sheet with an `RRGGBB` color, or takes it away.
+  void setSheetTabColor(int index, String? rgb) {
+    final target = workbook.sheets[index];
+    final before = target.tabColorRgb;
+    if (before == rgb || _refusesSheetChanges()) return;
+    commitPendingEdits();
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () => target.tabColorRgb = rgb,
+        undoFn: () => target.tabColorRgb = before,
+      ),
+    );
+    notifyListeners();
+  }
+
   /// Renames a worksheet and all supported local references as one history
   /// entry. Invalid/unsupported renames leave pending cell input untouched.
   /// A valid pending formula is committed before its references are rewritten.
   bool renameSheet(String name, {int? sheetIndex}) {
-    if (!config.allowsMutation) return false;
+    if (_refusesSheetChanges()) return false;
     final index = sheetIndex ?? _activeSheet;
     if (index < 0 || index >= workbook.sheets.length) {
       throw RangeError.index(index, workbook.sheets, 'sheetIndex');
@@ -15802,7 +16616,7 @@ class SheetEditorController extends OfficeController {
 
   /// Excel Merge & Center.
   void mergeAndCenter() {
-    if (!canMergeAndCenter) {
+    if (!canMergeAndCenter || _refusesOverwrite()) {
       return;
     }
     final SmlRange range = selection.range;
@@ -15822,7 +16636,7 @@ class SheetEditorController extends OfficeController {
 
   /// unmergeCells API.
   void unmergeCells() {
-    if (!canUnmergeCells) {
+    if (!canUnmergeCells || _refusesOverwrite()) {
       return;
     }
     final SmlRange range = selection.range;
@@ -15938,7 +16752,7 @@ class SheetEditorController extends OfficeController {
     void Function(SmlCell) update, {
     bool Function(SmlCell?)? needsChange,
   }) {
-    if (!config.allowsMutation) {
+    if (!config.allowsMutation || _protectionForbids('formatCells')) {
       return;
     }
     final SmlWorksheet target = sheet;
@@ -15946,6 +16760,7 @@ class SheetEditorController extends OfficeController {
     final bool hasChange = range.cells.any(
       (SmlCellRef ref) =>
           !target.isCovered(ref.col, ref.row) &&
+          !_isFilteredOut(ref.row) &&
           (needsChange?.call(target.cellOrNull(ref)) ?? true),
     );
     if (!hasChange) {
@@ -15953,7 +16768,7 @@ class SheetEditorController extends OfficeController {
     }
     _mutateSheetGrid((SmlWorksheet owner) {
       for (final SmlCellRef ref in range.cells) {
-        if (!owner.isCovered(ref.col, ref.row)) {
+        if (!owner.isCovered(ref.col, ref.row) && !_isFilteredOut(ref.row)) {
           update(owner.cell(ref));
         }
       }
@@ -15963,14 +16778,14 @@ class SheetEditorController extends OfficeController {
 
   /// setSelectionFillRgb API.
   void setSelectionFillRgb(String rgb) {
-    if (!config.allowsMutation) {
+    if (!config.allowsMutation || _protectionForbids('formatCells')) {
       return;
     }
     final String next = SmlStyleSheet.normalizeRgb(rgb);
     final SmlRange range = selection.range;
     _mutateSheetGrid((SmlWorksheet target) {
       for (final SmlCellRef ref in range.cells) {
-        if (target.isCovered(ref.col, ref.row)) {
+        if (target.isCovered(ref.col, ref.row) || _isFilteredOut(ref.row)) {
           continue;
         }
         target.cell(ref).fillRgb = next;
@@ -15981,14 +16796,14 @@ class SheetEditorController extends OfficeController {
 
   /// setSelectionFontRgb API.
   void setSelectionFontRgb(String rgb) {
-    if (!config.allowsMutation) {
+    if (!config.allowsMutation || _protectionForbids('formatCells')) {
       return;
     }
     final String next = SmlStyleSheet.normalizeRgb(rgb);
     final SmlRange range = selection.range;
     _mutateSheetGrid((SmlWorksheet target) {
       for (final SmlCellRef ref in range.cells) {
-        if (target.isCovered(ref.col, ref.row)) {
+        if (target.isCovered(ref.col, ref.row) || _isFilteredOut(ref.row)) {
           continue;
         }
         target.cell(ref).fontRgb = next;
@@ -16029,10 +16844,76 @@ class SheetEditorController extends OfficeController {
     notifyListeners();
   }
 
+  /// Puts [drawing] on the sheet and selects it.
+  void addDrawing(SmlDrawing drawing) {
+    if (_refusesObjects()) return;
+    commitPendingEdits();
+    final target = sheet;
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          target.drawings.add(drawing);
+          selectDrawing(target.drawings.length - 1);
+        },
+        undoFn: () {
+          target.drawings.remove(drawing);
+          selectedDrawingIndex = null;
+        },
+      ),
+    );
+    notifyListeners();
+  }
+
+  /// Puts a chart of the selected cells, or of those around a single selected
+  /// one, beside them, with a series for each column or row. Returns false if
+  /// there are no numbers in them.
+  bool insertChart(SheetChartShape shape, {String? title}) {
+    if (_refusesObjects()) return true;
+    commitPendingEdits();
+    var range = selection.range;
+    if (range.isSingleCell) range = SmlAnalysis.region(sheet, range.start);
+    final used = sheet.usedExtent();
+    if (range.minCol > used.col || range.minRow > used.row) return false;
+    range = SmlRange(
+      range.start,
+      SmlCellRef(
+        math.min(range.maxCol, used.col),
+        math.min(range.maxRow, used.row),
+      ),
+    );
+    if (range.isSingleCell ||
+        !range.cells.any(
+          (cell) =>
+              sheet.cellOrNull(cell) != null &&
+              SheetChartData.number(workbook, sheet, cell) != null,
+        )) {
+      return false;
+    }
+    final SmlDrawing drawing;
+    try {
+      drawing = SheetCharts.insert(
+        workbook,
+        sheet,
+        range,
+        shape: shape,
+        rowsToo: true,
+        title: title,
+        col: math.min(range.maxCol + 2, SmlWorksheet.excelColumnCount - 1),
+        row: range.minRow,
+        height: 220,
+      );
+    } on ArgumentError {
+      return false;
+    }
+    sheet.drawings.remove(drawing);
+    addDrawing(drawing);
+    return true;
+  }
+
   /// deleteSelectedDrawing API.
   void deleteSelectedDrawing() {
     final int? index = selectedDrawingIndex;
-    if (index == null || !config.allowsMutation) {
+    if (index == null || _refusesObjects()) {
       return;
     }
     if (index < 0 || index >= sheet.drawings.length) {
@@ -16062,7 +16943,7 @@ class SheetEditorController extends OfficeController {
   /// nudgeSelectedDrawing API.
   void nudgeSelectedDrawing(int dc, int dr) {
     final SmlDrawing? drawing = selectedDrawing;
-    if (drawing == null || !config.allowsMutation) {
+    if (drawing == null || _refusesObjects()) {
       return;
     }
     if (dc == 0 && dr == 0) {
@@ -16090,7 +16971,7 @@ class SheetEditorController extends OfficeController {
   /// beginDrawingTransform API.
   void beginDrawingTransform() {
     final SmlDrawing? drawing = selectedDrawing;
-    if (drawing == null) {
+    if (drawing == null || _refusesObjects()) {
       return;
     }
     _drawingSnap = (
@@ -16106,7 +16987,7 @@ class SheetEditorController extends OfficeController {
   /// previewDrawingMove API.
   void previewDrawingMove(double dx, double dy) {
     final SmlDrawing? drawing = selectedDrawing;
-    if (drawing == null || !config.allowsMutation) {
+    if (drawing == null || !_allowsObjects) {
       return;
     }
     _placeDrawing(
@@ -16125,7 +17006,7 @@ class SheetEditorController extends OfficeController {
     required double height,
   }) {
     final SmlDrawing? drawing = selectedDrawing;
-    if (drawing == null || !config.allowsMutation) {
+    if (drawing == null || !_allowsObjects) {
       return;
     }
     drawing.visual.width = width.clamp(40, 1200);
@@ -16204,65 +17085,74 @@ class SheetEditorController extends OfficeController {
     double? height,
   }) {
     final SmlDrawing? drawing = selectedDrawing;
-    if (drawing == null || !config.allowsMutation) {
+    if (drawing == null || _refusesObjects()) {
       return;
     }
-    final OfficeVisual visual = drawing.visual;
-    final OfficeVisualKind prevKind = visual.kind;
-    final String prevTitle = visual.title;
-    final List<ChartPoint> prevPoints = List<ChartPoint>.from(visual.points);
-    final double prevW = visual.width;
-    final double prevH = visual.height;
-    commands.commit(
-      _CallbackCommand(
-        executeFn: () {
-          if (title != null) {
-            visual.title = title;
-          }
-          if (kind != null) {
-            visual.kind = kind;
-          }
-          if (points != null) {
-            visual.points
-              ..clear()
-              ..addAll(points);
-          }
-          if (width != null) {
-            visual.width = width;
-          }
-          if (height != null) {
-            visual.height = height;
-          }
-        },
-        undoFn: () {
-          visual
-            ..kind = prevKind
-            ..title = prevTitle
-            ..width = prevW
-            ..height = prevH;
-          visual.points
-            ..clear()
-            ..addAll(prevPoints);
-        },
-      ),
-    );
-    notifyListeners();
+    mutateSelectedDrawing((visual) {
+      visual
+        ..title = title ?? visual.title
+        ..kind = kind ?? visual.kind
+        ..width = width ?? visual.width
+        ..height = height ?? visual.height;
+      if (points != null) {
+        visual.points
+          ..clear()
+          ..addAll(points.toList());
+      }
+    });
   }
 
   /// mutateSelectedDrawing API.
-  void mutateSelectedDrawing(void Function(OfficeVisual visual) edit) {
+  void mutateSelectedDrawing(void Function(OfficeVisual visual) edit) =>
+      _changeDrawing(edit);
+
+  /// Shows the selected chart in another [shape], with all of its series.
+  void changeChartShape(SheetChartShape shape) {
+    final drawing = selectedDrawing;
+    if (drawing == null || SheetChartShape.of(drawing.visual) == shape) return;
+    if (drawing.sourceChartPartUri != null) {
+      _changeDrawing((_) {}, shape: shape);
+      return;
+    }
+    _changeDrawing(
+      (visual) => visual
+        ..chart.ring = shape == SheetChartShape.ring
+        ..kind = switch (shape.kind) {
+          ChartKind.pie || ChartKind.donut => OfficeVisualKind.chartPie,
+          ChartKind.line => OfficeVisualKind.chartLine,
+          _ when shape.horizontal => OfficeVisualKind.chartBar,
+          _ => OfficeVisualKind.chartColumn,
+        },
+    );
+  }
+
+  void _changeDrawing(
+    void Function(OfficeVisual visual) edit, {
+    SheetChartShape? shape,
+  }) {
     final SmlDrawing? drawing = selectedDrawing;
-    if (drawing == null || !config.allowsMutation) {
+    if (drawing == null || _refusesObjects()) {
       return;
     }
     final OfficeVisual visual = drawing.visual;
     final OfficeVisual before = visual.copy();
+    final chart = SheetCharts.source(workbook, drawing);
     edit(visual);
+    final native =
+        SheetDrawingIo.changeNativeChart(workbook, sheet, drawing, shape: shape)
+        ? SheetCharts.source(workbook, drawing)
+        : null;
     final OfficeVisual after = visual.copy();
     commands.commit(
       _CallbackCommand(
-        executeFn: () => visual.restoreFrom(after),
-        undoFn: () => visual.restoreFrom(before),
+        executeFn: () {
+          visual.restoreFrom(after);
+          if (native != null) SheetCharts.restore(workbook, drawing, native);
+        },
+        undoFn: () {
+          visual.restoreFrom(before);
+          if (native != null) SheetCharts.restore(workbook, drawing, chart);
+        },
       ),
     );
     notifyListeners();
@@ -16335,9 +17225,10 @@ class SheetEditorController extends OfficeController {
       return;
     }
     selectedDrawingIndex = null;
-    var col = selection.focus.col + dc;
-    var row = selection.focus.row + dr;
-    final SmlMerge? current = sheet.mergeAtRef(selection.focus);
+    final from = extend ? selection.focus : activeCell;
+    var col = from.col + dc;
+    var row = from.row + dr;
+    final SmlMerge? current = sheet.mergeAtRef(from);
     if (current != null && !extend) {
       if (dc > 0) {
         col = current.c1 + 1;
@@ -16350,7 +17241,45 @@ class SheetEditorController extends OfficeController {
         row = current.r0 - 1;
       }
     }
+    if (dr != 0) row = _shownRow(row, dr);
+    if (dc != 0) col = _shownColumn(col, dc);
     moveSelectionTo(SmlCellRef(col, row), extend: extend);
+  }
+
+  /// Whether the filter hides [row]. Commands on a selection leave such rows
+  /// alone, as in Excel, because nobody sees what happens to them.
+  bool _isFilteredOut(int row) => sheet.filters.any(
+    (filter) => filter.isRowExcludedFromSubtotal(sheet, row) ?? false,
+  );
+
+  /// [row], or the next one in the direction [step] that can be seen. At the
+  /// end of the sheet, the nearest in the other direction.
+  int _shownRow(int row, int step) {
+    bool hidden(int row) => sheet.isRowHidden(row) || sheet.isRowFiltered(row);
+    for (final by in [step.sign, -step.sign]) {
+      for (
+        var at = row.clamp(0, SmlWorksheet.excelRowCount - 1);
+        at >= 0 && at < SmlWorksheet.excelRowCount;
+        at += by
+      ) {
+        if (!hidden(at)) return at;
+      }
+    }
+    return row;
+  }
+
+  /// As [_shownRow], for columns.
+  int _shownColumn(int col, int step) {
+    for (final by in [step.sign, -step.sign]) {
+      for (
+        var at = col.clamp(0, SmlWorksheet.excelColumnCount - 1);
+        at >= 0 && at < SmlWorksheet.excelColumnCount;
+        at += by
+      ) {
+        if (!sheet.isColumnHidden(at)) return at;
+      }
+    }
+    return col;
   }
 
   /// jumpSelectionByOccupancy API.
@@ -16359,8 +17288,15 @@ class SheetEditorController extends OfficeController {
       return;
     }
     selectedDrawingIndex = null;
+    final to = sheet.sameOccupancy(
+      extend ? selection.focus : activeCell,
+      dc,
+      dr,
+    );
     moveSelectionTo(
-      sheet.sameOccupancy(selection.focus, dc, dr),
+      dr == 0
+          ? SmlCellRef(_shownColumn(to.col, dc), to.row)
+          : SmlCellRef(to.col, _shownRow(to.row, dr)),
       extend: extend,
     );
   }
@@ -16531,6 +17467,7 @@ class SheetEditorController extends OfficeController {
         : viewport.extent;
     viewport.clampTo(
       content: SheetScrollExtent.contentSize(
+        shapes: SheetShapes.of(workbook, sheet),
         sheet: sheet,
         selection: selection,
         scale: scale,
@@ -16542,7 +17479,8 @@ class SheetEditorController extends OfficeController {
     );
   }
 
-  List<int> _columnsForResize(int col) {
+  /// The columns that change with [col]: all selected ones if it is one.
+  List<int> columnsForResize(int col) {
     if (selection.isFullColumnSelection &&
         selection.contains(SmlCellRef(col, 0))) {
       final int c0 = selection.anchor.col < selection.focus.col
@@ -16556,7 +17494,8 @@ class SheetEditorController extends OfficeController {
     return <int>[col];
   }
 
-  List<int> _rowsForResize(int row) {
+  /// The rows that change with [row]: all selected ones if it is one.
+  List<int> rowsForResize(int row) {
     if (selection.isFullRowSelection &&
         selection.contains(SmlCellRef(0, row))) {
       final int r0 = selection.anchor.row < selection.focus.row
@@ -16594,41 +17533,202 @@ class SheetEditorController extends OfficeController {
     _rowResizeSheet = null;
   }
 
+  /// Gives columns a width in pixels, or the default one for null.
+  void resizeColumns(Map<int, double?> widths) {
+    if (!config.allowsMutation ||
+        widths.isEmpty ||
+        _protectionForbids('formatColumns')) {
+      return;
+    }
+    for (final entry in widths.entries) {
+      _previewColumns([
+        entry.key,
+      ], entry.value ?? sheet.effectiveDefaultColumnWidthPx);
+    }
+    commitResize();
+    notifyListeners();
+  }
+
+  /// Gives rows a height in pixels, or the default one for null.
+  void resizeRows(Map<int, double?> heights) {
+    if (!config.allowsMutation ||
+        heights.isEmpty ||
+        _protectionForbids('formatRows')) {
+      return;
+    }
+    for (final entry in heights.entries) {
+      _previewRows([
+        entry.key,
+      ], entry.value ?? sheet.effectiveDefaultRowHeightPx);
+    }
+    commitResize();
+    notifyListeners();
+  }
+
+  /// Whether the selection has hidden columns to show, or rows if [rows].
+  bool hasHidden({required bool rows}) {
+    final range = _hiddenRange;
+    return rows
+        ? sheet.hiddenRows.any(
+            (row) => row >= range.minRow && row <= range.maxRow,
+          )
+        : sheet.columnProperties.keys.any(
+            (col) =>
+                col >= range.minCol &&
+                col <= range.maxCol &&
+                sheet.isColumnHidden(col),
+          );
+  }
+
+  /// The selection with hidden rows and columns before the sheet's first one
+  /// that can be seen, because nobody can select those.
+  SmlRange get _hiddenRange {
+    var SmlRange(:minCol, :minRow, :maxCol, :maxRow) = selection.range;
+    while (minCol > 0 && sheet.isColumnHidden(minCol - 1)) {
+      minCol--;
+    }
+    while (minRow > 0 && sheet.isRowHidden(minRow - 1)) {
+      minRow--;
+    }
+    final range = selection.range;
+    return SmlRange(
+      SmlCellRef(
+        minCol == 0 ? 0 : range.minCol,
+        minRow == 0 ? 0 : range.minRow,
+      ),
+      SmlCellRef(maxCol, maxRow),
+    );
+  }
+
+  /// Hides the selected columns, or shows the hidden ones among them.
+  void setColumnsHidden(bool hidden) {
+    final target = sheet;
+    final range = hidden ? selection.range : _hiddenRange;
+    // A sheet without any column could not be used any more.
+    if (!config.allowsMutation ||
+        hidden && range.maxCol - range.minCol + 1 >= _visibleColumns) {
+      return;
+    }
+    final cols = [
+      for (var col = range.minCol; col <= range.maxCol; col++)
+        if (target.isColumnHidden(col) != hidden) col,
+    ];
+    if (cols.isEmpty || _protectionForbids('formatColumns')) return;
+    commitCellEdit();
+    final before = {for (final col in cols) col: target.captureColumn(col)};
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          for (final col in cols) {
+            target.setColumnHidden(col, hidden: hidden);
+          }
+        },
+        undoFn: () {
+          for (final entry in before.entries) {
+            target.restoreColumn(entry.key, entry.value);
+          }
+        },
+      ),
+    );
+    if (hidden) {
+      final col = _shownColumn(range.maxCol + 1, 1);
+      selection.selectCell(SmlCellRef(col, selection.focus.row));
+      ensureCellVisible();
+    }
+    notifyListeners();
+  }
+
+  int get _visibleColumns =>
+      SmlWorksheet.excelColumnCount -
+      sheet.columnProperties.keys.where(sheet.isColumnHidden).length;
+
+  /// Hides the selected rows, or shows the hidden ones among them.
+  void setRowsHidden(bool hidden) {
+    final target = sheet;
+    final range = hidden ? selection.range : _hiddenRange;
+    if (!config.allowsMutation ||
+        hidden &&
+            range.maxRow - range.minRow == SmlWorksheet.excelRowCount - 1) {
+      return;
+    }
+    final before = {...target.hiddenRows};
+    final after = hidden
+        ? {
+            ...before,
+            for (var row = range.minRow; row <= range.maxRow; row++) row,
+          }
+        : before
+              .where((row) => row < range.minRow || row > range.maxRow)
+              .toSet();
+    if (before.length == after.length || _protectionForbids('formatRows')) {
+      return;
+    }
+    commitCellEdit();
+    void write(Set<int> rows) => target.hiddenRows
+      ..clear()
+      ..addAll(rows);
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          write(after);
+          recalculateWorkbook();
+        },
+        undoFn: () {
+          write(before);
+          recalculateWorkbook();
+        },
+      ),
+    );
+    if (hidden) {
+      selection.selectCell(
+        SmlCellRef(selection.focus.col, _shownRow(range.maxRow + 1, 1)),
+      );
+      ensureCellVisible();
+    }
+    notifyListeners();
+  }
+
   /// previewColumnWidth API.
   void previewColumnWidth(int col, double px) {
     if (!config.allowsMutation) return;
+    _previewColumns(columnsForResize(col), px);
+    notifyListeners();
+  }
+
+  void _previewColumns(List<int> cols, double px) {
     final target = sheet;
     if (_resizeFromRows != null ||
         (_columnResizeSheet != null &&
             !identical(_columnResizeSheet, target))) {
       commitResize();
     }
-    final List<int> cols = _columnsForResize(col);
     final original = _resizeFromCols ??= <int, SmlColumnSnapshot>{};
     _columnResizeSheet = target;
     for (final int c in cols) {
       original.putIfAbsent(c, () => target.captureColumn(c));
       target.setColumnWidth(c, px);
     }
-    notifyListeners();
   }
 
   /// previewRowHeight API.
   void previewRowHeight(int row, double px) {
     if (!config.allowsMutation) return;
+    _previewRows(rowsForResize(row), px);
+    notifyListeners();
+  }
+
+  void _previewRows(List<int> rows, double px) {
     final target = sheet;
     if (_resizeFromCols != null ||
         (_rowResizeSheet != null && !identical(_rowResizeSheet, target))) {
       commitResize();
     }
-    final List<int> rows = _rowsForResize(row);
     final original = _resizeFromRows ??= <int, SmlRowHeightSnapshot>{};
     _rowResizeSheet = target;
     for (final int r in rows) {
       original.putIfAbsent(r, () => target.captureRowHeight(r));
       target.setRowHeight(r, px);
     }
-    notifyListeners();
   }
 
   /// Commits to the worksheet captured at preview, even after tab navigation.
@@ -16746,7 +17846,8 @@ class SheetEditorController extends OfficeController {
     if (!canCut) {
       return;
     }
-    await copyToClipboard();
+    final payload = _captureSheetClipboard(cut: true);
+    await OfficeClipboard.instance.write(payload);
     if (cellEditor.editing) {
       _replaceCellEditorSelection('');
       return;
@@ -16771,17 +17872,20 @@ class SheetEditorController extends OfficeController {
       _replaceCellEditorSelection(payload.plain);
       return;
     }
-    if (mode != OfficePasteMode.keepTextOnly && payload.hasCells) {
-      _pasteSheetCells(
-        payload.cells,
-        formulas: mode == OfficePasteMode.keepSource,
-      );
-      return;
-    }
-    _pasteSheetTsv(payload.plain, formulas: mode == OfficePasteMode.keepSource);
+    _pasteSheetCells(
+      payload.cells.any((row) => row.any((cell) => cell.source != null))
+          ? payload.cells
+          : [
+              for (final row in OfficeClipboardPayload.parseTsv(payload.plain))
+                [for (final text in row) OfficeClipboardCell(text: text)],
+            ],
+      formulas: mode == OfficePasteMode.keepSource,
+      from: payload.workbook,
+      moved: payload.cut,
+    );
   }
 
-  OfficeClipboardPayload _captureSheetClipboard() {
+  OfficeClipboardPayload _captureSheetClipboard({bool cut = false}) {
     if (cellEditor.editing) {
       final String text = cellEditor.hasSelection
           ? cellEditor.formulaBar.substring(
@@ -16817,32 +17921,50 @@ class SheetEditorController extends OfficeController {
       }
     }
     final List<List<OfficeClipboardCell>> rows = <List<OfficeClipboardCell>>[];
-    final StringBuffer tsv = StringBuffer();
     for (int r = r0; r <= r1; r++) {
+      if (r1 > r0 && _isFilteredOut(r)) continue;
       final List<OfficeClipboardCell> row = <OfficeClipboardCell>[];
       for (int c = c0; c <= c1; c++) {
-        final SmlCell cell = sheet.cell(SmlCellRef(c, r));
-        final String text = cell.formula ?? cell.asString;
+        final ref = SmlCellRef(c, r);
+        final SmlCell cell = sheet.cellOrNull(ref)?.copy() ?? SmlCell(ref: ref);
         row.add(
           OfficeClipboardCell(
             value: cell.value,
             formula: cell.formula,
             type: cell.type,
-            text: text,
+            text: cellDisplayText(cell),
+            source: cell,
           ),
         );
       }
       rows.add(row);
-      if (r > r0) {
-        tsv.write('\n');
-      }
-      tsv.write(row.map((OfficeClipboardCell cell) => cell.text).join('\t'));
     }
     return OfficeClipboardPayload(
       kind: OfficeClipboardKind.cells,
-      plain: tsv.toString(),
+      plain: OfficeClipboardPayload.writeTsv([
+        for (final row in rows) [for (final cell in row) cell.text],
+      ]),
       cells: rows,
+      workbook: workbook,
+      cut: cut,
     );
+  }
+
+  @override
+  String? get textBeforeCaret {
+    if (!config.allowsMutation) return null;
+    if (!cellEditor.editing) return selectedDrawingIndex == null ? '' : null;
+    return cellEditor.textBeforeCaret;
+  }
+
+  @override
+  void typeText(String text, {int delete = 0}) {
+    if (textBeforeCaret == null) return;
+    if (cellEditor.editing) {
+      cellEditor.type(text, delete: delete);
+    } else if (text.isNotEmpty) {
+      beginCellEdit(initial: text, replace: true);
+    }
   }
 
   void _replaceCellEditorSelection(String insert) {
@@ -16853,68 +17975,352 @@ class SheetEditorController extends OfficeController {
     );
   }
 
+  /// Writes [rows] from the first selected cell on, or, if the selection is a
+  /// multiple of them, into all of it. [formulas] keeps formulas and formats,
+  /// otherwise only the values are written. Cells that were [moved] keep their
+  /// references. Rows that the filter hides are passed over.
   void _pasteSheetCells(
     List<List<OfficeClipboardCell>> rows, {
     required bool formulas,
+    SmlWorkbook? from,
+    bool moved = false,
   }) {
-    if (rows.isEmpty) {
-      return;
-    }
-    final int originC = selection.range.start.col < selection.range.end.col
-        ? selection.range.start.col
-        : selection.range.end.col;
-    final int originR = selection.range.start.row < selection.range.end.row
-        ? selection.range.start.row
-        : selection.range.end.row;
-    commands.beginBatch();
-    for (int r = 0; r < rows.length; r++) {
-      for (int c = 0; c < rows[r].length; c++) {
-        final OfficeClipboardCell snap = rows[r][c];
-        final SmlCell cell = sheet.cell(SmlCellRef(originC + c, originR + r));
-        final Object? prevValue = cell.value;
-        final String? prevFormula = cell.formula;
-        final SmlCellType prevType = cell.type;
-        commands.commit(
-          _CallbackCommand(
-            executeFn: () {
-              if (formulas && snap.formula != null) {
-                cell.formula = snap.formula;
-                cell.type = snap.type;
-                cell.value = snap.value;
-              } else {
-                _applyCellText(cell, snap.text);
-              }
-            },
-            undoFn: () {
-              cell.value = prevValue;
-              cell.formula = prevFormula;
-              cell.type = prevType;
-            },
-          ),
-        );
+    final width = rows.fold(0, (width, row) => math.max(width, row.length));
+    if (width == 0) return;
+    final range = selection.range;
+    var height = range.maxRow - range.minRow + 1;
+    var columns = range.maxCol - range.minCol + 1;
+    // Whole rows and columns are filled as far as the sheet is used.
+    final used = sheet.usedExtent();
+    if (height == SmlWorksheet.excelRowCount) height = used.row + 1;
+    if (columns == SmlWorksheet.excelColumnCount) columns = used.col + 1;
+    final targetRows = <int>[
+      for (var row = range.minRow; row < range.minRow + height; row++)
+        if (!_isFilteredOut(row)) row,
+    ];
+    if (targetRows.isEmpty) return;
+    if (targetRows.length < rows.length ||
+        targetRows.length % rows.length != 0 ||
+        columns % width != 0) {
+      columns = width;
+      while (targetRows.length > rows.length) {
+        targetRows.removeLast();
+      }
+      for (
+        var row = targetRows.last + 1;
+        targetRows.length < rows.length && row < SmlWorksheet.excelRowCount;
+        row++
+      ) {
+        if (!_isFilteredOut(row)) targetRows.add(row);
       }
     }
-    commands.endBatch();
-    recalculateWorkbook();
+    columns = math.min(columns, SmlWorksheet.excelColumnCount - range.minCol);
+    String? error;
+    void write(SmlWorksheet target) {
+      for (final (r, row) in targetRows.indexed) {
+        final cells = rows[r % rows.length];
+        for (var c = 0; c < columns; c++) {
+          if (c % width >= cells.length) continue;
+          final ref = SmlCellRef(range.minCol + c, row);
+          if (target.isCovered(ref.col, ref.row)) continue;
+          final cell = cells[c % width];
+          final into = target.cell(ref);
+          final problem = _cellInputError(
+            target,
+            into,
+            cell.source?.asString ?? cell.text,
+            // A copied number is not read again as text of this region.
+            known: cell.source == null ? null : (cell.source!.value,),
+          );
+          if (problem != null) {
+            error ??= problem;
+          } else {
+            _pasteSheetCell(
+              target,
+              into,
+              cell,
+              formulas: formulas,
+              from: from,
+              moved: moved,
+            );
+          }
+        }
+      }
+    }
+
+    final last = SmlCellRef(range.minCol + columns - 1, targetRows.last);
+    final target = sheet;
+    if (_growingTable(target, SmlRange(range.start, last))
+        case (final table, final next)?) {
+      _commitTables(target, () {
+        write(target);
+        if (error == null) _growTable(target, table, next);
+      });
+    } else {
+      _mutateSheetGrid(write);
+    }
+    lastValidationError = error;
+    selection
+      ..selectCell(range.start)
+      ..extendTo(last);
     notifyListeners();
   }
 
-  void _pasteSheetTsv(String text, {required bool formulas}) {
-    final List<List<String>> rows = OfficeClipboardPayload.parseTsv(text);
-    if (rows.isEmpty) {
+  void _pasteSheetCell(
+    SmlWorksheet target,
+    SmlCell into,
+    OfficeClipboardCell cell, {
+    required bool formulas,
+    SmlWorkbook? from,
+    bool moved = false,
+  }) {
+    final source = cell.source;
+    if (source == null) {
+      FormulaEvaluator.applyInput(workbook, target, into, cell.text);
       return;
     }
-    _pasteSheetCells(<List<OfficeClipboardCell>>[
-      for (final List<String> row in rows)
-        <OfficeClipboardCell>[
-          for (final String cell in row)
-            OfficeClipboardCell(
-              text: cell,
-              value: cell,
-              type: SmlCellType.string,
-            ),
-        ],
-    ], formulas: formulas);
+    if (source.formula case final formula? when formulas) {
+      final shifted = moved
+          ? formula
+          : FormulaRefShift.shift(
+              formula,
+              rows: into.ref.row - source.ref.row,
+              columns: into.ref.col - source.ref.col,
+            );
+      FormulaEvaluator.applyInput(
+        workbook,
+        target,
+        into,
+        shifted.startsWith('=') ? shifted : '=$shifted',
+      );
+    } else {
+      // Ends the array of a formula that was here.
+      FormulaEvaluator.applyInput(workbook, target, into, '');
+      final value = source.value;
+      into
+        ..value = value
+        ..type = source.type != SmlCellType.formula
+            ? source.type
+            : value is bool
+            ? SmlCellType.boolean
+            : value is num
+            ? SmlCellType.number
+            : SmlCellType.string
+        ..sourceRichString = formulas ? source.sourceRichString : null;
+    }
+    // Cells of a protected sheet keep their format, unless it allows others,
+    // and always their lock.
+    final protection = target.protection;
+    if (!formulas || protection != null && !protection.allows('formatCells')) {
+      return;
+    }
+    final locked = into.locked;
+    into.assignFormat(source);
+    if (protection?.enabled ?? false) into.locked = locked;
+    if (from == null || identical(from, workbook)) return;
+    // The number of a style means something else in another workbook.
+    into
+      ..styleIndex = (workbook.styles ??= SmlStyleSheet()).xfFor(
+        numFmtCode: from.styles?.numberFormatCodeAt(source.styleIndex),
+        align: source.horizontalAlign,
+        fillRgb: source.fillRgb,
+        fillColorExplicit: source.hasExplicitFillColorEdit,
+        fontRgb: source.fontRgb,
+        fontColorExplicit: source.hasExplicitFontColorEdit,
+        bold: source.fontBold,
+        size: source.fontSize,
+        fontFamily: source.fontFamily,
+        wrapText: source.wrapText,
+        italic: source.fontItalic,
+      )
+      ..hasExplicitStyleIndex = true;
+  }
+
+  /// Fills the selection with its first row, or with its first column if
+  /// [right]. A single row or column takes the cells before it.
+  void fillSelection({bool right = false}) {
+    if (!config.allowsMutation || cellEditor.editing) return;
+    selectedDrawingIndex = null;
+    final range = selection.range;
+    final single = right
+        ? range.minCol == range.maxCol
+        : range.minRow == range.maxRow;
+    var row = range.minRow;
+    var col = range.minCol;
+    if (single && right) col--;
+    if (single && !right) {
+      row--;
+      while (row >= 0 && _isFilteredOut(row)) {
+        row--;
+      }
+    }
+    if (row < 0 || col < 0) return;
+    while (row < range.maxRow && _isFilteredOut(row)) {
+      row++;
+    }
+    final used = sheet.usedExtent();
+    final lastRow = right
+        ? range.maxRow == SmlWorksheet.excelRowCount - 1
+              ? used.row
+              : range.maxRow
+        : row;
+    final lastCol = right
+        ? col
+        : range.maxCol == SmlWorksheet.excelColumnCount - 1
+        ? used.col
+        : range.maxCol;
+    OfficeClipboardCell source(int c, int r) {
+      final ref = SmlCellRef(c, r);
+      return OfficeClipboardCell(
+        source: sheet.cellOrNull(ref)?.copy() ?? SmlCell(ref: ref),
+      );
+    }
+
+    final cells = [
+      for (var r = row; r <= lastRow; r++)
+        if (!_isFilteredOut(r))
+          [for (var c = col; c <= lastCol; c++) source(c, r)],
+    ];
+    if (cells.isEmpty) return;
+    _pasteSheetCells(cells, formulas: true);
+  }
+
+  /// The rows of [range] that are shown. Of whole columns, those in use.
+  List<int> _filledRows(SmlRange range) {
+    final last = range.maxRow == SmlWorksheet.excelRowCount - 1
+        ? sheet.usedExtent().row
+        : range.maxRow;
+    return [
+      for (var row = range.minRow; row <= last; row++)
+        if (!_isFilteredOut(row)) row,
+    ];
+  }
+
+  List<int> _filledCols(SmlRange range) {
+    final last = range.maxCol == SmlWorksheet.excelColumnCount - 1
+        ? sheet.usedExtent().col
+        : range.maxCol;
+    return [for (var col = range.minCol; col <= last; col++) col];
+  }
+
+  /// Continues the cells of [source] into the others of [target], which is
+  /// longer to one side, as dragging the corner of a selection does.
+  void fillFrom(
+    SmlRange source,
+    SmlRange target, {
+    SmlFillMode mode = SmlFillMode.auto,
+  }) {
+    if (!config.allowsMutation || cellEditor.editing) return;
+    final down =
+        target.minCol == source.minCol && target.maxCol == source.maxCol;
+    final across =
+        target.minRow == source.minRow && target.maxRow == source.maxRow;
+    if (down == across) return;
+    selectedDrawingIndex = null;
+    final along = down ? _filledRows(target) : _filledCols(target);
+    final first = down ? source.minRow : source.minCol;
+    final last = down ? source.maxRow : source.maxCol;
+    final start = along.indexWhere((at) => at >= first);
+    if (start < 0 || along[start] > last) return;
+    String? error;
+    _mutateSheetGrid((sheet) {
+      for (final line in down ? _filledCols(source) : _filledRows(source)) {
+        SmlCellRef ref(int at) =>
+            down ? SmlCellRef(line, at) : SmlCellRef(at, line);
+        final problem = _continueCells(
+          sheet,
+          [
+            for (final at in along)
+              if (at >= first && at <= last) ref(at),
+          ],
+          [
+            for (final (i, at) in along.indexed)
+              if (at < first || at > last) (cell: ref(at), index: i - start),
+          ],
+          mode,
+        );
+        error ??= problem;
+      }
+    });
+    lastValidationError = error;
+    selection
+      ..selectCell(target.start)
+      ..extendTo(target.end);
+    notifyListeners();
+  }
+
+  /// Continues the selection down as far as the column beside it goes, or the
+  /// cells below it. False if there is nothing to go by.
+  bool fillDownBesideNeighbor() {
+    final range = selection.range;
+    bool full(int col, int row) =>
+        col >= 0 &&
+        row < SmlWorksheet.excelRowCount &&
+        (sheet.cellOrNull(SmlCellRef(col, row))?.hasContent ?? false);
+    for (final col in [range.minCol - 1, range.maxCol + 1]) {
+      var last = range.maxRow;
+      while (full(col, last + 1)) {
+        last++;
+      }
+      // Cells that are in use already are not written over.
+      for (var row = range.maxRow + 1; row <= last; row++) {
+        for (var c = range.minCol; c <= range.maxCol; c++) {
+          if (full(c, row)) last = row - 1;
+        }
+      }
+      if (last == range.maxRow) continue;
+      fillFrom(range, SmlRange(range.start, SmlCellRef(range.maxCol, last)));
+      return true;
+    }
+    return false;
+  }
+
+  /// Writes what follows the cells of [source] into [target]. Returns why it
+  /// did not, if some of them do not allow it.
+  String? _continueCells(
+    SmlWorksheet sheet,
+    List<SmlCellRef> source,
+    List<({SmlCellRef cell, int index})> target,
+    SmlFillMode mode,
+  ) {
+    String? error;
+    final series = SmlFillSeries(
+      [
+        for (final ref in source)
+          sheet.cellOrNull(ref)?.copy() ?? SmlCell(ref: ref),
+      ],
+      styles: workbook.styles,
+      locale: workbook.formulaLocale ?? Intl.getCurrentLocale(),
+      uses1904Dates: workbook.uses1904Dates,
+      mode: mode,
+    );
+    for (final (cell: ref, :index) in target) {
+      if (sheet.isCovered(ref.col, ref.row)) continue;
+      var cell = series.cellAt(index);
+      if (series.valueAt(index) case (:final value)?) {
+        cell = cell.copy()
+          ..value = value
+          ..sourceRichString = null;
+      }
+      final into = sheet.cell(ref);
+      final problem = _cellInputError(
+        sheet,
+        into,
+        cell.asString,
+        known: (cell.value,),
+      );
+      if (problem != null) {
+        error ??= problem;
+        continue;
+      }
+      _pasteSheetCell(
+        sheet,
+        into,
+        OfficeClipboardCell(source: cell),
+        formulas: true,
+      );
+    }
+    return error;
   }
 
   /// clearSelectedCells API.
@@ -16926,10 +18332,12 @@ class SheetEditorController extends OfficeController {
       deleteSelectedDrawing();
       return;
     }
+    if (_refusesChange(selection.range)) return;
     commands.beginBatch();
     for (final SmlRow row in sheet.rows.values) {
       for (final SmlCell cell in row.cells.values) {
         if (selection.contains(cell.ref) &&
+            !_isFilteredOut(cell.ref.row) &&
             (cell.value != null || cell.formula != null)) {
           _clearCell(cell);
         }
@@ -16944,69 +18352,176 @@ class SheetEditorController extends OfficeController {
     notifyListeners();
   }
 
-  /// insertSheetRows API.
-  void insertSheetRows({required bool after, int? index, int count = 1}) {
-    if (!config.allowsMutation || count <= 0) {
-      return;
-    }
-    final SmlRange range = selection.range;
-    final int minRow = range.start.row < range.end.row
-        ? range.start.row
-        : range.end.row;
-    final int maxRow = range.start.row > range.end.row
-        ? range.start.row
-        : range.end.row;
-    final int at = index ?? (after ? maxRow + 1 : minRow);
-    _mutateSheetGrid((SmlWorksheet target) => target.insertRows(at, count));
-    selection.selectCell(SmlCellRef(selection.focus.col, at.clamp(0, 1048575)));
+  /// Inserts as many rows as are selected, or [count], before the selection,
+  /// or [after] it, or before [index].
+  void insertSheetRows({required bool after, int? index, int? count}) {
+    final range = selection.range;
+    _changeStructure(
+      rows: true,
+      at: index ?? (after ? range.maxRow + 1 : range.minRow),
+      count: count ?? (index != null ? 1 : range.maxRow - range.minRow + 1),
+    );
+  }
+
+  /// Inserts as many columns as are selected, or [count], before the
+  /// selection, or [after] it, or before [index].
+  void insertSheetCols({required bool after, int? index, int? count}) {
+    final range = selection.range;
+    _changeStructure(
+      rows: false,
+      at: index ?? (after ? range.maxCol + 1 : range.minCol),
+      count: count ?? (index != null ? 1 : range.maxCol - range.minCol + 1),
+    );
+  }
+
+  /// Deletes the selected rows, or [count] from [index] on. Selected rows that
+  /// the filter hides stay.
+  void deleteSheetRows({int? index, int? count}) {
+    final range = selection.range;
+    final at = index ?? range.minRow;
+    final rows = count ?? (index != null ? 1 : range.maxRow - range.minRow + 1);
+    _changeStructure(
+      rows: true,
+      at: at,
+      count: rows,
+      delete: true,
+      kept: [
+        if (index == null)
+          for (final row in {
+            for (final SmlAutoFilter(:range) in sheet.filters)
+              for (
+                var row = math.max(at, range.minRow);
+                row <= math.min(at + rows - 1, range.maxRow);
+                row++
+              )
+                row,
+          }.toList()..sort())
+            if (_isFilteredOut(row)) row,
+      ],
+    );
+  }
+
+  /// Deletes the selected columns, or [count] from [index] on.
+  void deleteSheetCols({int? index, int? count}) {
+    final range = selection.range;
+    _changeStructure(
+      rows: false,
+      at: index ?? range.minCol,
+      count: count ?? (index != null ? 1 : range.maxCol - range.minCol + 1),
+      delete: true,
+    );
+  }
+
+  /// Inserts or deletes rows or columns with everything that refers to them.
+  void _refuseProtected() {
+    lastValidationError = protectedMessage;
     notifyListeners();
   }
 
-  /// insertSheetCols API.
-  void insertSheetCols({required bool after, int? index, int count = 1}) {
-    if (!config.allowsMutation || count <= 0) {
-      return;
-    }
-    final SmlRange range = selection.range;
-    final int minCol = range.start.col < range.end.col
-        ? range.start.col
-        : range.end.col;
-    final int maxCol = range.start.col > range.end.col
-        ? range.start.col
-        : range.end.col;
-    final int at = index ?? (after ? maxCol + 1 : minCol);
-    _mutateSheetGrid((SmlWorksheet target) => target.insertCols(at, count));
-    selection.selectCell(SmlCellRef(at.clamp(0, 16383), selection.focus.row));
-    notifyListeners();
+  /// Refuses [action] if the sheet is protected and does not allow it.
+  bool _protectionForbids(String action) {
+    if (sheet.protection?.allows(action) ?? true) return false;
+    _refuseProtected();
+    return true;
   }
 
-  /// deleteSheetRows API.
-  void deleteSheetRows({int? index, int count = 1}) {
-    if (!config.allowsMutation || count <= 0) {
-      return;
-    }
-    final SmlRange range = selection.range;
-    final int minRow = range.start.row < range.end.row
-        ? range.start.row
-        : range.end.row;
-    final int at = index ?? minRow;
-    _mutateSheetGrid((SmlWorksheet target) => target.deleteRows(at, count));
-    selection.selectCell(SmlCellRef(selection.focus.col, at.clamp(0, 1048575)));
-    notifyListeners();
+  bool get _allowsObjects =>
+      config.allowsMutation && sheet.protection?.protectsObjects != true;
+
+  /// Refuses changes of pictures, charts and comments if they are protected.
+  bool _refusesObjects() {
+    if (!config.allowsMutation) return true;
+    if (_allowsObjects) return false;
+    _refuseProtected();
+    return true;
   }
 
-  /// deleteSheetCols API.
-  void deleteSheetCols({int? index, int count = 1}) {
-    if (!config.allowsMutation || count <= 0) {
+  void _changeStructure({
+    required bool rows,
+    required int at,
+    required int count,
+    bool delete = false,
+    List<int> kept = const [],
+  }) {
+    if (!config.allowsMutation || count <= 0) return;
+    lastValidationError = null;
+    commitCellEdit();
+    if (lastValidationError != null) return;
+    final target = sheet;
+    final limit = rows
+        ? SmlWorksheet.excelRowCount
+        : SmlWorksheet.excelColumnCount;
+    if (at < 0 || at >= limit) return;
+    if (_protectionForbids(
+      '${delete ? 'delete' : 'insert'}${rows ? 'Rows' : 'Columns'}',
+    )) {
       return;
     }
-    final SmlRange range = selection.range;
-    final int minCol = range.start.col < range.end.col
-        ? range.start.col
-        : range.end.col;
-    final int at = index ?? minCol;
-    _mutateSheetGrid((SmlWorksheet target) => target.deleteCols(at, count));
-    selection.selectCell(SmlCellRef(at.clamp(0, 16383), selection.focus.row));
+    if (delete && target.protection?.enabled == true) {
+      // Permission to delete rows is not permission to delete locked cells.
+      final locked = target.allCells.any((cell) {
+        final index = rows ? cell.ref.row : cell.ref.col;
+        return index >= at &&
+            index < at + count &&
+            !kept.contains(index) &&
+            cell.locked &&
+            cell.hasContent;
+      });
+      if (locked) return _refuseProtected();
+    }
+    // From the end on, so that the first ones do not move the others.
+    final edits = <SmlStructureEdit>[];
+    var end = math.min(at + count, limit);
+    for (final stop in [...kept.reversed, at - 1]) {
+      if (end > stop + 1) {
+        edits.add(
+          SmlStructureEdit(
+            workbook,
+            target,
+            rows: rows,
+            at: stop + 1,
+            count: end - stop - 1,
+            delete: delete,
+          ),
+        );
+      }
+      end = stop;
+    }
+    if (edits.isEmpty) return;
+    void run(Iterable<SmlStructureEdit> steps, {required bool undo}) {
+      final done = <SmlStructureEdit>[];
+      try {
+        for (final step in steps) {
+          undo ? step.undo() : step.apply();
+          done.add(step);
+        }
+      } on SmlStructureError {
+        for (final step in done.reversed) {
+          step.undo();
+        }
+        rethrow;
+      }
+      recalculateWorkbook();
+    }
+
+    try {
+      commands.commit(
+        _CallbackCommand(
+          executeFn: () => run(edits, undo: false),
+          undoFn: () => run(edits.reversed, undo: true),
+        ),
+      );
+    } on SmlStructureError catch (error) {
+      lastValidationError = '${error.message}';
+      notifyListeners();
+      return;
+    }
+    selectedDrawingIndex = null;
+    selection.selectCell(
+      rows
+          ? SmlCellRef(selection.focus.col, at)
+          : SmlCellRef(at, selection.focus.row),
+    );
     notifyListeners();
   }
 
@@ -17029,6 +18544,8 @@ class SheetEditorController extends OfficeController {
           recalculateWorkbook();
         },
         undoFn: () {
+          // Cells may have been created since, and later steps refer to them.
+          after = _SheetGridSnap.capture(target);
           before.restore(target);
           recalculateWorkbook();
         },
@@ -17064,7 +18581,7 @@ class SheetEditorController extends OfficeController {
     commitCellEdit();
     final SmlCell lockedCell = sheet.cell(activeCell);
     if (sheet.protection?.enabled == true && lockedCell.locked) {
-      lastValidationError = 'The sheet is protected.';
+      lastValidationError = protectedMessage;
       notifyListeners();
       return;
     }
@@ -17333,10 +18850,24 @@ class SheetEditorController extends OfficeController {
       notifyListeners();
       return;
     }
-    final Object? prevValue = cell.value;
-    final String? prevFormula = cell.formula;
-    final SmlCellType prevType = cell.type;
-    final previousWrap = cell.wrapText;
+    // Such a rule has a message, but leaves the decision to the user.
+    if (_brokenRule(target, cell, text) case final rule?
+        when rule.showErrorMessage != false) {
+      onInputProblem?.call(_ruleMessage(rule), refused: false);
+    }
+    if (text.trim().isNotEmpty && !cell.hasContent) {
+      if (_growingTable(target, SmlRange(cell.ref, cell.ref))
+          case (final table, final range)?) {
+        _commitTables(target, () {
+          FormulaEvaluator.applyInput(workbook, target, cell, text);
+          if (cell.formula == null && text.contains('\n')) cell.wrapText = true;
+          _growTable(target, table, range);
+        });
+        _fillTableColumn(target, cell);
+        return;
+      }
+    }
+    final before = cell.copy();
     commands.commit(
       _CallbackCommand(
         executeFn: () {
@@ -17344,15 +18875,42 @@ class SheetEditorController extends OfficeController {
           if (cell.formula == null && text.contains('\n')) cell.wrapText = true;
         },
         undoFn: () {
-          cell.value = prevValue;
-          cell.formula = prevFormula;
-          cell.type = prevType;
-          cell.wrapText = previousWrap;
+          cell.assign(before);
         },
       ),
     );
     recalculateWorkbook();
+    _fillTableColumn(target, cell);
     notifyListeners();
+  }
+
+  /// Copies the formula in [cell] to all rows of its table if the column has
+  /// nothing else. This is a step of its own, so that it can be undone alone.
+  void _fillTableColumn(SmlWorksheet sheet, SmlCell cell) {
+    final (row, col) = (cell.ref.row, cell.ref.col);
+    final data = _tableAt(sheet, cell.ref)?.dataRange;
+    if (cell.formula == null ||
+        cell.spillRange != null ||
+        sheet.protection?.enabled == true ||
+        data == null ||
+        !data.contains(col, row) ||
+        data.minRow == data.maxRow) {
+      return;
+    }
+    final others = [
+      for (var other = data.minRow; other <= data.maxRow; other++)
+        if (other != row) SmlCellRef(col, other),
+    ];
+    if (others.any((ref) => sheet.cellOrNull(ref)?.hasContent ?? false)) return;
+    _commitTables(
+      sheet,
+      () => _continueCells(
+        sheet,
+        [cell.ref],
+        [for (final ref in others) (cell: ref, index: ref.row - row)],
+        SmlFillMode.copy,
+      ),
+    );
   }
 
   void _clearCellEditTracking() {
@@ -17362,19 +18920,331 @@ class SheetEditorController extends OfficeController {
     _cellTextLastObserved = null;
   }
 
-  String? _cellInputError(SmlWorksheet target, SmlCell cell, String text) {
+  String? _cellInputError(
+    SmlWorksheet target,
+    SmlCell cell,
+    String text, {
+    (Object?,)? known,
+  }) {
     if (target.protection?.enabled == true && cell.locked) {
-      return 'The sheet is protected.';
+      return protectedMessage;
     }
-    return SmlAnalysis.validateInput(target, cell.ref, text);
+    final rule = _brokenRule(target, cell, text, known: known);
+    return rule == null || rule.onlyWarns ? null : _ruleMessage(rule);
   }
 
-  void _applyCellText(SmlCell cell, String text) {
-    lastValidationError = _cellInputError(sheet, cell, text);
-    if (lastValidationError != null) {
+  static String _ruleMessage(SmlDataValidation rule) =>
+      rule.error.isEmpty ? invalidMessage : rule.error;
+
+  /// The rule that [cell] would break if [text] was typed into it.
+  SmlDataValidation? _brokenRule(
+    SmlWorksheet target,
+    SmlCell cell,
+    String text, {
+    (Object?,)? known,
+  }) {
+    if (!target.activeValidations.any(
+      (rule) => rule.range.containsRef(cell.ref),
+    )) {
+      return null;
+    }
+    var value = known != null
+        ? known.$1
+        : text.trimLeft().startsWith('=')
+        ? evaluateFormula(
+            text.trim(),
+            FormulaContext(workbook: workbook, sheet: target, origin: cell.ref),
+          )
+        : readTypedCell(
+            text,
+            locale: workbook.formulaLocale ?? Intl.getCurrentLocale(),
+            uses1904Dates: workbook.uses1904Dates,
+          ).value;
+    if (value is FormulaSpill) value = value.rows.first.first;
+    return SmlValidationCheck(workbook, target).broken(cell.ref, value, text);
+  }
+
+  /// Fixes the reference at the caret in the next way, as F4 does.
+  void cycleEditReference() {
+    if (!cellEditor.editing) return;
+    final text = cellEditor.formulaBar;
+    if (!text.trimLeft().startsWith('=')) return;
+    final next = FormulaRefShift.cycle(text, cellEditor.caretIndex);
+    if (next == null) return;
+    cellEditor.replaceRange(0, text.length, next.formula);
+    cellEditor.setCaret(next.caret);
+  }
+
+  /// Starts typing today's date in the active cell, or the time.
+  void insertNow({bool time = false, DateTime? now}) {
+    final at = now ?? DateTime.now();
+    final day = DateTime.utc(at.year, at.month, at.day)
+        .difference(
+          workbook.uses1904Dates
+              ? DateTime.utc(1904)
+              : DateTime.utc(1899, 12, 30),
+        )
+        .inDays;
+    final text = writeTypedCell(
+      time ? (at.hour * 60 + at.minute) / 1440 : day,
+      locale: workbook.formulaLocale ?? Intl.getCurrentLocale(),
+      format: time ? 'hh:mm' : 'yyyy-mm-dd',
+      uses1904Dates: workbook.uses1904Dates,
+    );
+    if (cellEditor.editing) {
+      cellEditor.replaceRange(
+        cellEditor.selectionStart,
+        cellEditor.selectionEnd,
+        text,
+      );
+    } else {
+      beginCellEdit(initial: text, replace: true);
+    }
+  }
+
+  /// Writes what is typed into all selected cells, as Ctrl+Enter does.
+  void commitEditToSelection() {
+    if (!cellEditor.editing) return;
+    final text = cellEditor.formulaBar;
+    final origin = _cellEditCell?.ref ?? activeCell;
+    final target = _cellEditSheet ?? sheet;
+    final range = selection.range;
+    if (range.isSingleCell || !identical(target, sheet)) {
+      commitPendingEdits();
       return;
     }
-    FormulaEvaluator.applyInput(workbook, sheet, cell, text);
+    final used = sheet.usedExtent();
+    final cells = <(SmlCellRef, String)>[
+      for (
+        var row = range.minRow;
+        row <=
+            (selection.isFullColumnSelection
+                ? math.max(used.row, origin.row)
+                : range.maxRow);
+        row++
+      )
+        for (
+          var col = range.minCol;
+          col <=
+              (selection.isFullRowSelection
+                  ? math.max(used.col, origin.col)
+                  : range.maxCol);
+          col++
+        )
+          if (!target.isCovered(col, row) && !_isFilteredOut(row))
+            (
+              SmlCellRef(col, row),
+              text.trimLeft().startsWith('=')
+                  ? FormulaRefShift.shift(
+                      text,
+                      rows: row - origin.row,
+                      columns: col - origin.col,
+                    )
+                  : text,
+            ),
+    ];
+    for (final (ref, text) in cells) {
+      final problem = _cellInputError(
+        target,
+        target.cellOrNull(ref) ?? SmlCell(ref: ref),
+        text,
+      );
+      if (problem != null) {
+        // Nothing is written, and the draft can be corrected.
+        lastValidationError = problem;
+        notifyListeners();
+        return;
+      }
+    }
+    cancelCellEdit();
+    lastValidationError = null;
+    _mutateSheetGrid((sheet) {
+      for (final (ref, text) in cells) {
+        final cell = sheet.cell(ref);
+        FormulaEvaluator.applyInput(workbook, sheet, cell, text);
+        if (cell.formula == null && text.contains('\n')) cell.wrapText = true;
+      }
+    });
+    notifyListeners();
+  }
+
+  /// Puts [function], such as `SUM`, below or beside the numbers that it is
+  /// about. For a single cell, that is the block of numbers above it or before
+  /// it, and the formula can still be changed. For a selection, each of its
+  /// columns gets a result, in its last row if that is empty.
+  void insertTotals([String function = 'SUM']) {
+    if (!config.allowsMutation) return;
+    commitPendingEdits();
+    bool number(int col, int row) {
+      if (col < 0 || row < 0) return false;
+      final cell = sheet.cellOrNull(SmlCellRef(col, row));
+      return cell != null &&
+          (function == 'COUNTA'
+              ? cell.hasContent
+              : FormulaEvaluator.evaluateCell(workbook, sheet, cell) is num);
+    }
+
+    String call(int c0, int r0, int c1, int r1) {
+      final (first, last) = (SmlCellRef(c0, r0).a1, SmlCellRef(c1, r1).a1);
+      return '=$function(${first == last ? first : '$first:$last'})';
+    }
+
+    final range = selection.range;
+    if (range.isSingleCell) {
+      final SmlCellRef(:col, :row) = activeCell;
+      // A gap between the numbers and the total is common.
+      var bottom = row - 1;
+      while (bottom >= 0 && row - bottom < 3 && !number(col, bottom)) {
+        bottom--;
+      }
+      if (number(col, bottom)) {
+        var top = bottom;
+        while (number(col, top - 1)) {
+          top--;
+        }
+        beginCellEdit(initial: call(col, top, col, row - 1), replace: true);
+        return;
+      }
+      var left = col;
+      while (number(left - 1, row)) {
+        left--;
+      }
+      final text = left == col ? '=$function()' : call(left, row, col - 1, row);
+      beginCellEdit(
+        initial: text,
+        replace: true,
+        caret: left == col ? text.length - 1 : null,
+      );
+      return;
+    }
+    final used = sheet.usedExtent();
+    final bottom = math.min(range.maxRow, used.row);
+    final right = math.min(range.maxCol, used.col);
+    final empty = [
+      for (var col = range.minCol; col <= right; col++)
+        if (sheet.cellOrNull(SmlCellRef(col, range.maxRow))?.hasContent ??
+            false)
+          col,
+    ].isEmpty;
+    // A single row of numbers is added up at its end.
+    final across = range.minRow == range.maxRow;
+    final results = <SmlCellRef, String>{};
+    if (across) {
+      final gap =
+          !(sheet
+                  .cellOrNull(SmlCellRef(range.maxCol, range.maxRow))
+                  ?.hasContent ??
+              false);
+      final at = gap ? range.maxCol : range.maxCol + 1;
+      if (at < SmlWorksheet.excelColumnCount) {
+        results[SmlCellRef(at, range.minRow)] = call(
+          range.minCol,
+          range.minRow,
+          at - 1,
+          range.minRow,
+        );
+      }
+    } else {
+      final row = empty && !selection.isFullColumnSelection
+          ? range.maxRow
+          : bottom + 1;
+      for (var col = range.minCol; col <= right; col++) {
+        if (row > range.minRow && row < SmlWorksheet.excelRowCount) {
+          if ([
+            for (var r = range.minRow; r < row; r++)
+              if (number(col, r)) r,
+          ].isNotEmpty) {
+            results[SmlCellRef(col, row)] = call(
+              col,
+              range.minRow,
+              col,
+              row - 1,
+            );
+          }
+        }
+      }
+    }
+    if (results.isEmpty) return;
+    for (final MapEntry(key: ref, value: text) in results.entries) {
+      final cell = sheet.cellOrNull(ref) ?? SmlCell(ref: ref);
+      if (cell.hasContent || _cellInputError(sheet, cell, text) != null) {
+        // Never write over something the user did not select.
+        lastValidationError =
+            _cellInputError(sheet, cell, text) ?? occupiedMessage;
+        notifyListeners();
+        return;
+      }
+    }
+    _mutateSheetGrid((sheet) {
+      for (final MapEntry(key: ref, value: text) in results.entries) {
+        FormulaEvaluator.applyInput(workbook, sheet, sheet.cell(ref), text);
+      }
+    });
+    notifyListeners();
+  }
+
+  /// Whether a protected sheet keeps the content of [range] from changing.
+  bool _refusesChange(SmlRange range) {
+    if (sheet.protection?.enabled != true ||
+        !sheet.allCells.any(
+          (cell) =>
+              cell.locked && cell.hasContent && range.containsRef(cell.ref),
+        )) {
+      return false;
+    }
+    _refuseProtected();
+    return true;
+  }
+
+  /// What the selected cells hold: how many have content, how many of those
+  /// are numbers, and the sum of these. Null for a single cell.
+  ({int filled, int numbers, num sum})? get selectionSummary {
+    final range = selection.range;
+    final merge = sheet.mergeAt(range.minCol, range.minRow);
+    if (range.isSingleCell ||
+        merge != null && merge.c1 >= range.maxCol && merge.r1 >= range.maxRow) {
+      return null;
+    }
+    final key = (contentRevision, sheet, selectionAddress);
+    if (key == _summaryKey) return _summary;
+    var filled = 0;
+    var numbers = 0;
+    num sum = 0;
+    for (final ref in FormulaContext.scanStoredCells(sheet, range, () {})) {
+      if (sheet.isRowHidden(ref.row)) continue;
+      final value = FormulaEvaluator.evaluateCell(
+        workbook,
+        sheet,
+        sheet.cellOrNull(ref)!,
+      );
+      if (value == null || value == '') continue;
+      filled++;
+      if (value is num) {
+        numbers++;
+        sum += value;
+      }
+    }
+    _summaryKey = key;
+    return _summary = (filled: filled, numbers: numbers, sum: sum);
+  }
+
+  Object? _summaryKey;
+  ({int filled, int numbers, num sum})? _summary;
+
+  /// [value] as the active cell would show it.
+  String formatLikeActiveCell(num value) {
+    final cell = sheet.cellOrNull(activeCell);
+    return _formatDisplayedValue(value, cell?.styleIndex ?? 0);
+  }
+
+  /// What the list of [cell] offers, or nothing if it has none.
+  List<String> validationItems(SmlCellRef cell) {
+    final check = SmlValidationCheck(workbook, sheet);
+    return [
+      for (final rule in sheet.activeValidations)
+        if (rule.kind == SmlValidationKind.list && rule.range.containsRef(cell))
+          ...check.items(rule, cell, label: cellDisplayText),
+    ];
   }
 
   @override
@@ -17423,12 +19293,39 @@ class SheetEditorController extends OfficeController {
   @override
   /// applyReplace API.
   int applyReplace(OfficeFindOptions options, {OfficeFindHit? only}) {
-    final int count = OfficeFind.replaceWorkbook(workbook, options, only: only);
-    if (count > 0) {
-      recalculateWorkbook();
-      notifyListeners();
+    if (!config.allowsMutation) return 0;
+    commitPendingEdits();
+    String? error;
+    final edits = OfficeFind.workbookReplacements(workbook, options, only: only)
+      ..removeWhere((edit) {
+        final problem = _cellInputError(edit.sheet, edit.cell, edit.text);
+        error ??= problem;
+        return problem != null;
+      });
+    lastValidationError = error;
+    if (edits.isEmpty) {
+      if (error != null) notifyListeners();
+      return 0;
     }
-    return count;
+    final before = [for (final edit in edits) edit.cell.copy()];
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          for (final (:sheet, :cell, :text) in edits) {
+            FormulaEvaluator.applyInput(workbook, sheet, cell, text);
+          }
+          recalculateWorkbook();
+        },
+        undoFn: () {
+          for (final (index, edit) in edits.indexed) {
+            edit.cell.assign(before[index]);
+          }
+          recalculateWorkbook();
+        },
+      ),
+    );
+    notifyListeners();
+    return edits.length;
   }
 
   @override
@@ -17472,81 +19369,251 @@ class SheetEditorController extends OfficeController {
     notifyListeners();
   }
 
-  /// sortSelection API.
-  void sortSelection({int? column, bool ascending = true}) {
+  /// The selection, or the block of cells around a single selected one.
+  SmlRange get _tableRange {
+    final range = selection.range;
+    if (range.minRow != range.maxRow || range.minCol != range.maxCol) {
+      return range;
+    }
+    return _tableAt(sheet, range.start)?.filterRange ??
+        SmlAnalysis.region(sheet, range.start);
+  }
+
+  /// Sorts the rows below the header of [range], or else of the selection.
+  void sortSelection({int? column, bool ascending = true, SmlRange? range}) {
     if (!config.allowsMutation) {
       return;
     }
-    final SmlRange range = selection.range;
+    commitPendingEdits();
+    final SmlRange rows = range ?? _tableRange;
     // The first selected row is the header; one body row cannot move.
-    if (range.maxRow - range.minRow < 2) {
+    if (rows.maxRow - rows.minRow < 2 ||
+        _protectionForbids('sort') ||
+        _refusesChange(rows)) {
       return;
     }
-    commitPendingEdits();
-    final SmlWorksheet target = sheet;
-    final before = _SheetGridSnap.capture(target);
-    _SheetGridSnap? after;
-    commands.commit(
-      _CallbackCommand(
-        executeFn: () {
-          final saved = after;
-          if (saved == null) {
-            SmlAnalysis.sort(target, range, <SmlSortKey>[
-              SmlSortKey(column: column ?? range.minCol, ascending: ascending),
-            ]);
-            recalculateWorkbook();
-            after = _SheetGridSnap.capture(target);
-          } else {
-            saved.restore(target);
-            recalculateWorkbook();
-          }
-        },
-        undoFn: () {
-          before.restore(target);
-          recalculateWorkbook();
-        },
-      ),
+    _mutateSheetGrid(
+      (target) => SmlAnalysis.sort(target, rows, <SmlSortKey>[
+        SmlSortKey(
+          column:
+              column ??
+              (range == null && selection.range.minCol >= rows.minCol
+                  ? selection.range.minCol
+                  : rows.minCol),
+          ascending: ascending,
+        ),
+      ]),
     );
   }
 
-  /// filterSelection API.
+  /// The filter of the table that the active cell is in, or that of the cells
+  /// outside of tables.
+  SmlAutoFilter? get activeFilter {
+    if (activeTable case final table?) {
+      return SmlTables.filterOf(sheet, table);
+    }
+    return SmlTables.filtered(sheet) == null ? sheet.autoFilter : null;
+  }
+
+  /// Puts a filter on the table that the active cell is in, on the selection,
+  /// or on the block of cells around a single selected one. With [hide] it
+  /// hides these values of a column.
   void filterSelection({int relativeCol = 0, Set<String>? hide}) {
     if (!config.allowsMutation) {
       return;
     }
-    final SmlAutoFilter filter =
-        sheet.autoFilter ?? SmlAutoFilter(range: selection.range);
-    sheet.autoFilter = filter;
-    if (hide != null) {
-      filter.hiddenValues[relativeCol] = hide;
+    commitPendingEdits();
+    if (activeFilter == null) {
+      final table = activeTable;
+      if (table != null && !table.headerRow || _refusesOverwrite()) return;
+      final range = _tableRange;
+      _commitFilter((target) {
+        if (table != null) {
+          SmlTables.addFilter(target, table);
+        } else {
+          SmlTables.filterRange(target, range);
+        }
+      });
     }
-    recalculateWorkbook();
+    if (hide != null) hideFilterValues(relativeCol, hide);
+  }
+
+  /// Hides the rows with [values] in a column of [filter], or of
+  /// [activeFilter], and shows others.
+  void hideFilterValues(
+    int relativeCol,
+    Set<String> values, {
+    SmlAutoFilter? filter,
+  }) {
+    final own = filter ?? activeFilter ?? sheet.autoFilter;
+    if (!config.allowsMutation ||
+        own == null ||
+        _protectionForbids('autoFilter')) {
+      return;
+    }
+    _commitFilter((target) => own.hideValues(target, relativeCol, values));
+  }
+
+  /// Takes away [activeFilter] and shows the rows that it hides.
+  void clearFilter() {
+    final own = activeFilter ?? sheet.autoFilter;
+    if (!config.allowsMutation || own == null || _refusesOverwrite()) return;
+    _commitFilter((target) => SmlTables.removeFilter(target, own));
+  }
+
+  /// Changes the filter as one step that can be undone.
+  void _commitFilter(void Function(SmlWorksheet sheet) change) {
+    final target = sheet;
+    final filters = _FiltersSnap(target);
+    final rows = {...target.hiddenRows};
+    final tables = [for (final table in target.tables) table.hadFilter];
+    void restore() {
+      filters.restore();
+      for (final (index, had) in tables.indexed) {
+        target.tables[index].hadFilter = had;
+      }
+      target.hiddenRows
+        ..clear()
+        ..addAll(rows);
+      recalculateWorkbook();
+    }
+
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          change(target);
+          recalculateWorkbook();
+        },
+        undoFn: restore,
+      ),
+    );
     notifyListeners();
   }
 
-  /// clearFilter API.
-  void clearFilter() {
-    sheet.autoFilter = null;
-    recalculateWorkbook();
+  /// Changes [list] of the workbook as one step that can be undone.
+  void _commitList<T>(List<T> list, void Function(List<T> list) change) {
+    final before = [...list];
+    List<T>? after;
+    void write(List<T> items) => list
+      ..clear()
+      ..addAll(items);
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          if (after case final after?) return write(after);
+          change(list);
+          after = [...list];
+        },
+        undoFn: () => write(before),
+      ),
+    );
     notifyListeners();
   }
 
   /// addValidation API.
   void addValidation(SmlDataValidation rule) {
-    if (!config.allowsMutation) {
+    if (!config.allowsMutation || _refusesOverwrite()) {
       return;
     }
-    sheet.validations.add(rule);
+    _commitList(sheet.validations, (rules) => rules.add(rule));
+  }
+
+  /// The rule for input into [cell], if there is one.
+  SmlDataValidation? validationAt(SmlCellRef cell) {
+    for (final rule in sheet.activeValidations) {
+      if (rule.range.containsRef(cell)) return rule;
+    }
+    return null;
+  }
+
+  /// Makes [rule] the only one for the selected cells, or lets them take
+  /// anything. The range of [rule] does not matter.
+  void setValidation(SmlDataValidation? rule) {
+    if (!config.allowsMutation) return;
+    commitPendingEdits();
+    if (_refusesOverwrite()) return;
+    final target = sheet;
+    final range = selection.range;
+    final before = (
+      [...target.validations],
+      [...target.importedExtendedValidations],
+      target.replacesExtendedValidations,
+    );
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () => target.setValidation(range, rule),
+        undoFn: () {
+          target.validations
+            ..clear()
+            ..addAll(before.$1);
+          target.importedExtendedValidations
+            ..clear()
+            ..addAll(before.$2);
+          target.replacesExtendedValidations = before.$3;
+        },
+      ),
+    );
     notifyListeners();
+  }
+
+  /// A limit of a rule for values of [kind], as someone types it here: a
+  /// number, date or time of the region, or a formula. Null if it is none.
+  String? readValidationLimit(SmlValidationKind kind, String text) {
+    final typed = text.trim();
+    if (typed.startsWith('=')) {
+      final formula = typed.substring(1).trim();
+      try {
+        parseFormula(formula);
+        return formula;
+      } on Object {
+        return null;
+      }
+    }
+    final value = readTypedCell(
+      typed,
+      locale: workbook.formulaLocale ?? Intl.getCurrentLocale(),
+      uses1904Dates: workbook.uses1904Dates,
+    ).value;
+    if (value is! num) return null;
+    final whole = value == value.truncateToDouble();
+    if (!whole &&
+        (kind == SmlValidationKind.whole ||
+            kind == SmlValidationKind.textLength)) {
+      return null;
+    }
+    return whole ? value.toStringAsFixed(0) : '$value';
+  }
+
+  /// [limit] of a rule for values of [kind], as [readValidationLimit] reads it.
+  String validationLimitText(SmlValidationKind kind, String limit) {
+    if (limit.trim().isEmpty) return '';
+    final number =
+        double.tryParse(limit) ??
+        (kind == SmlValidationKind.date
+            ? SmlDataValidation.dateSerial(limit)
+            : null);
+    if (number == null) return limit.startsWith('=') ? limit : '=$limit';
+    return writeTypedCell(
+      number,
+      locale: workbook.formulaLocale ?? Intl.getCurrentLocale(),
+      format: switch (kind) {
+        SmlValidationKind.date => 'yyyy-mm-dd',
+        SmlValidationKind.time => 'h:mm:ss',
+        _ => 'General',
+      },
+      uses1904Dates: workbook.uses1904Dates,
+    );
   }
 
   /// addConditionalFormat API.
   void addConditionalFormat(SmlConditionalRule rule) {
-    if (!config.allowsMutation) {
+    if (!config.allowsMutation || _protectionForbids('formatCells')) {
       return;
     }
-    sheet.conditionalFormats.add(rule);
-    SmlAnalysis.applyConditional(sheet);
+    commands.beginBatch();
+    _commitList(sheet.conditionalFormats, (rules) => rules.add(rule));
+    _mutateSheetGrid(SmlAnalysis.applyConditional);
+    commands.endBatch();
     notifyListeners();
   }
 
@@ -17557,14 +19624,15 @@ class SheetEditorController extends OfficeController {
     }
     final String sheetTitle = sheetName ?? sheet.name;
     final SmlRange chosen = range ?? selection.range;
-    workbook.namedRanges.removeWhere(
-      (SmlNamedRange existing) =>
-          existing.name.toLowerCase() == name.toLowerCase(),
+    _commitList(
+      workbook.namedRanges,
+      (names) => names
+        ..removeWhere(
+          (existing) => existing.name.toLowerCase() == name.toLowerCase(),
+        )
+        ..add(SmlNamedRange(name: name, sheetName: sheetTitle, range: chosen)),
     );
-    workbook.namedRanges.add(
-      SmlNamedRange(name: name, sheetName: sheetTitle, range: chosen),
-    );
-    notifyListeners();
+    recalculateWorkbook();
   }
 
   /// setPrintArea API.
@@ -17572,19 +19640,30 @@ class SheetEditorController extends OfficeController {
     if (!config.allowsMutation) {
       return;
     }
-    sheet.printArea = range ?? selection.range;
+    final target = sheet;
+    final before = target.printArea;
+    final after = range ?? selection.range;
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () => target.printArea = after,
+        undoFn: () => target.printArea = before,
+      ),
+    );
     notifyListeners();
   }
 
-  /// removeDuplicatesInSelection API.
+  /// Removes the rows of the selection that repeat an earlier one, below its
+  /// header, and moves up the others. Returns how many there were.
   int removeDuplicatesInSelection() {
     if (!config.allowsMutation) {
       return 0;
     }
-    final int removed = SmlAnalysis.removeDuplicates(sheet, selection.range);
+    commitPendingEdits();
+    if (_refusesOverwrite()) return 0;
+    final SmlRange range = _tableRange;
+    final int removed = SmlAnalysis.duplicateRows(sheet, range).length;
     if (removed > 0) {
-      recalculateWorkbook();
-      notifyListeners();
+      _mutateSheetGrid((target) => SmlAnalysis.removeDuplicates(target, range));
     }
     return removed;
   }
@@ -17595,15 +19674,16 @@ class SheetEditorController extends OfficeController {
     SmlCellRef? ref,
     String author = 'CrispOffice',
   }) {
-    if (!config.allowsMutation) {
+    if (_refusesObjects()) {
       return;
     }
     final SmlCellRef at = ref ?? activeCell;
-    sheet.comments.removeWhere((SmlComment c) => c.ref.a1 == at.a1);
-    if (text.isNotEmpty) {
-      sheet.comments.add(SmlComment(ref: at, text: text, author: author));
-    }
-    notifyListeners();
+    _commitList(sheet.comments, (comments) {
+      comments.removeWhere((comment) => comment.ref.a1 == at.a1);
+      if (text.isNotEmpty) {
+        comments.add(SmlComment(ref: at, text: text, author: author));
+      }
+    });
   }
 
   /// protectSheet API.
@@ -17612,17 +19692,45 @@ class SheetEditorController extends OfficeController {
       return;
     }
     if (!enabled) {
-      final String current = sheet.protection?.password ?? '';
-      if (current.isNotEmpty && current != password) {
+      final protection = sheet.protection;
+      if (protection != null && protection.isPassword(password) != true) {
         lastValidationError = 'Incorrect password.';
         notifyListeners();
         return;
       }
-      sheet.protection = SmlSheetProtection(enabled: false, password: '');
-      notifyListeners();
+      removeSheetProtection();
       return;
     }
-    sheet.protection = SmlSheetProtection(enabled: true, password: password);
+    setSheetProtection(SmlSheetProtection.withPassword(password));
+  }
+
+  /// Takes the protection off. The caller has made sure that it has no password,
+  /// or asked for it: see [SmlSheetProtection.isPassword].
+  void removeSheetProtection() {
+    if (!config.allowsMutation || sheet.protection?.enabled != true) return;
+    _commitProtection(SmlSheetProtection(enabled: false));
+  }
+
+  /// Protects the sheet with a [protection] that was made before, because
+  /// hashing a password takes a while.
+  void setSheetProtection(SmlSheetProtection protection) {
+    if (!config.allowsMutation || !protection.enabled) return;
+    commitPendingEdits();
+    _commitProtection(protection);
+  }
+
+  void _commitProtection(SmlSheetProtection protection) {
+    final target = sheet;
+    final before = target.protection;
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () => target.protection = protection,
+        // Undo is no way around a password.
+        undoFn: () {
+          if (!protection.needsPassword) target.protection = before;
+        },
+      ),
+    );
     notifyListeners();
   }
 
@@ -17632,10 +19740,20 @@ class SheetEditorController extends OfficeController {
       return;
     }
     final SmlRange target = range ?? selection.range;
-    for (final SmlCellRef ref in target.cells) {
-      sheet.cell(ref).locked = locked;
-    }
+    if (sheet.protection?.enabled == true) return _refuseProtected();
+    _mutateSheetGrid((sheet) {
+      for (final SmlCellRef ref in target.cells) {
+        sheet.cell(ref).locked = locked;
+      }
+    });
     notifyListeners();
+  }
+
+  /// Commands that write many cells do not work on protected sheets.
+  bool _refusesOverwrite() {
+    if (sheet.protection?.enabled != true) return false;
+    _refuseProtected();
+    return true;
   }
 
   /// fillSeries API.
@@ -17643,8 +19761,31 @@ class SheetEditorController extends OfficeController {
     if (!config.allowsMutation) {
       return;
     }
-    SmlAnalysis.fillSeries(sheet, range ?? selection.range);
-    recalculateWorkbook();
+    commitPendingEdits();
+    final target = range ?? selection.range;
+    if (_refusesOverwrite()) return;
+    final across = target.minRow == target.maxRow;
+    _mutateSheetGrid((sheet) {
+      for (final line in across ? [target.minRow] : _filledCols(target)) {
+        final cells = [
+          if (across)
+            for (final col in _filledCols(target)) SmlCellRef(col, line)
+          else
+            for (final row in _filledRows(target)) SmlCellRef(line, row),
+        ];
+        bool full(SmlCellRef ref) => sheet.cellOrNull(ref)?.hasContent ?? false;
+        final start = cells.indexWhere(full);
+        if (start < 0) continue;
+        var end = start;
+        while (end < cells.length && full(cells[end])) {
+          end++;
+        }
+        _continueCells(sheet, cells.sublist(start, end), [
+          for (var i = end; i < cells.length; i++)
+            if (!full(cells[i])) (cell: cells[i], index: i - start),
+        ], SmlFillMode.series);
+      }
+    });
     notifyListeners();
   }
 
@@ -17658,43 +19799,442 @@ class SheetEditorController extends OfficeController {
 
   /// toggleFilterValue API.
   void toggleFilterValue(int relativeCol, String value) {
-    if (!config.allowsMutation || sheet.autoFilter == null) {
+    final filter = activeFilter ?? sheet.autoFilter;
+    if (!config.allowsMutation || filter == null) {
       return;
     }
-    final Set<String> hidden = sheet.autoFilter!.hiddenValues.putIfAbsent(
-      relativeCol,
-      () => <String>{},
-    );
-    if (hidden.contains(value)) {
-      hidden.remove(value);
-    } else {
-      hidden.add(value);
+    final hidden = filter.hiddenIn(sheet, relativeCol);
+    if (!hidden.remove(value)) hidden.add(value);
+    hideFilterValues(relativeCol, hidden, filter: filter);
+  }
+
+  /// The table that the active cell is in.
+  SmlTable? get activeTable => _tableAt(sheet, activeCell);
+
+  static SmlTable? _tableAt(SmlWorksheet sheet, SmlCellRef cell) {
+    for (final table in sheet.tables) {
+      if (table.range.containsRef(cell)) return table;
     }
-    recalculateWorkbook();
+    return null;
+  }
+
+  /// Makes a table of [range], or of the selected cells, or of the block of
+  /// cells around a single one. Without a [name] it is numbered after
+  /// [baseName]. Its first row is the header if it has only texts, or if
+  /// [headerRow] says so. Returns null if the cells cannot be a table.
+  SmlTable? addTable({
+    String? name,
+    SmlRange? range,
+    String baseName = 'Table',
+    bool? headerRow,
+  }) {
+    if (!config.allowsMutation) return null;
+    commitPendingEdits();
+    if (_refusesOverwrite()) return null;
+    var cells = range ?? _usedPart(_tableRange);
+    final header = headerRow ?? _looksLikeHeader(cells);
+    if (cells.minRow == cells.maxRow && header) {
+      cells = SmlRange(cells.start, SmlCellRef(cells.maxCol, cells.maxRow + 1));
+    }
+    final problem = SmlTables.problem(sheet, cells, header: header);
+    if (problem != null || cells.maxRow >= SmlWorksheet.excelRowCount) {
+      _refuseTable(problem);
+      return null;
+    }
+    final table = SmlTable(
+      name: name != null && SmlTables.isFreeName(workbook, name)
+          ? name
+          : SmlTables.newName(workbook, baseName),
+      range: cells,
+      headerRow: header,
+    );
+    _commitTables(sheet, () {
+      sheet.tables.add(table);
+      _settleTable(sheet, table);
+      SmlTables.addFilter(sheet, table);
+    });
+    return table;
+  }
+
+  /// Leaves out what a selection of whole rows or columns has beside its cells.
+  SmlRange _usedPart(SmlRange range) {
+    if (range.maxRow < SmlWorksheet.excelRowCount - 1 &&
+        range.maxCol < SmlWorksheet.excelColumnCount - 1) {
+      return range;
+    }
+    var (row, col) = (range.minRow, range.minCol);
+    for (final cell in sheet.allCells) {
+      if (!cell.hasContent || !range.containsRef(cell.ref)) continue;
+      row = math.max(row, cell.ref.row);
+      col = math.max(col, cell.ref.col);
+    }
+    return SmlRange(range.start, SmlCellRef(col, row));
+  }
+
+  bool _looksLikeHeader(SmlRange range) {
+    for (var col = range.minCol; col <= range.maxCol; col++) {
+      final cell = sheet.cellOrNull(SmlCellRef(col, range.minRow));
+      if (cell?.value != null && cell!.value is! String) return false;
+    }
+    return true;
+  }
+
+  /// Gives the header of [table] the texts that it needs.
+  void _settleTable(SmlWorksheet sheet, SmlTable table) {
+    SmlTables.headerTexts(
+      sheet,
+      table,
+      workbook.shownText,
+    ).forEach((col, text) => SmlTables.setHeader(sheet, table, col, text));
+    table.rememberColumns(sheet);
+  }
+
+  void _refuseTable(SmlTableProblem? problem) {
+    lastValidationError = switch (problem) {
+      SmlTableProblem.overlap => tableOverlapMessage,
+      SmlTableProblem.merged => tableMergedMessage,
+      _ => tableTooSmallMessage,
+    };
     notifyListeners();
   }
 
-  /// addTable API.
-  void addTable({String name = 'Table1', SmlRange? range}) {
-    if (!config.allowsMutation) {
+  /// Changes how [table] is called and looks. Formulas follow a new name.
+  /// False if the name is not free or no name for a table.
+  bool changeTable(SmlTable table, SmlTable Function(SmlTable copy) change) {
+    if (!config.allowsMutation || !sheet.tables.contains(table)) return false;
+    commitPendingEdits();
+    if (_refusesOverwrite()) return false;
+    final next = change(table.copy());
+    if (!SmlTables.isFreeName(workbook, next.name, table)) return false;
+    final renamed = next.name != table.name;
+    _commitTables(sheet, everySheet: renamed, () {
+      if (renamed) {
+        for (final tab in workbook.sheets) {
+          SmlTables.renameIn(tab, {table.name.toLowerCase(): next.name});
+        }
+      }
+      table.assign(next);
+      if (table.headerRow) _settleTable(sheet, table);
+    });
+    return true;
+  }
+
+  /// Adds a row with the sum of the last column below [table], or takes it away.
+  /// [label] is what its first cell says. False if there is no room.
+  bool setTableTotals(SmlTable table, bool totals, {String label = 'Total'}) {
+    if (!config.allowsMutation || !sheet.tables.contains(table)) return false;
+    if (table.totalsRow == totals) return true;
+    commitPendingEdits();
+    if (_refusesOverwrite()) return false;
+    final range = table.range;
+    final row = totals ? range.maxRow + 1 : range.maxRow;
+    final next = SmlRange(
+      range.start,
+      SmlCellRef(range.maxCol, totals ? row : row - 1),
+    );
+    if (totals) {
+      if (row >= SmlWorksheet.excelRowCount ||
+          SmlTables.problem(sheet, next, table: table) != null ||
+          [
+            for (var col = range.minCol; col <= range.maxCol; col++)
+              sheet.cellOrNull(SmlCellRef(col, row)),
+          ].any((cell) => cell?.hasContent ?? false)) {
+        lastValidationError = tableNoRoomMessage;
+        notifyListeners();
+        return false;
+      }
+    }
+    _commitTables(sheet, () {
+      table
+        ..range = next
+        ..totalsRow = totals;
+      if (!totals) {
+        for (var col = range.minCol; col <= range.maxCol; col++) {
+          final cell = sheet.cellOrNull(SmlCellRef(col, row));
+          if (cell == null) continue;
+          cell
+            ..formula = null
+            ..value = null
+            ..type = SmlCellType.string;
+        }
+        return;
+      }
+      if (range.minCol < range.maxCol) {
+        FormulaEvaluator.applyInput(
+          workbook,
+          sheet,
+          sheet.cell(SmlCellRef(range.minCol, row)),
+          label,
+        );
+      }
+      final last = table.dataRange;
+      final numbers = [
+        for (var r = last.minRow; r <= last.maxRow; r++)
+          sheet.cellOrNull(SmlCellRef(range.maxCol, r))?.value,
+      ].nonNulls;
+      // Texts are counted, as they have no sum.
+      final function = numbers.every((value) => value is num) ? 109 : 103;
+      final column = SmlTableReference.escape(
+        table.headerName(sheet, range.maxCol),
+      );
+      final above = sheet.cellOrNull(SmlCellRef(range.maxCol, row - 1));
+      FormulaEvaluator.applyInput(
+        workbook,
+        sheet,
+        sheet.cell(SmlCellRef(range.maxCol, row))
+          ..styleIndex = function == 109 ? above?.styleIndex ?? 0 : 0,
+        '=SUBTOTAL($function,${table.name}[$column])',
+      );
+    });
+    return true;
+  }
+
+  /// Turns [table] into plain cells. Formulas that refer to it get the
+  /// addresses of its cells.
+  void removeTable(SmlTable table) {
+    if (!config.allowsMutation || !sheet.tables.contains(table)) return;
+    commitPendingEdits();
+    if (_refusesOverwrite()) return;
+    _commitTables(sheet, everySheet: true, () {
+      for (final tab in workbook.sheets) {
+        for (final cell in tab.allCells) {
+          final formula = cell.formula;
+          if (formula == null) continue;
+          final plain = FormulaTables.expand(
+            formula,
+            workbook,
+            tab,
+            cell.ref,
+            only: table,
+          );
+          if (plain != formula) cell.moveFormula(plain);
+        }
+      }
+      if (SmlTables.filterOf(sheet, table) case final filter?) {
+        SmlTables.removeFilter(sheet, filter);
+      }
+      sheet.tables.remove(table);
+      for (final tab in workbook.sheets) {
+        for (final pivot in tab.pivots) {
+          if (pivot.sourceName?.toLowerCase() != table.name.toLowerCase()) {
+            continue;
+          }
+          pivot
+            ..sourceName = null
+            ..sourceSheetName = sheet.name
+            ..source = table.filterRange;
+        }
+      }
+    });
+  }
+
+  /// Runs [change], which concerns tables of [sheet], as one step to undo.
+  /// Formulas of other sheets are restored too if it changes [everySheet].
+  void _commitTables(
+    SmlWorksheet sheet,
+    void Function() change, {
+    bool everySheet = false,
+  }) {
+    final before = _TablesSnap.capture(workbook, sheet, everySheet);
+    _TablesSnap? after;
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          if (after case final after?) {
+            after.restore();
+          } else {
+            change();
+          }
+          recalculateWorkbook();
+        },
+        undoFn: () {
+          after = _TablesSnap.capture(workbook, sheet, everySheet);
+          before.restore();
+          recalculateWorkbook();
+        },
+      ),
+    );
+    notifyListeners();
+  }
+
+  /// The table that takes in [input] as its next rows or columns when something
+  /// is typed or pasted there, with its new range.
+  (SmlTable, SmlRange)? _growingTable(SmlWorksheet sheet, SmlRange input) {
+    for (final table in sheet.tables) {
+      final range = table.range;
+      final below =
+          !table.totalsRow &&
+          input.minRow > range.minRow &&
+          input.minRow <= range.maxRow + 1 &&
+          input.maxRow > range.maxRow &&
+          input.minCol >= range.minCol &&
+          input.maxCol <= range.maxCol;
+      final beside =
+          input.minCol > range.minCol &&
+          input.minCol <= range.maxCol + 1 &&
+          input.maxCol > range.maxCol &&
+          input.minRow >= range.minRow &&
+          input.maxRow <= range.maxRow;
+      if (!below && !beside) continue;
+      final next = SmlRange(
+        range.start,
+        SmlCellRef(
+          beside ? input.maxCol : range.maxCol,
+          below ? input.maxRow : range.maxRow,
+        ),
+      );
+      // Other cells there have their own meaning.
+      final added = below
+          ? SmlRange(SmlCellRef(range.minCol, range.maxRow + 1), next.end)
+          : SmlRange(SmlCellRef(range.maxCol + 1, range.minRow), next.end);
+      if (added.cells.any((ref) {
+            final other = sheet.cellOrNull(ref);
+            return !input.containsRef(ref) && (other?.hasContent ?? false);
+          }) ||
+          SmlTables.problem(
+                sheet,
+                next,
+                table: table,
+                header: table.headerRow,
+                totals: table.totalsRow,
+              ) !=
+              null) {
+        continue;
+      }
+      return (table, next);
+    }
+    return null;
+  }
+
+  /// Extends [table] to [range], with the formulas of its last row in new ones.
+  void _growTable(SmlWorksheet sheet, SmlTable table, SmlRange range) {
+    final before = table.range;
+    final filter = SmlTables.filterOf(sheet, table);
+    table.range = range;
+    if (filter != null) {
+      SmlTables.replaceFilter(
+        sheet,
+        filter,
+        filter.moved(
+          table.filterRange,
+          row: (row) => row,
+          column: (column) => column,
+        ),
+      );
+    }
+    if (range.maxCol > before.maxCol) _settleTable(sheet, table);
+    if (range.maxRow == before.maxRow || before.maxRow <= before.minRow) return;
+    for (var row = before.maxRow + 1; row <= range.maxRow; row++) {
+      for (var col = range.minCol; col <= range.maxCol; col++) {
+        final above = sheet.cellOrNull(SmlCellRef(col, before.maxRow));
+        if (above == null) continue;
+        final target = SmlCellRef(col, row);
+        final now = sheet.cellOrNull(target);
+        if (now?.hasContent ?? false) {
+          // What is typed looks like the cells above it.
+          if (now!.styleIndex == 0) {
+            final typed = now.copy();
+            now
+              ..assignFormat(above)
+              ..hyperlink = typed.hyperlink;
+          }
+          continue;
+        }
+        if (above.formula == null || above.spillRange != null) {
+          sheet.cell(target)
+            ..assignFormat(above)
+            ..hyperlink = null;
+          continue;
+        }
+        _continueCells(
+          sheet,
+          [above.ref],
+          [(cell: target, index: row - before.maxRow)],
+          SmlFillMode.copy,
+        );
+      }
+    }
+  }
+
+  /// Draws each selected row in the cell behind it, or a single column in the
+  /// cell below it. False if there are no numbers, or no room.
+  bool addSparklines([SmlSparklineKind kind = SmlSparklineKind.line]) {
+    if (!config.allowsMutation) return false;
+    commitPendingEdits();
+    if (_refusesOverwrite()) return false;
+    final range = _usedPart(_tableRange);
+    final down = range.minCol == range.maxCol;
+    final lines = [
+      if (down)
+        SmlSparkline(
+          source: range,
+          anchor: SmlCellRef(range.minCol, range.maxRow + 1),
+          kind: kind,
+        )
+      else
+        for (var row = range.minRow; row <= range.maxRow; row++)
+          SmlSparkline(
+            source: SmlRange(
+              SmlCellRef(range.minCol, row),
+              SmlCellRef(range.maxCol, row),
+            ),
+            anchor: SmlCellRef(range.maxCol + 1, row),
+            kind: kind,
+          ),
+    ]..removeWhere((line) => line.samples(sheet).isEmpty);
+    if (lines.isEmpty) {
+      lastValidationError = noNumbersMessage;
+      notifyListeners();
+      return false;
+    }
+    if (lines.any(
+      (line) =>
+          line.anchor.col >= SmlWorksheet.excelColumnCount ||
+          line.anchor.row >= SmlWorksheet.excelRowCount ||
+          (sheet.cellOrNull(line.anchor)?.hasContent ?? false),
+    )) {
+      lastValidationError = occupiedMessage;
+      notifyListeners();
+      return false;
+    }
+    _commitList(
+      sheet.sparklines,
+      (all) => all
+        ..removeWhere(
+          (old) => lines.any((line) => line.anchor.a1 == old.anchor.a1),
+        )
+        ..addAll(lines),
+    );
+    return true;
+  }
+
+  /// Whether the selected cells have sparklines.
+  bool get hasSelectedSparklines =>
+      sheet.sparklines.any((line) => selection.contains(line.anchor));
+
+  /// Takes the sparklines out of the selected cells.
+  void removeSparklines() {
+    if (!config.allowsMutation ||
+        !hasSelectedSparklines ||
+        _refusesOverwrite()) {
       return;
     }
-    sheet.tables.add(SmlTable(name: name, range: range ?? selection.range));
-    notifyListeners();
+    _commitList(
+      sheet.sparklines,
+      (all) => all.removeWhere((line) => selection.contains(line.anchor)),
+    );
   }
 
   /// addSparkline API.
   void addSparkline({SmlRange? source, SmlCellRef? anchor}) {
-    if (!config.allowsMutation) {
+    if (!config.allowsMutation || _refusesOverwrite()) {
       return;
     }
-    sheet.sparklines.add(
-      SmlSparkline(
-        source: source ?? selection.range,
-        anchor: anchor ?? activeCell,
-      ),
+    final spark = SmlSparkline(
+      source: source ?? selection.range,
+      anchor: anchor ?? activeCell,
     );
-    notifyListeners();
+    _commitList(sheet.sparklines, (sparklines) => sparklines.add(spark));
   }
 
   /// goalSeek API.
@@ -17706,12 +20246,16 @@ class SheetEditorController extends OfficeController {
     if (!config.allowsMutation) {
       return false;
     }
-    final bool ok = SmlSolver.goalSeek(
-      workbook: workbook,
-      sheet: sheet,
-      target: target,
-      changing: changing,
-      goal: goal,
+    if (_refusesOverwrite()) return false;
+    var ok = false;
+    _mutateSheetGrid(
+      (sheet) => ok = SmlSolver.goalSeek(
+        workbook: workbook,
+        sheet: sheet,
+        target: target,
+        changing: changing,
+        goal: goal,
+      ),
     );
     notifyListeners();
     return ok;
@@ -17719,34 +20263,196 @@ class SheetEditorController extends OfficeController {
 
   /// importCsv API.
   SmlRange importCsv(String csv, {SmlCellRef? origin}) {
-    final SmlRange range = SmlPowerQuery.fromCsv(
-      sheet,
-      csv,
-      origin: origin ?? activeCell,
+    final at = origin ?? activeCell;
+    var range = SmlRange(at, at);
+    if (!config.allowsMutation || _refusesOverwrite()) return range;
+    _mutateSheetGrid(
+      (sheet) => range = SmlPowerQuery.fromCsv(sheet, csv, origin: at),
     );
-    recalculateWorkbook();
     notifyListeners();
     return range;
   }
 
-  /// insertPivot API.
-  void insertPivot({
+  /// Writes [rows] of texts from the active cell on. With [typed] they are read
+  /// as if someone typed them here, but no text becomes a formula, and numbers
+  /// that would lose digits stay text, such as `00123`. False if the sheet does
+  /// not allow it, or if they do not fit.
+  bool importRows(List<List<String>> rows, {bool typed = true}) {
+    if (!config.allowsMutation || rows.isEmpty) return false;
+    commitPendingEdits();
+    if (_refusesOverwrite()) return false;
+    final at = activeCell;
+    final width = rows.fold(0, (most, row) => math.max(most, row.length));
+    if (width == 0) return false;
+    if (at.row + rows.length > SmlWorksheet.excelRowCount ||
+        at.col + width > SmlWorksheet.excelColumnCount) {
+      lastValidationError = SmlStructureError(
+        SmlStructureProblem.offSheet,
+      ).message.toString();
+      notifyListeners();
+      return false;
+    }
+    final code = RegExp(r'^\s*(?:[=+@]|0\d+\s*$)|\d{16}');
+    _mutateSheetGrid((sheet) {
+      for (final (r, row) in rows.indexed) {
+        for (final (c, text) in row.indexed) {
+          final ref = SmlCellRef(at.col + c, at.row + r);
+          if (text.isEmpty) {
+            final old = sheet.cellOrNull(ref);
+            if (old != null) {
+              FormulaEvaluator.applyInput(workbook, sheet, old, '');
+            }
+          } else if (typed && !code.hasMatch(text)) {
+            FormulaEvaluator.applyInput(workbook, sheet, sheet.cell(ref), text);
+          } else {
+            sheet.cell(ref)
+              ..formula = null
+              ..type = SmlCellType.string
+              ..value = text;
+          }
+        }
+      }
+    });
+    selection
+      ..selectCell(at)
+      ..extendTo(SmlCellRef(at.col + width - 1, at.row + rows.length - 1));
+    notifyListeners();
+    return true;
+  }
+
+  /// The pivot table that the active cell is in.
+  SmlPivotTable? get activePivot {
+    for (final pivot in sheet.pivots) {
+      if (pivot.range?.containsRef(activeCell) ?? false) return pivot;
+    }
+    return null;
+  }
+
+  /// Whether the workbook has pivot tables that can be calculated again.
+  bool get hasPivots => workbook.sheets.any(
+    (sheet) => sheet.pivots.any((pivot) => pivot.canRefresh),
+  );
+
+  /// Summarizes [source], whose first row is its header, from [origin] on or
+  /// beside it. A table is followed when it grows. Null if there is no room or
+  /// nothing to summarize.
+  SmlPivotTable? insertPivot({
     required SmlRange source,
     required int rowField,
     required int dataField,
+    int? columnField,
+    SmlPivotFunction function = SmlPivotFunction.sum,
     SmlCellRef? origin,
+    String? dataName,
+    String? totalLabel,
+    String? blankLabel,
   }) {
-    if (!config.allowsMutation) {
-      return;
-    }
-    final SmlPivotTable pivot = SmlPivotTable(
+    if (!config.allowsMutation) return null;
+    commitPendingEdits();
+    if (_refusesOverwrite()) return null;
+    final table = sheet.tables
+        .where(
+          (table) =>
+              table.filterRange.start.a1 == source.start.a1 &&
+              table.filterRange.end.a1 == source.end.a1,
+        )
+        .firstOrNull;
+    final pivot = SmlPivotTable(
+      name: SmlPivotTable.newName(workbook),
       source: source,
+      sourceSheetName: sheet.name,
+      sourceName: table?.name,
       rowField: rowField,
+      columnField: columnField,
       dataField: dataField,
+      function: function,
+      dataName: dataName,
+      totalLabel: totalLabel,
+      blankLabel: blankLabel,
     );
-    sheet.pivots.add(pivot);
-    pivot.materialize(sheet, origin ?? activeCell);
+    final at = origin ?? SmlCellRef(source.maxCol + 2, source.minRow);
+    if (_refusesPivot(pivot.problem(workbook, sheet, at: at))) return null;
+    commands.beginBatch();
+    _commitTables(sheet, () {
+      sheet.pivots.add(pivot);
+      pivot.refresh(workbook, sheet, at: at);
+    });
+    _widenColumns(pivot.range!);
+    commands.endBatch();
+    return pivot;
+  }
+
+  bool _refusesPivot(SmlPivotProblem? problem) {
+    if (problem == null) return false;
+    lastValidationError = switch (problem) {
+      SmlPivotProblem.source => pivotSourceMessage,
+      SmlPivotProblem.room => occupiedMessage,
+      SmlPivotProblem.unknown => pivotUnknownMessage,
+    };
     notifyListeners();
+    return true;
+  }
+
+  /// Changes what [pivot], which is on this sheet, summarizes and how.
+  bool changePivot(
+    SmlPivotTable pivot,
+    SmlPivotTable Function(SmlPivotTable copy) change,
+  ) {
+    if (!config.allowsMutation || !sheet.pivots.contains(pivot)) return false;
+    commitPendingEdits();
+    if (_refusesOverwrite()) return false;
+    final next = change(pivot.copy());
+    if (_refusesPivot(next.problem(workbook, sheet))) return false;
+    commands.beginBatch();
+    _commitTables(sheet, () {
+      pivot
+        ..assign(next)
+        ..refresh(workbook, sheet);
+    });
+    _widenColumns(pivot.range!);
+    commands.endBatch();
+    return true;
+  }
+
+  /// Takes [pivot] and its values off this sheet.
+  void removePivot(SmlPivotTable pivot) {
+    if (!config.allowsMutation || !sheet.pivots.contains(pivot)) return;
+    commitPendingEdits();
+    if (_refusesOverwrite()) return;
+    _commitTables(sheet, () {
+      pivot.clear(sheet);
+      sheet.pivots.remove(pivot);
+    });
+  }
+
+  /// Calculates all pivot tables of the workbook again. False if one of them
+  /// has no room or no source, or if there is none.
+  bool refreshPivots() {
+    if (!config.allowsMutation) return false;
+    commitPendingEdits();
+    SmlPivotProblem? problem;
+    var done = false;
+    final tabs = <SmlWorksheet, List<SmlPivotTable>>{};
+    for (final tab in workbook.sheets) {
+      if (tab.protection?.enabled ?? false) continue;
+      for (final pivot in tab.pivots) {
+        final found = pivot.problem(workbook, tab);
+        problem ??= found;
+        if (found == null) (tabs[tab] ??= []).add(pivot);
+      }
+    }
+    if (tabs.isNotEmpty) {
+      commands.beginBatch();
+      for (final MapEntry(key: tab, value: pivots) in tabs.entries) {
+        _commitTables(tab, () {
+          for (final pivot in pivots) {
+            done = pivot.refresh(workbook, tab) || done;
+          }
+        });
+      }
+      commands.endBatch();
+    }
+    return !_refusesPivot(problem) && done;
   }
 }
 
@@ -18063,27 +20769,118 @@ class SlideEditorController extends OfficeController {
     if (!config.allowsMutation) {
       return;
     }
-    final List<PmlSlide> slides = presentation.slides;
-    final int dest = (afterIndex + 1).clamp(0, slides.length);
-    final int previousActive = _activeSlide;
-    final PmlSlide clone = source.copy(id: _allocateSlideId());
+    _insertSlide(source.copy(id: _allocateSlideId()), afterIndex + 1);
+  }
+
+  /// Puts a new slide with [shapes] behind the active one, and shows it.
+  void addSlide({List<PmlShape>? shapes}) {
+    if (!config.allowsMutation) return;
+    _insertSlide(
+      PmlSlide(id: _allocateSlideId(), shapes: shapes),
+      _activeSlide + 1,
+    );
+  }
+
+  /// Deletes a slide. The last one of a presentation stays.
+  void deleteSlide(int index) {
+    if (!config.allowsMutation ||
+        presentation.slides.length < 2 ||
+        index < 0 ||
+        index >= presentation.slides.length) {
+      return;
+    }
+    _commitSlides(
+      () => PmlSections.removeSlide(presentation, index),
+      active: _activeSlide > index
+          ? _activeSlide - 1
+          : math.min(_activeSlide, presentation.slides.length - 2),
+    );
+  }
+
+  void _insertSlide(PmlSlide slide, int index) {
+    final at = index.clamp(0, presentation.slides.length);
+    _commitSlides(
+      () => PmlSections.insertSlide(presentation, at, slide),
+      active: at,
+    );
+  }
+
+  /// Changes which slides there are as one step that can be undone. [active] is
+  /// the slide to show afterwards.
+  void _commitSlides(void Function() change, {required int active}) {
+    commitPendingEdits();
+    final deck = presentation;
+    ({List<PmlSlide> slides, List<int> starts}) capture() => (
+      slides: [...deck.slides],
+      starts: [for (final section in deck.sections) section.startIndex],
+    );
+    void restore(({List<PmlSlide> slides, List<int> starts}) state) {
+      deck.slides
+        ..clear()
+        ..addAll(state.slides);
+      for (final (index, start) in state.starts.indexed) {
+        deck.sections.elementAtOrNull(index)?.startIndex = start;
+      }
+    }
+
+    void show(int index) {
+      _activeSlide = index.clamp(0, deck.slides.length - 1);
+      selected = null;
+      _selectedAnimationIndex = null;
+    }
+
+    final before = capture();
+    final previous = _activeSlide;
+    ({List<PmlSlide> slides, List<int> starts})? after;
     commands.commit(
       _CallbackCommand(
         executeFn: () {
-          if (!slides.contains(clone)) {
-            slides.insert(dest.clamp(0, slides.length), clone);
+          if (after case final after?) {
+            restore(after);
+          } else {
+            change();
+            after = capture();
           }
-          _activeSlide = dest.clamp(0, slides.length - 1);
+          show(active);
         },
         undoFn: () {
-          slides.remove(clone);
-          _activeSlide = previousActive.clamp(0, slides.length - 1);
+          restore(before);
+          show(previous);
         },
       ),
     );
-    selected = null;
-    _selectedAnimationIndex = null;
     notifyListeners();
+  }
+
+  /// Adds [shape] to the active slide and selects it. It gets a number of its
+  /// own there.
+  void addShape(PmlShape shape) {
+    if (!config.allowsMutation) return;
+    commitPendingEdits();
+    final target = slide;
+    if (shape.id < 2 || target.shapes.any((other) => other.id == shape.id)) {
+      shape.id = _nextSlideShapeId();
+    }
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          target.shapes.add(shape);
+          _showSlide(target);
+          selectShape(shape);
+        },
+        undoFn: () {
+          target.shapes.remove(shape);
+          _showSlide(target);
+          if (identical(selected, shape)) selectShape(null);
+        },
+      ),
+    );
+    notifyListeners();
+  }
+
+  void _showSlide(PmlSlide target) {
+    final index = presentation.slides.indexOf(target);
+    if (index >= 0) _activeSlide = index;
   }
 
   int _allocateSlideId() {
@@ -18944,6 +21741,23 @@ class SlideEditorController extends OfficeController {
     );
   }
 
+  @override
+  String? get textBeforeCaret {
+    if (!config.allowsMutation) return null;
+    if (textEditor.editing) return textEditor.textBeforeCaret;
+    return selected == null || selected!.visual != null ? null : '';
+  }
+
+  @override
+  void typeText(String text, {int delete = 0}) {
+    if (textBeforeCaret == null) return;
+    if (textEditor.editing) {
+      textEditor.type(text, delete: delete);
+    } else if (text.isNotEmpty) {
+      beginTextEdit(initial: text, replace: true);
+    }
+  }
+
   void _replaceSlideEditorSelection(String insert) {
     textEditor.replaceRange(
       textEditor.selectionStart,
@@ -19353,6 +22167,7 @@ class SlideEditorController extends OfficeController {
     }
     final OfficeVisual before = visual.copy();
     edit(visual);
+    if (visual.isChart) NativeCharts.refresh(visual);
     final OfficeVisual after = visual.copy();
     commands.commit(
       _CallbackCommand(
@@ -19723,14 +22538,54 @@ class SlideEditorController extends OfficeController {
   @override
   /// applyReplace API.
   int applyReplace(OfficeFindOptions options, {OfficeFindHit? only}) {
-    final int count = OfficeFind.replacePresentation(
+    if (!config.allowsMutation) return 0;
+    commitPendingEdits();
+    final slides = [...presentation.slides];
+    List<String> texts() => [
+      for (final slide in slides) ...[
+        slide.notes,
+        for (final shape in slide.shapes) ...[
+          shape.text,
+          for (final row in shape.table?.rows ?? const <List<PmlTableCell>>[])
+            for (final cell in row) cell.text,
+        ],
+      ],
+    ];
+    void write(List<String> texts) {
+      final next = texts.iterator;
+      void set(String old, void Function(String text) change) {
+        next.moveNext();
+        if (next.current != old) change(next.current);
+      }
+
+      for (final slide in slides) {
+        set(slide.notes, (text) => slide.notes = text);
+        for (final shape in slide.shapes) {
+          set(shape.text, (text) => shape.text = text);
+          for (final row in shape.table?.rows ?? const <List<PmlTableCell>>[]) {
+            for (final cell in row) {
+              set(cell.text, (text) => cell.text = text);
+            }
+          }
+        }
+      }
+    }
+
+    final before = texts();
+    final count = OfficeFind.replacePresentation(
       presentation,
       options,
       only: only,
     );
-    if (count > 0) {
-      notifyListeners();
-    }
+    if (count == 0) return 0;
+    final after = texts();
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () => write(after),
+        undoFn: () => write(before),
+      ),
+    );
+    notifyListeners();
     return count;
   }
 
@@ -19987,6 +22842,126 @@ class _HeadingSnap {
   }
 }
 
+/// The cells of a sheet with its tables, all pivot tables, and the formulas of
+/// other sheets.
+/// The filters of a sheet with the values that they hide.
+class _FiltersSnap {
+  _FiltersSnap(this.sheet)
+    : _own = sheet.autoFilter,
+      _tables = [...sheet.importedTableFilters],
+      _values = [
+        for (final filter in sheet.filters)
+          (
+            filter,
+            {
+              for (final MapEntry(:key, :value) in filter.hiddenValues.entries)
+                key: {...value},
+            },
+          ),
+      ];
+
+  final SmlWorksheet sheet;
+  final SmlAutoFilter? _own;
+  final List<SmlAutoFilter> _tables;
+  final List<(SmlAutoFilter, Map<int, Set<String>>)> _values;
+
+  void restore() {
+    sheet
+      ..autoFilter = _own
+      ..importedTableFilters.clear()
+      ..importedTableFilters.addAll(_tables);
+    for (final (filter, values) in _values) {
+      filter.hiddenValues
+        ..clear()
+        ..addAll({
+          for (final MapEntry(:key, :value) in values.entries) key: {...value},
+        });
+    }
+  }
+}
+
+class _TablesSnap {
+  _TablesSnap._(
+    this.sheet,
+    this.grid,
+    this.tables,
+    this.filters,
+    this.hiddenRows,
+    this.others,
+  );
+
+  factory _TablesSnap.capture(
+    SmlWorkbook book,
+    SmlWorksheet sheet,
+    bool everySheet,
+  ) => _TablesSnap._(
+    sheet,
+    _SheetGridSnap.capture(sheet),
+    [
+      for (final table in sheet.tables)
+        (table: table, state: table.copy()..hadFilter = table.hadFilter),
+    ],
+    _FiltersSnap(sheet),
+    {...sheet.hiddenRows},
+    [
+      for (final tab in book.sheets) _pivots(tab),
+      if (everySheet)
+        for (final tab in book.sheets) ...[
+          if (!identical(tab, sheet))
+            for (final cell in tab.allCells)
+              if (cell.formula != null) _formula(cell),
+          for (final rule in tab.activeValidations)
+            () {
+              final (first, second) = (rule.formula1, rule.formula2);
+              return () => rule
+                ..formula1 = first
+                ..formula2 = second;
+            }(),
+          for (final rule in tab.conditionalFormats)
+            () {
+              final (first, second) = (rule.formula, rule.formula2);
+              return () => rule
+                ..formula = first
+                ..formula2 = second;
+            }(),
+        ],
+    ],
+  );
+
+  static void Function() _pivots(SmlWorksheet tab) {
+    final all = [for (final pivot in tab.pivots) (pivot, pivot.copy())];
+    return () => tab.pivots
+      ..clear()
+      ..addAll([for (final (pivot, state) in all) pivot..assign(state)]);
+  }
+
+  static void Function() _formula(SmlCell cell) {
+    final formula = cell.formula!;
+    return () => cell.moveFormula(formula);
+  }
+
+  final SmlWorksheet sheet;
+  final _SheetGridSnap grid;
+  final List<({SmlTable table, SmlTable state})> tables;
+  final _FiltersSnap filters;
+  final Set<int> hiddenRows;
+  final List<void Function()> others;
+
+  void restore() {
+    grid.restore(sheet);
+    sheet.tables
+      ..clear()
+      ..addAll([for (final (:table, :state) in tables) table..assign(state)]);
+    sheet
+      ..hiddenRows.clear()
+      ..hiddenRows.addAll(hiddenRows);
+    filters.restore();
+    for (final restore in others) {
+      restore();
+    }
+  }
+}
+
 class _SheetGridSnap {
   _SheetGridSnap._({
     required this.rows,
@@ -20006,29 +22981,7 @@ class _SheetGridSnap {
       ],
       cells: <({SmlCell target, SmlCell state})>[
         for (final SmlCell cell in sheet.allCells)
-          (
-            target: cell,
-            state: SmlCell(
-              ref: cell.ref,
-              type: cell.type,
-              value: cell.value,
-              formula: cell.formula,
-              styleIndex: cell.styleIndex,
-              hasExplicitStyleIndex: cell.hasExplicitStyleIndex,
-              horizontalAlign: cell.horizontalAlign,
-              wrapText: cell.wrapText,
-              fillRgb: cell.fillRgb,
-              hasExplicitFillColorEdit: cell.hasExplicitFillColorEdit,
-              fontRgb: cell.fontRgb,
-              hasExplicitFontColorEdit: cell.hasExplicitFontColorEdit,
-              fontBold: cell.fontBold,
-              fontSize: cell.fontSize,
-              fontFamily: cell.fontFamily,
-              borderRgb: cell.borderRgb,
-              borderWidth: cell.borderWidth,
-              locked: cell.locked,
-            ),
-          ),
+          (target: cell, state: cell.copy()),
       ],
       widths: sheet.captureColumns(),
       heights: {
@@ -20070,23 +23023,7 @@ class _SheetGridSnap {
       final SmlCell target = entry.target;
       target
         ..ref = cell.ref
-        ..type = cell.type
-        ..value = cell.value
-        ..formula = cell.formula
-        ..styleIndex = cell.styleIndex
-        ..hasExplicitStyleIndex = cell.hasExplicitStyleIndex
-        ..horizontalAlign = cell.horizontalAlign
-        ..wrapText = cell.wrapText
-        ..fillRgb = cell.fillRgb
-        ..hasExplicitFillColorEdit = cell.hasExplicitFillColorEdit
-        ..fontRgb = cell.fontRgb
-        ..hasExplicitFontColorEdit = cell.hasExplicitFontColorEdit
-        ..fontBold = cell.fontBold
-        ..fontSize = cell.fontSize
-        ..fontFamily = cell.fontFamily
-        ..borderRgb = cell.borderRgb
-        ..borderWidth = cell.borderWidth
-        ..locked = cell.locked;
+        ..assign(cell);
       sheet.row(cell.ref.row).cells[cell.ref.col] = target;
     }
     sheet.restoreColumns(widths);
@@ -20181,7 +23118,7 @@ final class WordZoteroTransaction {
     if (layout.pages.isEmpty) return;
     // Match RenderWordCanvas's paged content and page-left geometry. A reveal
     // changes only the viewport; no layout pass is guaranteed to clamp it.
-    const sideGutter = 64.0;
+    final sideGutter = VirtualViewport.pageGutter(extent.width);
     const scrollBar = 14.0;
     const pageGap = 24.0;
     final pageWidth =

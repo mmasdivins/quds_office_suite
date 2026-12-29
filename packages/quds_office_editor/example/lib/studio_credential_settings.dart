@@ -60,7 +60,11 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
       if (mounted) setState(() => existing = has);
     } catch (_) {
       if (mounted) {
-        setState(() => error = 'The existing vault could not be inspected.');
+        setState(
+          () => error = strings.productivity(
+            'The existing vault could not be inspected.',
+          ),
+        );
       }
     }
   }
@@ -146,8 +150,9 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
     } on Object {
       if (mounted) {
         setState(
-          () => error =
-              'Could not open the selected credential store. Check its access or password and try again.',
+          () => error = strings.productivity(
+            'Could not open the selected credential store. Check its access or password and try again.',
+          ),
         );
       }
     } finally {
@@ -214,8 +219,9 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
     } catch (_) {
       if (mounted) {
         setState(
-          () => error =
-              'Could not open the selected credential store. Check its access or password and try again.',
+          () => error = strings.productivity(
+            'Could not open the selected credential store. Check its access or password and try again.',
+          ),
         );
       }
     } finally {
@@ -279,7 +285,7 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
   Widget build(BuildContext context) => PopScope<bool>(
     canPop: !busy,
     child: AlertDialog(
-      title: const Text('Credential storage'),
+      title: Text(strings.productivity('Credential storage')),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 520),
         child: SingleChildScrollView(
@@ -287,15 +293,17 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'Choose where CrispOffice remembers accounts. Changing stores does not move or delete accounts in another store.',
+              Text(
+                strings.productivity(
+                  'Choose where CrispOffice remembers accounts. Changing stores does not move or delete accounts in another store.',
+                ),
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<StudioCredentialMode>(
                 initialValue: mode,
                 isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Credential store',
+                decoration: InputDecoration(
+                  labelText: strings.productivity('Credential store'),
                 ),
                 items: [
                   for (final m in StudioCredentialMode.values)
@@ -304,13 +312,16 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
                       DropdownMenuItem(
                         value: m,
                         child: Text(switch (m) {
-                          StudioCredentialMode.system =>
+                          StudioCredentialMode.system => strings.productivity(
                             'System credential store',
+                          ),
                           StudioCredentialMode.customKeychain =>
-                            'Custom macOS keychain',
+                            strings.productivity('Custom macOS keychain'),
                           StudioCredentialMode.encryptedVault =>
-                            'Encrypted credential vault',
-                          StudioCredentialMode.session => 'This session only',
+                            strings.productivity('Encrypted credential vault'),
+                          StudioCredentialMode.session => strings.productivity(
+                            'This session only',
+                          ),
                         }),
                       ),
                 ],
@@ -328,8 +339,8 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
                   child: TextField(
                     controller: path,
                     enabled: !busy,
-                    decoration: const InputDecoration(
-                      labelText: 'Keychain file',
+                    decoration: InputDecoration(
+                      labelText: strings.productivity('Keychain file'),
                     ),
                   ),
                 ),
@@ -346,15 +357,17 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
                           }
                         },
                   icon: const Icon(Icons.folder_open),
-                  label: const Text('Browse…'),
+                  label: Text(strings.productivity('Browse…')),
                 ),
               ],
               if (mode == StudioCredentialMode.encryptedVault) ...[
                 const SizedBox(height: 12),
                 Text(
                   existing
-                      ? 'Unlock the existing vault.'
-                      : 'Create a new encrypted vault. Keep its master password safe.',
+                      ? strings.productivity('Unlock the existing vault.')
+                      : strings.productivity(
+                          'Create a new encrypted vault. Keep its master password safe.',
+                        ),
                 ),
                 studioSubmitOnEnter(
                   controller: password,
@@ -364,8 +377,8 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
                     enabled: !busy,
                     obscureText: true,
                     autofocus: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Master password',
+                    decoration: InputDecoration(
+                      labelText: strings.productivity('Master password'),
                     ),
                   ),
                 ),
@@ -377,18 +390,22 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
                       controller: confirmation,
                       enabled: !busy,
                       obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Confirm master password',
+                      decoration: InputDecoration(
+                        labelText: strings.productivity(
+                          'Confirm master password',
+                        ),
                       ),
                     ),
                   ),
                 ..._touchIdControls(context),
               ],
               if (mode == StudioCredentialMode.session)
-                const Padding(
+                Padding(
                   padding: EdgeInsets.only(top: 12),
                   child: Text(
-                    'Accounts and passwords will be forgotten when CrispOffice quits.',
+                    strings.productivity(
+                      'Accounts and passwords will be forgotten when CrispOffice quits.',
+                    ),
                   ),
                 ),
               if (error != null)
@@ -408,12 +425,16 @@ class _CredentialSettingsState extends State<_CredentialSettings> {
       actions: [
         TextButton(
           onPressed: busy ? null : () => Navigator.pop(context, false),
-          child: const Text('Cancel'),
+          child: Text(strings.productivity('Cancel')),
         ),
         FilledButton(
           autofocus: mode != StudioCredentialMode.encryptedVault,
           onPressed: busy ? null : _apply,
-          child: Text(busy ? 'Opening…' : 'Use this store'),
+          child: Text(
+            busy
+                ? strings.productivity('Opening…')
+                : strings.productivity('Use this store'),
+          ),
         ),
       ],
     ),

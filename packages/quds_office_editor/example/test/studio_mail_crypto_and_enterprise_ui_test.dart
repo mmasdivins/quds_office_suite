@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:quds_mail_mime/quds_mail_mime.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_store/quds_mail_store.dart';
 import 'package:quds_mail_transport/quds_mail_transport.dart';
 import 'package:quds_office_studio/studio_background_sync.dart';
 import 'package:quds_office_studio/studio_mail_compose.dart';
 import 'package:quds_office_studio/studio_mail_crypto_keyring.dart';
+import 'package:quds_office_studio/studio_mail_outbox_strings.dart';
 import 'package:quds_office_studio/studio_mail_ews.dart';
 import 'package:quds_office_studio/studio_productivity_accounts.dart';
 import 'package:quds_office_studio/studio_strings.dart';
@@ -61,6 +63,15 @@ void main() {
       // Delete generated identity
       await tester.tap(find.byKey(ValueKey('keyring-delete-$entryId')));
       await tester.pumpAndSettle();
+      expect(find.textContaining('can never be read again'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(store.entries, hasLength(1), reason: 'only after a confirmation');
+
+      await tester.tap(find.byKey(ValueKey('keyring-delete-$entryId')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('keyring-delete-confirm')));
+      await tester.pumpAndSettle();
       expect(store.entries, isEmpty);
     },
   );
@@ -77,16 +88,17 @@ void main() {
       );
       final keyring = store.toCryptoKeyring();
 
-      final wire = applyStudioOutboundCrypto(
+      final wire = protectMailMime(
         plainMime: Uint8List.fromList(
           utf8.encode(
+            'From: alice@example.com\r\nTo: alice@example.com\r\n'
+            'Subject: Encrypted GUI Mail\r\nMIME-Version: 1.0\r\n'
             'Content-Type: text/plain; charset=UTF-8\r\n\r\nGUI encrypted body!',
           ),
         ),
         keyring: keyring,
         sender: 'alice@example.com',
         recipients: const ['alice@example.com'],
-        subject: 'Encrypted GUI Mail',
         signMode: StudioMailCryptoMode.smime,
         encryptMode: StudioMailCryptoMode.smime,
       );
@@ -107,121 +119,188 @@ void main() {
     },
   );
 
-  testWidgets('StudioMailComposeDialog exposes Sign and Encrypt crypto selectors', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1280, 900);
+  testWidgets(
+    'StudioMailComposeDialog exposes Sign and Encrypt crypto selectors',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: TextButton(
+                onPressed: () => showDialog<void>(
+                  context: ctx,
+                  builder: (_) => StudioMailComposeDialog(
+                    strings: StudioStrings(StudioLanguage.en),
+                    from: 'alice@example.com',
+                  ),
+                ),
+                child: const Text('Compose'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Compose'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(
+        find.byKey(const ValueKey('studio-compose-sign-mode')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('studio-compose-encrypt-mode')),
+        findsOneWidget,
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('studio-compose-sign-mode')),
+      );
+      await tester.tap(find.byKey(const ValueKey('studio-compose-sign-mode')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Sign: S/MIME').last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('studio-compose-sign-mode')),
+          matching: find.text('Sign: S/MIME'),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets('a narrow German composer keeps the choice and says why nothing '
+      'was queued', (tester) async {
+    final strings = StudioStrings(StudioLanguage.de);
+    tester.view.physicalSize = const Size(420, 700);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-
+    StudioMailDraft? saved;
     await tester.pumpWidget(
       MaterialApp(
-        home: Builder(
-          builder: (ctx) => Scaffold(
-            body: TextButton(
-              onPressed: () => showDialog<void>(
-                context: ctx,
-                builder: (_) => StudioMailComposeDialog(
-                  strings: StudioStrings(StudioLanguage.en),
-                  from: 'alice@example.com',
-                ),
-              ),
-              child: const Text('Compose'),
-            ),
+        home: StudioMailComposeDialog(
+          strings: strings,
+          from: 'alice@example.com',
+          initialDraft: const StudioMailDraft(
+            to: 'bob@example.com',
+            subject: 'Plan',
+            body: 'Text',
+          ),
+          onSaveDraft: (draft) async => saved = draft,
+          onQueueDraft: (_) async => throw const MailProtectionException(
+            MailProtectionProblem.recipientKey,
           ),
         ),
       ),
     );
-    await tester.tap(find.text('Compose'));
+    await tester.pump(const Duration(milliseconds: 300));
+    for (final key in [
+      'studio-compose-sign-mode',
+      'studio-compose-encrypt-mode',
+    ]) {
+      await tester.ensureVisible(find.byKey(ValueKey(key)));
+      await tester.pump();
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.textContaining('OpenPGP').last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    expect(find.text('Signieren: OpenPGP'), findsOneWidget);
+    expect(find.text('Verschlüsseln: OpenPGP'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    // The choice alone is an edit that the autosave keeps.
+    await tester.pump(const Duration(seconds: 20));
+    expect(saved?.signMode, StudioMailCryptoMode.pgp);
+    expect(saved?.encryptMode, StudioMailCryptoMode.pgp);
+
+    await tester.tap(find.byKey(const ValueKey('studio-mail-queue')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-
     expect(
-      find.byKey(const ValueKey('studio-compose-sign-mode')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey('studio-compose-encrypt-mode')),
-      findsOneWidget,
-    );
-
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('studio-compose-sign-mode')),
-    );
-    await tester.tap(find.byKey(const ValueKey('studio-compose-sign-mode')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('Sign: S/MIME').last);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('studio-compose-sign-mode')),
-        matching: find.text('Sign: S/MIME'),
+      find.text(
+        strings.mailProtectionProblem(MailProtectionProblem.recipientKey),
       ),
       findsOneWidget,
     );
+    expect(find.byType(StudioMailComposeDialog), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
-  test('StudioBackgroundSyncChannel dispatches native wakes into MailBackgroundSyncDispatcher', () async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    const channel = MethodChannel('crispoffice/background_sync_test');
-    final bridge = StudioBackgroundSyncChannel(channel: channel);
-    final dispatcher = MailBackgroundSyncDispatcher(platformAdapter: bridge);
-    addTearDown(dispatcher.dispose);
+  test(
+    'StudioBackgroundSyncChannel dispatches native wakes into MailBackgroundSyncDispatcher',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('crispoffice/background_sync_test');
+      final bridge = StudioBackgroundSyncChannel(channel: channel);
+      final dispatcher = MailBackgroundSyncDispatcher(platformAdapter: bridge);
+      addTearDown(dispatcher.dispose);
 
-    final acc = MailAccountId(
-      'acc-bg-1',
-      profile: MailProfileId('ews', hostId: 'mail.example.com'),
-    );
-    var wakes = 0;
-    dispatcher.registerAccount(acc, (lease, {folderId}) async {
-      wakes++;
-      return 2;
-    });
-    bridge.attachDispatcher(dispatcher);
+      final acc = MailAccountId(
+        'acc-bg-1',
+        profile: MailProfileId('ews', hostId: 'mail.example.com'),
+      );
+      var wakes = 0;
+      dispatcher.registerAccount(acc, (lease, {folderId}) async {
+        wakes++;
+        return 2;
+      });
+      bridge.attachDispatcher(dispatcher);
 
-    final codec = const StandardMethodCodec();
-    ByteData? response;
-    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .handlePlatformMessage(
-          channel.name,
-          codec.encodeMethodCall(
-            const MethodCall('onPushWake', {
-              'platform': 'apns',
-              'accountId': 'acc-bg-1',
-            }),
-          ),
-          (ByteData? data) {
-            response = data;
-          },
-        );
-    expect(wakes, 1);
-    expect(response, isNotNull);
-    expect(codec.decodeEnvelope(response!), isTrue);
-  });
+      final codec = const StandardMethodCodec();
+      ByteData? response;
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+            channel.name,
+            codec.encodeMethodCall(
+              const MethodCall('onPushWake', {
+                'platform': 'apns',
+                'accountId': 'acc-bg-1',
+              }),
+            ),
+            (ByteData? data) {
+              response = data;
+            },
+          );
+      expect(wakes, 1);
+      expect(response, isNotNull);
+      expect(codec.decodeEnvelope(response!), isTrue);
+    },
+  );
 
-  test('Phase 4: studioAvailableServices exposes JMAP calendar & POP3 mail', () {
-    final jmapId = TaskAccountId('jmap-1', provider: 'jmap');
-    expect(
-      studioAvailableServices(jmapId, {'includeCalendar': true}),
-      containsAll([
-        StudioProductivityService.mail,
-        StudioProductivityService.calendar,
-      ]),
-    );
-    expect(
-      studioAvailableServices(jmapId, const {}),
-      equals({StudioProductivityService.mail}),
-    );
+  test(
+    'Phase 4: studioAvailableServices exposes JMAP calendar & POP3 mail',
+    () {
+      final jmapId = TaskAccountId('jmap-1', provider: 'jmap');
+      expect(
+        studioAvailableServices(jmapId, {'includeCalendar': true}),
+        containsAll([
+          StudioProductivityService.mail,
+          StudioProductivityService.calendar,
+        ]),
+      );
+      expect(
+        studioAvailableServices(jmapId, const {}),
+        equals({StudioProductivityService.mail}),
+      );
 
-    final pop3Id = TaskAccountId('pop3-1', provider: 'pop3');
-    expect(
-      studioAvailableServices(pop3Id, const {}),
-      equals({StudioProductivityService.mail}),
-    );
-  });
+      final pop3Id = TaskAccountId('pop3-1', provider: 'pop3');
+      expect(
+        studioAvailableServices(pop3Id, const {}),
+        equals({StudioProductivityService.mail}),
+      );
+    },
+  );
 
   testWidgets('Phase 4: StudioMailEwsDialog.pop3 renders POP3 setup form', (
     tester,
@@ -242,64 +321,70 @@ void main() {
     expect(find.byKey(const ValueKey('pop3-connect')), findsOneWidget);
   });
 
-  test('Phase 4: StudioBackgroundSyncService dispatches onBackgroundFetch', () async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    const channel = MethodChannel('crispoffice/background_sync_service_test');
-    final service = StudioBackgroundSyncService(
-      channel: StudioBackgroundSyncChannel(channel: channel),
-    );
-    await service.ensureStarted();
-    addTearDown(() {
-      service.channel.detach();
-      service.dispatcher.dispose();
-    });
+  test(
+    'Phase 4: StudioBackgroundSyncService dispatches onBackgroundFetch',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('crispoffice/background_sync_service_test');
+      final service = StudioBackgroundSyncService(
+        channel: StudioBackgroundSyncChannel(channel: channel),
+      );
+      await service.ensureStarted();
+      addTearDown(() {
+        service.channel.detach();
+        service.dispatcher.dispose();
+      });
 
-    final acc = MailAccountId(
-      'acc-bg-svc',
-      profile: MailProfileId('imap', hostId: 'imap.example.com'),
-    );
-    var fetched = 0;
-    service.registerAccount(acc, (lease, {folderId}) async {
-      fetched++;
-      return 3;
-    });
+      final acc = MailAccountId(
+        'acc-bg-svc',
+        profile: MailProfileId('imap', hostId: 'imap.example.com'),
+      );
+      var fetched = 0;
+      service.registerAccount(acc, (lease, {folderId}) async {
+        fetched++;
+        return 3;
+      });
 
-    final codec = const StandardMethodCodec();
-    ByteData? response;
-    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .handlePlatformMessage(
-          channel.name,
-          codec.encodeMethodCall(const MethodCall('onBackgroundFetch')),
-          (ByteData? data) {
-            response = data;
-          },
-        );
-    expect(fetched, 1);
-    expect(response, isNotNull);
-    expect(codec.decodeEnvelope(response!), isTrue);
-  });
+      final codec = const StandardMethodCodec();
+      ByteData? response;
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+            channel.name,
+            codec.encodeMethodCall(const MethodCall('onBackgroundFetch')),
+            (ByteData? data) {
+              response = data;
+            },
+          );
+      expect(fetched, 1);
+      expect(response, isNotNull);
+      expect(codec.decodeEnvelope(response!), isTrue);
+    },
+  );
 
-  test('MailLocalAccountRecord accepts pop3/pop3s and rejects http endpoints', () {
-    final valid = MailLocalAccountRecord(
-      id: 'pop3-valid',
-      provider: MailProviderKind.pop3,
-      endpoint: 'pop3s://pop3.mailbox.org:995',
-      login: 'alice@mailbox.org',
-      sender: 'alice@mailbox.org',
-      lastConnectedAt: DateTime.utc(2026, 12, 20),
-    );
-    expect(valid.isValid, isTrue);
+  test(
+    'MailLocalAccountRecord accepts pop3/pop3s and rejects http endpoints',
+    () {
+      final valid = MailLocalAccountRecord(
+        id: 'pop3-valid',
+        provider: MailProviderKind.pop3,
+        endpoint: 'pop3s://pop3.mailbox.org:995',
+        login: 'alice@mailbox.org',
+        sender: 'alice@mailbox.org',
+        lastConnectedAt: DateTime.utc(2026, 12, 20),
+      );
+      expect(valid.isValid, isTrue);
 
-    final invalid = MailLocalAccountRecord(
-      id: 'pop3-invalid',
-      provider: MailProviderKind.pop3,
-      endpoint: 'http://pop3.mailbox.org:110',
-      login: 'alice@mailbox.org',
-      sender: 'alice@mailbox.org',
-      lastConnectedAt: DateTime.utc(2026, 12, 20),
-    );
-    expect(invalid.isValid, isFalse);
-  });
+      final invalid = MailLocalAccountRecord(
+        id: 'pop3-invalid',
+        provider: MailProviderKind.pop3,
+        endpoint: 'http://pop3.mailbox.org:110',
+        login: 'alice@mailbox.org',
+        sender: 'alice@mailbox.org',
+        lastConnectedAt: DateTime.utc(2026, 12, 20),
+      );
+      expect(invalid.isValid, isFalse);
+    },
+  );
 
   testWidgets(
     'StudioMailEwsDialog.pop3 registers with StudioBackgroundSyncService on connect and unregisters on dispose',

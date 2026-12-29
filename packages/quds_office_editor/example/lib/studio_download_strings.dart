@@ -103,6 +103,7 @@ final class StudioDownloadStrings {
     'de' => _t('German', 'Deutsch', 'الألمانية'),
     'en' => _t('English', 'Englisch', 'الإنجليزية'),
     'fr' => _t('French', 'Französisch', 'الفرنسية'),
+    'he' => _t('Hebrew', 'Hebräisch', 'العبرية'),
     studioFontGroup => _t('Fonts', 'Schriften', 'الخطوط'),
     studioOcrGroup => _t(
       'Text recognition',
@@ -139,6 +140,11 @@ final class StudioDownloadStrings {
       'نموذج أسماء الأعلام',
     ),
     StudioDownloadKind.fonts => _t('Font pack', 'Schriftpaket', 'حزمة خطوط'),
+    StudioDownloadKind.marks => _t(
+      'Model for vowel signs and points',
+      'Modell für Vokalzeichen und Punkte',
+      'نموذج للتشكيل والتنقيط',
+    ),
     StudioDownloadKind.ocr => _t(
       'OCR model',
       'OCR-Modell',

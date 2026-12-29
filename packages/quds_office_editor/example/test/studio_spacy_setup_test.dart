@@ -163,6 +163,8 @@ void main() {
   ) async {
     final host = _FakeHost(_available())..installGate = Completer<void>();
     await _pumpSetup(tester, host);
+    await tester.tap(find.byKey(const Key('spacy-setup-details')));
+    await tester.pumpAndSettle();
     final source = tester.widget<SelectableText>(
       find.byKey(const Key('spacy-setup-source')),
     );
@@ -341,6 +343,8 @@ void main() {
       ),
     );
     await _pumpSetup(tester, host);
+    await tester.tap(find.byKey(const Key('spacy-setup-details')));
+    await tester.pumpAndSettle();
     final source = tester.widget<SelectableText>(
       find.byKey(const Key('spacy-setup-source')),
     );

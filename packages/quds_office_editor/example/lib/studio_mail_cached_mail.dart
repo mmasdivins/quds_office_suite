@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_store/quds_mail_store.dart';
 import 'package:quds_mail_ui/quds_mail_ui.dart';
+import 'package:quds_office_engine/quds_office_engine.dart'
+    show compareOfficeText;
 
 import 'studio_keyboard_dialog.dart';
 import 'studio_mail_cached_search_strings.dart';
@@ -723,6 +725,8 @@ class _StudioMailCachedMailDialogState
   }
 
   Widget _messages() => MailMessageList(
+    normalizeSearch: mailSearchText,
+    compareText: compareOfficeText,
     key: _listKey,
     scopeId:
         '$_cleanupEpoch:${_selectedMailbox?.value}:${_source.name}:${_view?.offset ?? 0}',

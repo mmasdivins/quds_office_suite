@@ -33,6 +33,10 @@ Future<void> _open(
   bool uncertain = false,
   Size size = const Size(1100, 850),
 }) async {
+  tester.view
+    ..devicePixelRatio = 1
+    ..physicalSize = size;
+  addTearDown(tester.view.reset);
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
@@ -601,4 +605,47 @@ void main() {
       },
     );
   }
+
+  testWidgets('on a phone the text gets the window while it is written', (
+    tester,
+  ) async {
+    StudioMailDraft? result;
+    await _open(
+      tester,
+      (draft) => result = draft,
+      size: const Size(360, 640),
+      initial: const StudioMailDraft(
+        to: 'reply@example.test',
+        subject: 'Corrections',
+        body: 'Short answer.',
+      ),
+    );
+    final body = find.byKey(const ValueKey('studio-mail-compose-body'));
+    final controller = tester.widget<QudsWordEditor>(body).controller;
+    expect(controller.wrapsToWindow, isTrue);
+    expect(tester.getSize(body).width, greaterThan(330));
+    expect(tester.getSize(body).height, greaterThan(280));
+    expect(find.text(strings.cancel).hitTestable(), findsOneWidget);
+
+    await tester.tap(body);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    await _pump(tester);
+    expect(tester.takeException(), isNull);
+    expect(_field(strings.to), findsNothing);
+    expect(find.text('reply@example.test · Corrections'), findsOneWidget);
+    expect(tester.getSize(body).height, greaterThan(200));
+    final bold = find.byKey(const ValueKey('studio-mail-bold'));
+    expect(bold.hitTestable(), findsOneWidget);
+
+    // Without the keyboard, or to write in them, the fields are back.
+    await tester.tap(find.byKey(const ValueKey('studio-mail-compose-fields')));
+    await _pump(tester);
+    expect(_field(strings.to).hitTestable(), findsOneWidget);
+    controller.insertText('Yes. ');
+    await _pump(tester);
+    await tester.tap(find.widgetWithText(FilledButton, strings.send));
+    await _pump(tester);
+    expect(result?.body, contains('Yes. '));
+    expect(result?.subject, 'Corrections');
+  });
 }

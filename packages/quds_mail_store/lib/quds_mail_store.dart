@@ -19,3 +19,4 @@ export 'src/errors.dart' show MailStoreStorageException, mailStoreProblem;
 export 'src/flag_journal_models.dart';
 export 'src/models.dart';
 export 'src/repository.dart';
+export 'src/search_text.dart' show mailSearchText;

@@ -12,6 +12,7 @@ function worker(response = new Response('asset', { status: 200 })) {
   let fetched = 0;
   const self = {
     location: new URL('https://office.example/app/flutter_service_worker.js?v=1'),
+    registration: { scope: 'https://office.example/app/' },
     addEventListener: (type, handler) => handlers.set(type, handler),
   };
   vm.runInNewContext(source, {
@@ -36,6 +37,11 @@ function worker(response = new Response('asset', { status: 200 })) {
       let result;
       handlers.get('fetch')({ request, respondWith(value) { intercepted = true; result = value; } });
       return { intercepted, result };
+    },
+    async message(data) {
+      let done;
+      handlers.get('message')({ data, waitUntil(value) { done = value; } });
+      await done;
     },
   };
 }
@@ -85,5 +91,32 @@ test('inference POSTs and cross-origin provider requests bypass the worker', () 
     method: 'POST', body: 'document prompt',
   })).intercepted, false);
   assert.equal(runtime.dispatch(new Request('https://provider.example/v1/models')).intercepted, false);
+  assert.equal(runtime.opened, 0);
+});
+
+test('startup caching takes only assets below its own address', async () => {
+  const runtime = worker();
+  await runtime.message({
+    type: 'cache-startup-resources',
+    urls: [
+      'https://office.example/app/main.dart.js?token=placeholder',
+      'https://office.example/app/assets/fonts/a.ttf',
+      'https://office.example/app/account.json',
+      'https://office.example/v1/models',
+      'https://elsewhere.example/app/main.dart.js',
+      'not an address',
+      1,
+    ],
+  });
+  assert.deepEqual(runtime.stored.map((entry) => entry.request.url), [
+    'https://office.example/app/main.dart.js',
+    'https://office.example/app/assets/fonts/a.ttf',
+  ]);
+});
+
+test('startup caching ignores other messages', async () => {
+  const runtime = worker();
+  await runtime.message({ type: 'other', urls: ['https://office.example/app/main.dart.js'] });
+  await runtime.message(undefined);
   assert.equal(runtime.opened, 0);
 });

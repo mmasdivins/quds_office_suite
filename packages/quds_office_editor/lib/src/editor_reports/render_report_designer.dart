@@ -12,6 +12,7 @@ import '../embed/office_theme.dart';
 import 'report_completion_popup.dart';
 import 'report_design_layout.dart';
 import 'report_designer_controller.dart';
+import 'report_designer_strings.dart';
 import 'report_element_painter.dart';
 import 'report_layout_painter.dart';
 import 'report_pinch_zoom.dart';
@@ -960,7 +961,9 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     if (layout.slots.isEmpty) {
       _paintLabel(
         canvas,
-        'No bands yet. Right-click the page to add a band.',
+        _controller.strings.t(
+          'No bands yet. Right-click the page to add a band.',
+        ),
         Offset(page.left + 12, page.top + 12),
         const Color(0xFF6B7280),
         12,
@@ -1092,14 +1095,20 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     ReportBandKind.reportSummary => 'Report Summary',
   };
 
-  /// Caption text for [band].
-  static String captionOf(ReportBand band) {
-    final String name = bandName(band.kind);
+  /// Caption text for [band] in the language of [strings].
+  static String captionOf(
+    ReportBand band, [
+    ReportDesignerStrings strings = ReportDesignerStrings.english,
+  ]) {
+    final bool english = identical(strings, ReportDesignerStrings.english);
+    String note(String short, String label) =>
+        english ? short : strings.t(label);
+    final String name = strings.t(bandName(band.kind));
     final List<String> notes = <String>[
-      if (band.dataSet != null) 'data: ${band.dataSet}',
-      if (band.groupBy != null) 'group: ${band.groupBy}',
-      if (band.sortBy != null) 'sort: ${band.sortBy}',
-      if (band.filter != null) 'filter: ${band.filter}',
+      if (band.dataSet != null) '${note('data', 'Data set')}: ${band.dataSet}',
+      if (band.groupBy != null) '${note('group', 'Group by')}: ${band.groupBy}',
+      if (band.sortBy != null) '${note('sort', 'Sort by')}: ${band.sortBy}',
+      if (band.filter != null) '${note('filter', 'Filter')}: ${band.filter}',
     ];
     return notes.isEmpty ? name : '$name  ·  ${notes.join('  ·  ')}';
   }
@@ -1119,7 +1128,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
             ? _theme.selectionStroke.withValues(alpha: 0.22)
             : (_captionFill[slot.band.kind] ?? const Color(0xFFEDEDED)),
     );
-    final String label = captionOf(slot.band);
+    final String label = captionOf(slot.band, _controller.strings);
     final TextPainter tp = _label(label, 7.5, const Color(0xFF374151), true);
     final double x = layout.template.mirrored
         ? slot.caption.right - 6 - tp.width
@@ -1388,7 +1397,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     config
       ..isSemanticBoundary = true
       ..textDirection = TextDirection.ltr
-      ..label = 'Report designer canvas'
+      ..label = _controller.strings.t('Report designer canvas')
       ..value = _controller.inspectorTitle;
   }
 }

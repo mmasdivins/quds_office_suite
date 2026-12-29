@@ -49,6 +49,7 @@ Future<void> _tab(WidgetTester tester, String tab) async {
 Future<void> _openMenu(WidgetTester tester, String id) async {
   final finder = _menuKey(id);
   await tester.ensureVisible(finder);
+  await tester.pump();
   await tester.tap(finder);
   await _frames(tester);
 }
@@ -83,6 +84,42 @@ Future<void> _expectDisabled(WidgetTester tester, String id) async {
 }
 
 void main() {
+  testWidgets('a worksheet is sorted, cleaned and filtered', (tester) async {
+    await _studio(tester);
+    await tester.tap(find.byTooltip('Spreadsheets'));
+    await _frames(tester);
+    final sheet = tester
+        .widget<QudsSheetEditor>(find.byType(QudsSheetEditor))
+        .controller;
+    for (final (row, value) in ['x', 'b', 'a', 'B', 'c'].indexed) {
+      sheet.sheet.cell(SmlCellRef(40, row))
+        ..formula = null
+        ..type = SmlCellType.string
+        ..value = value;
+    }
+    List<String> column() => [
+      for (var row = 0; row < 5; row++)
+        sheet.sheet.cell(SmlCellRef(40, row)).asString,
+    ];
+    sheet.moveSelectionTo(const SmlCellRef(40, 1));
+    await _frames(tester);
+    final tab = find.byKey(const ValueKey('ribbon-tab-data'));
+    await tester.ensureVisible(tab);
+    await tester.tap(tab);
+    await _frames(tester);
+    await _choose(tester, 'sheet-sort', 'Sort descending');
+    expect(column(), ['x', 'c', 'b', 'B', 'a']);
+    final clean = find.byWidgetPredicate(
+      (widget) => widget is StudioCmd && widget.label == 'Remove duplicates',
+    );
+    await tester.ensureVisible(clean);
+    await tester.tap(clean);
+    await _frames(tester);
+    expect(find.text('Rows removed: 1'), findsOneWidget);
+    expect(column(), ['x', 'c', 'b', 'a', '']);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('the Function menu inserts SUM in the selected worksheet cell', (
     tester,
   ) async {
@@ -232,4 +269,79 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets('charts of all shapes, and diagrams that stay diagrams', (
+    tester,
+  ) async {
+    await _studio(tester);
+    await tester.tap(find.byTooltip('Spreadsheets'));
+    await _frames(tester);
+    final sheet = tester
+        .widget<QudsSheetEditor>(find.byType(QudsSheetEditor))
+        .controller;
+    for (final (row, values) in [
+      ['City', 'Bread', 'Milk'],
+      ['Bonn', 3.0, 5.0],
+      ['Rome', 2.0, 9.0],
+    ].indexed) {
+      for (final (col, value) in values.indexed) {
+        sheet.sheet.cell(SmlCellRef(40 + col, row))
+          ..formula = null
+          ..type = value is double ? SmlCellType.number : SmlCellType.string
+          ..value = value;
+      }
+    }
+    sheet.moveSelectionTo(const SmlCellRef(41, 1));
+    await _frames(tester);
+    await _tab(tester, 'insert');
+    await _choose(tester, 'chart-shapes', 'Stacked columns');
+    SheetChartShape? shape() =>
+        SheetChartShape.of(sheet.selectedDrawing!.visual);
+    expect(shape(), SheetChartShape.stackedColumns);
+    expect(
+      sheet.selectedDrawing!.visual.importedBarChart!.series,
+      hasLength(2),
+    );
+    await _tab(tester, 'home');
+    await _choose(tester, 'chart-shape', 'Points');
+    expect(shape(), SheetChartShape.points);
+    await _choose(tester, 'chart-shape', 'Stacked lines');
+    expect(shape(), SheetChartShape.stackedLines);
+    expect(tester.takeException(), isNull);
+    sheet.undo();
+    await _frames(tester);
+    await _choose(tester, 'chart-shape', 'Filled radar');
+    expect(shape(), SheetChartShape.filledRadar);
+    expect(tester.takeException(), isNull);
+    await _choose(tester, 'chart-shape', 'Radar');
+    expect(shape(), SheetChartShape.radar);
+    // The second series becomes the sizes of the bubbles.
+    await _choose(tester, 'chart-shape', 'Bubbles');
+    expect(shape(), SheetChartShape.bubbles);
+    expect(tester.takeException(), isNull);
+    sheet.undo();
+    await _frames(tester);
+    expect(shape(), SheetChartShape.radar);
+    // There are only two series, and prices need three or four of them.
+    await _choose(tester, 'chart-shape', 'Prices');
+    expect(shape(), SheetChartShape.radar);
+    // The menu is still open, since nothing was chosen.
+    final volumes = find.widgetWithText(MenuItemButton, 'Prices and volumes');
+    expect(tester.widget<MenuItemButton>(volumes).onPressed, isNull);
+    sheet
+      ..undo()
+      ..undo()
+      ..undo();
+    expect(shape(), SheetChartShape.stackedColumns);
+
+    await _tab(tester, 'insert');
+    final process = find.byWidgetPredicate(
+      (widget) => widget is StudioCmd && widget.label == 'Process',
+    );
+    await tester.ensureVisible(process);
+    await tester.pump();
+    await tester.tap(process);
+    await _frames(tester);
+    expect(sheet.selectedDrawing!.visual.kind, OfficeVisualKind.diagramProcess);
+  });
 }

@@ -49,6 +49,10 @@ Future<void> _open(
   Size size = const Size(1100, 900),
   double textScale = 1,
 }) async {
+  tester.view
+    ..devicePixelRatio = 1
+    ..physicalSize = size;
+  addTearDown(tester.view.reset);
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
@@ -784,39 +788,40 @@ void main() {
   );
 
   for (final language in [StudioLanguage.de, StudioLanguage.ar]) {
-    testWidgets('narrow enlarged ${language.name} formatting controls wrap', (
-      tester,
-    ) async {
-      await _open(
-        tester,
-        language: language,
-        size: const Size(340, 760),
-        textScale: 1.4,
-      );
-      final strings = StudioStrings(language);
-      await tester.ensureVisible(_key('bold'));
-      await tester.pump();
-      expect(
-        tester.widget<IconButton>(_key('bold')).tooltip,
-        strings.mailRichBold,
-      );
-      expect(
-        tester.widget<IconButton>(_key('add-link')).tooltip,
-        strings.mailRichLink,
-      );
-      expect(
-        tester.getTopLeft(_key('redo')).dy,
-        greaterThan(tester.getTopLeft(_key('bold')).dy),
-      );
-      expect(
-        Directionality.of(tester.element(_key('compose-body'))),
-        language == StudioLanguage.ar ? TextDirection.rtl : TextDirection.ltr,
-      );
-      await _tap(tester, _key('add-link'));
-      expect(find.text(strings.mailRichLinkHelp), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-    });
+    testWidgets(
+      'narrow enlarged ${language.name} formatting controls stay in one row',
+      (tester) async {
+        await _open(
+          tester,
+          language: language,
+          size: const Size(340, 760),
+          textScale: 1.4,
+        );
+        final strings = StudioStrings(language);
+        await tester.ensureVisible(_key('bold'));
+        await tester.pump();
+        expect(
+          tester.widget<IconButton>(_key('bold')).tooltip,
+          strings.mailRichBold,
+        );
+        expect(
+          tester.widget<IconButton>(_key('add-link')).tooltip,
+          strings.mailRichLink,
+        );
+        expect(
+          tester.getTopLeft(_key('redo')).dy,
+          tester.getTopLeft(_key('bold')).dy,
+        );
+        expect(
+          Directionality.of(tester.element(_key('compose-body'))),
+          language == StudioLanguage.ar ? TextDirection.rtl : TextDirection.ltr,
+        );
+        await _tap(tester, _key('add-link'));
+        expect(find.text(strings.mailRichLinkHelp), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   }
 }
 

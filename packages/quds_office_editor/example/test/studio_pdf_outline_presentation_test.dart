@@ -55,6 +55,20 @@ void main() {
     expect(view.singleMatchingTarget, same(child));
   });
 
+  test('search finds titles however they are marked', () {
+    final nodes = [
+      PdfOutlineNode(title: 'בְּרֵאשִׁית'),
+      PdfOutlineNode(title: 'Περὶ λόγου'),
+      PdfOutlineNode(title: 'كِتَاب'),
+    ];
+    final view = StudioPdfOutlinePresentation()
+      ..attach(Object(), PdfOutlineNode(title: '', children: nodes));
+    for (final (i, query) in ['בראשית', 'ΛΟΓΟΥ', 'كتاب'].indexed) {
+      view.setQuery(query);
+      expect(view.rows.single.node, same(nodes[i]));
+    }
+  });
+
   test(
     'search finds a descendant of a closed branch and retains its ancestry',
     () {

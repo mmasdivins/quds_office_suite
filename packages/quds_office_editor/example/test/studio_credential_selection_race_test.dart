@@ -101,7 +101,10 @@ void main() {
         if (!release.isCompleted) release.complete();
         messenger.setMockMethodCallHandler(channel, null);
       });
-      final manager = StudioCredentialStorage();
+      final manager = StudioCredentialStorage(
+        // Only this store is probed; other hosts would not choose it.
+        systemStorageFactory: PlatformSecureStorage.openMacKeychain,
+      );
       addTearDown(manager.dispose);
       await manager.loadSelection();
       final pendingSystem = manager.storage;
@@ -277,9 +280,12 @@ void main() {
       // Model another window committing its app-wide storage choice.
       await manager.select(StudioCredentialMode.system);
       await tester.pumpAndSettle();
+      // Accounts of Tasks can have mail as well.
       expect(systemReads, [
         'crispoffice.mail.accounts.v2',
+        'crispoffice.tasks.accounts.v2',
         'crispoffice.mail.account.v1',
+        'crispoffice.tasks.account.v1',
       ]);
       expect(text(AutofillHints.email), isEmpty);
       expect(text(AutofillHints.password), isEmpty);

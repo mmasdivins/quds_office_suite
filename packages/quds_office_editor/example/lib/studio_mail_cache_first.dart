@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_store/quds_mail_store.dart';
 import 'package:quds_mail_ui/quds_mail_ui.dart';
+import 'package:quds_office_engine/quds_office_engine.dart'
+    show compareOfficeText;
 
 import 'studio_mail_cached_search_strings.dart';
 import 'studio_mail_cached_strings.dart';
@@ -214,6 +216,8 @@ class _StudioMailCacheFirstViewState extends State<StudioMailCacheFirstView> {
         final compact = constraints.maxWidth < 720;
         final strings = widget.strings;
         final list = MailMessageList(
+          normalizeSearch: mailSearchText,
+          compareText: compareOfficeText,
           scopeId: widget.mailbox.value,
           items: [
             for (final header in _headers)

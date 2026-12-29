@@ -221,6 +221,39 @@ class StudioMailReaderLabels extends MailReaderLabels {
   };
 
   @override
+  String signed(String method, {required bool verified}) => verified
+      ? _t(
+          '$method signed (verified)',
+          '$method: Signatur geprüft',
+          '$method: توقيع تم التحقق منه',
+        )
+      : _t(
+          '$method signed (unverified)',
+          '$method: Signatur nicht geprüft',
+          '$method: توقيع لم يُتحقق منه',
+        );
+  @override
+  String encrypted(String method) => _t(
+    '$method encrypted',
+    '$method: verschlüsselt',
+    '$method: رسالة مشفّرة',
+  );
+  @override
+  String get hostActionFailed => _t(
+    'The action failed. The saved message is unchanged.',
+    'Die Aktion ist fehlgeschlagen. Die gespeicherte Nachricht ist unverändert.',
+    'فشل الإجراء. لم تتغيّر الرسالة المحفوظة.',
+  );
+  @override
+  String get inlineImageFailed => _t(
+    'The picture could not be read.',
+    'Das Bild konnte nicht gelesen werden.',
+    'تعذّرت قراءة الصورة.',
+  );
+  @override
+  String get inlineImageDecoding =>
+      _t('Loading picture…', 'Bild wird geladen …', 'جارٍ تحميل الصورة…');
+  @override
   String get linkDenied => _t(
     'This link is blocked.',
     'Dieser Link ist gesperrt.',

@@ -117,7 +117,7 @@ void main() {
     await tester.tap(find.text('Cancel'));
     host.installGate!.complete();
     await tester.pumpAndSettle();
-    expect(find.textContaining('Download cancelled.'), findsOneWidget);
+    expect(find.text('The download was cancelled.'), findsOneWidget);
     expect(find.textContaining('Not installed'), findsOneWidget);
   });
 

@@ -1,0 +1,245 @@
+{
+  "name": "macos_app_review",
+  "title": "CrispOffice macOS App Review walkthrough (bundled samples only)",
+  "platform": "macos",
+  "output_name": "CrispOffice-macOS-App-Review",
+  "bundle": "com.crispstrobe.crispoffice",
+  "window": {
+    "fill": "points",
+    "x": 0,
+    "y": 30,
+    "w": 1360,
+    "h": 767
+  },
+  "settle_after_launch_seconds": 2.2,
+  "steps": [
+    {
+      "op": "comment",
+      "text": "Bundled sample files only. The runner replaces the Studio settings directory with a clean one for the take and restores it afterwards. No network or sign-in is used. Captured region is the app window only; the macOS menu bar and desktop are excluded."
+    },
+    {
+      "op": "checkpoint",
+      "name": "home_sample_document",
+      "expect": ["CrispOffice product brief", "Overview", "Home"]
+    },
+    { "op": "wait", "seconds": 1.2 },
+
+    {
+      "op": "comment",
+      "text": "Edit the bundled DOCX in place: place the caret at the end of the first body paragraph and type a sentence."
+    },
+    { "op": "click", "at": [735, 440], "move_ms": 260 },
+    { "op": "wait", "seconds": 0.35 },
+    { "op": "type", "text": "Changes stay local. ", "delay_ms": 42 },
+    { "op": "wait", "seconds": 0.45 },
+    {
+      "op": "checkpoint",
+      "name": "document_edited",
+      "expect": ["CrispOffice product brief", "Changes stay local"]
+    },
+    { "op": "wait", "seconds": 0.8 },
+
+    {
+      "op": "comment",
+      "text": "Document tab exposes File actions (New, Open, Save, Save As, Share, Print, Export PDF and more) and Document mode. Open Save As to show the local save dialog, then cancel."
+    },
+    { "op": "click", "at": [50, 52], "move_ms": 220 },
+    { "op": "wait", "seconds": 0.6 },
+    {
+      "op": "checkpoint",
+      "name": "file_actions",
+      "expect": ["File actions", "Document mode"]
+    },
+    { "op": "move", "at": [171.5, 92], "ms": 260 },
+    { "op": "wait", "seconds": 0.5 },
+    { "op": "click", "at": [171.5, 92], "move_ms": 80 },
+    { "op": "wait", "seconds": 1.2 },
+    {
+      "op": "checkpoint",
+      "name": "save_as_dialog",
+      "expect": ["Where:", "Downloads"]
+    },
+    { "op": "wait", "seconds": 0.8 },
+    { "op": "key", "key": "esc" },
+    { "op": "wait", "seconds": 0.8 },
+    {
+      "op": "checkpoint",
+      "name": "save_as_cancelled",
+      "expect": ["File actions", "Document mode"]
+    },
+    { "op": "wait", "seconds": 0.4 },
+
+    {
+      "op": "comment",
+      "text": "Spreadsheet workspace: inspect a total formula in F2, then edit B2 so dependent totals recalculate."
+    },
+    { "op": "click", "at": [301.5, 16], "move_ms": 260 },
+    { "op": "wait", "seconds": 1.1 },
+    {
+      "op": "checkpoint",
+      "name": "workbook",
+      "expect": ["Workbook", "Clipboard", "Formulas"]
+    },
+    { "op": "wait", "seconds": 0.8 },
+    { "op": "click", "at": [656, 219], "move_ms": 260 },
+    { "op": "wait", "seconds": 0.5 },
+    {
+      "op": "checkpoint",
+      "name": "formula_visible",
+      "expect": ["=SUM(B2:E2)"]
+    },
+    { "op": "wait", "seconds": 0.6 },
+    { "op": "click", "at": [408, 219], "move_ms": 260 },
+    { "op": "wait", "seconds": 0.3 },
+    { "op": "type", "text": "4400", "delay_ms": 80 },
+    { "op": "key", "key": "enter" },
+    { "op": "wait", "seconds": 0.75 },
+    {
+      "op": "checkpoint",
+      "name": "formula_recalculated",
+      "expect": ["17600", "14800", "58300"]
+    },
+    { "op": "wait", "seconds": 1.0 },
+
+    {
+      "op": "comment",
+      "text": "Presentation workspace: show the deck and its animation pane, select slide 2 and replace the first word of the title to show slide text editing."
+    },
+    { "op": "click", "at": [339.8, 16], "move_ms": 260 },
+    { "op": "wait", "seconds": 1.2 },
+    {
+      "op": "checkpoint",
+      "name": "presentation",
+      "expect": ["Studio deck.pptx", "Animation pane", "Clipboard"]
+    },
+    { "op": "wait", "seconds": 0.7 },
+    { "op": "click", "at": [130, 438], "move_ms": 280 },
+    { "op": "wait", "seconds": 0.9 },
+    {
+      "op": "checkpoint",
+      "name": "slide_two",
+      "expect": ["document tools", "Review + View"]
+    },
+    { "op": "wait", "seconds": 0.6 },
+    { "op": "doubleclick", "at": [335, 266], "move_ms": 240 },
+    { "op": "wait", "seconds": 0.35 },
+    { "op": "type", "text": "Writer and editor", "delay_ms": 55 },
+    { "op": "wait", "seconds": 0.55 },
+    {
+      "op": "checkpoint",
+      "name": "slide_edited",
+      "expect": ["Writer and editor", "document tools"]
+    },
+    { "op": "wait", "seconds": 0.8 },
+
+    {
+      "op": "comment",
+      "text": "PDF workspace: bundled 12-page sample, then next page."
+    },
+    { "op": "click", "at": [377.5, 16], "move_ms": 260 },
+    { "op": "wait", "seconds": 1.4 },
+    {
+      "op": "checkpoint",
+      "name": "pdf_viewer",
+      "expect": ["Studio.pdf", "12 pages"]
+    },
+    { "op": "wait", "seconds": 0.8 },
+    { "op": "click", "at": [170, 93], "move_ms": 280 },
+    { "op": "wait", "seconds": 0.9 },
+    {
+      "op": "checkpoint",
+      "name": "pdf_page_two",
+      "expect": ["face that matches the file"]
+    },
+    { "op": "wait", "seconds": 0.8 },
+
+    {
+      "op": "comment",
+      "text": "Local Settings: open Downloads to show optional proofing resources are listed as not installed and no sign-in is requested, then close."
+    },
+    { "op": "click", "at": [1299.8, 16], "move_ms": 260 },
+    { "op": "wait", "seconds": 0.8 },
+    {
+      "op": "checkpoint",
+      "name": "settings",
+      "expect": ["Settings", "General", "Proofing"]
+    },
+    { "op": "wait", "seconds": 0.5 },
+    { "op": "click", "at": [544, 166], "move_ms": 260 },
+    { "op": "wait", "seconds": 0.9 },
+    {
+      "op": "checkpoint",
+      "name": "downloads",
+      "expect": ["of 22 packages installed", "Link-safety data", "Licences"]
+    },
+    { "op": "wait", "seconds": 1.2 },
+    { "op": "key", "key": "esc" },
+    { "op": "wait", "seconds": 0.8 },
+    {
+      "op": "checkpoint",
+      "name": "settings_closed",
+      "expect": ["face that matches the file"]
+    },
+    { "op": "wait", "seconds": 0.4 },
+
+    {
+      "op": "comment",
+      "text": "Local account: the person button is a local-only account/About popover. Open About, scroll to source/attribution/privacy, open View licences, step back and close."
+    },
+    { "op": "click", "at": [1323.8, 16], "move_ms": 260 },
+    { "op": "wait", "seconds": 0.5 },
+    {
+      "op": "checkpoint",
+      "name": "local_account_popover",
+      "expect": ["About CrispOffice"]
+    },
+    { "op": "wait", "seconds": 0.6 },
+    { "op": "click", "at": [1230, 103], "move_ms": 240 },
+    { "op": "wait", "seconds": 1.0 },
+    {
+      "op": "checkpoint",
+      "name": "about",
+      "expect": ["independent document, spreadsheet and presentation workspace", "Service Provider", "Contact"]
+    },
+    { "op": "wait", "seconds": 0.7 },
+    { "op": "scroll", "at": [680, 500], "dy": -600, "ms": 450 },
+    { "op": "wait", "seconds": 0.7 },
+    {
+      "op": "checkpoint",
+      "name": "about_source_privacy",
+      "expect": ["Privacy Policy", "Source Code", "MIT-licensed"]
+    },
+    { "op": "wait", "seconds": 0.6 },
+    { "op": "click", "at": [700, 648], "move_ms": 260 },
+    { "op": "wait", "seconds": 1.0 },
+    {
+      "op": "checkpoint",
+      "name": "licences",
+      "expect": ["CrispOffice", "Original Quds Office Suite", "Powered by Flutter", "Product names are used only"]
+    },
+    { "op": "wait", "seconds": 1.2 },
+    { "op": "click", "at": [28, 29], "move_ms": 260 },
+    { "op": "wait", "seconds": 0.8 },
+    { "op": "key", "key": "esc" },
+    { "op": "wait", "seconds": 0.8 },
+    {
+      "op": "checkpoint",
+      "name": "about_closed",
+      "expect": ["face that matches the file"]
+    },
+    { "op": "wait", "seconds": 0.3 },
+
+    {
+      "op": "comment",
+      "text": "Return to the edited document workspace and hold on the final state."
+    },
+    { "op": "click", "at": [263.8, 16], "move_ms": 280 },
+    { "op": "wait", "seconds": 1.0 },
+    {
+      "op": "checkpoint",
+      "name": "return_to_documents",
+      "expect": ["CrispOffice product brief", "File actions", "Document mode"]
+    },
+    { "op": "wait", "seconds": 1.4 }
+  ]
+}

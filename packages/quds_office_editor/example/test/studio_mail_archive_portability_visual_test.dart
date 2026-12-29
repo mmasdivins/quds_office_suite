@@ -319,6 +319,12 @@ Future<GlobalKey> _show(
 
 Future<void> _tap(WidgetTester tester, String key) async {
   final control = _key(key);
+  final menu = _key('archive-commands');
+  if (control.evaluate().isEmpty && menu.evaluate().isNotEmpty) {
+    // On a phone the commands are in a menu.
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+  }
   await tester.ensureVisible(control);
   await tester.pump();
   expect(control.hitTestable(), findsOneWidget);
@@ -451,10 +457,14 @@ void main() {
         const Size(390, 844),
       );
       const strings = StudioStrings(StudioLanguage.ar);
+      final search = tester.getRect(_key('archive-query'));
+      expect(search.top, lessThan(200), reason: 'the search comes first');
+      await tester.tap(_key('archive-commands'));
+      await tester.pumpAndSettle();
       expect(find.text(strings.archiveImportDirectory), findsOneWidget);
       expect(find.text(strings.archiveBulkExport), findsOneWidget);
       expect(
-        Directionality.of(tester.element(_key('archive-bulk-export'))),
+        Directionality.of(tester.element(find.text(strings.archiveBulkExport))),
         TextDirection.rtl,
       );
       await _capture(tester, capture, 'archive-portability-mobile-ar');

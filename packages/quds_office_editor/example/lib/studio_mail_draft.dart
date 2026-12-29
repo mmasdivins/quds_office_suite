@@ -86,6 +86,10 @@ final class StudioMailDraft {
   final StudioMailCryptoMode signMode;
   final StudioMailCryptoMode encryptMode;
 
+  bool get isProtected =>
+      signMode != StudioMailCryptoMode.none ||
+      encryptMode != StudioMailCryptoMode.none;
+
   static const maxBodyBytes = 1024 * 1024;
 
   static bool isSupportedAddress(String address) =>

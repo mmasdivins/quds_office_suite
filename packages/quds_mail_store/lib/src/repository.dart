@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:drift/drift.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
+import 'package:quds_office_engine/quds_office_engine.dart'
+    show hasOptionalMarks, withoutOptionalMarks;
 
 import 'archive_text.dart';
 import 'codec.dart';
@@ -10,6 +12,7 @@ import 'errors.dart';
 import 'flag_journal_models.dart';
 import 'models.dart';
 import 'schema/database.dart';
+import 'search_text.dart';
 
 part 'search_journal.dart';
 part 'local_accounts.dart';

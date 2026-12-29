@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_store/quds_mail_store.dart';
 import 'package:quds_mail_ui/quds_mail_ui.dart';
+import 'package:quds_office_engine/quds_office_engine.dart'
+    show compareOfficeText;
 
 import 'studio_mail_message_view.dart';
 import 'studio_mail_cached_search.dart';
@@ -439,7 +441,7 @@ class _StudioMailCachedSearchDialogState
         _savedSearches = [
           ..._savedSearches.where((entry) => entry.id != saved.id),
           saved,
-        ]..sort((a, b) => a.nameKey.compareTo(b.nameKey));
+        ]..sort((a, b) => compareOfficeText(a.nameKey, b.nameKey));
         _savedSearch = saved;
         _savedNotice = widget.strings.mailSavedSearchSaved;
       });
@@ -1078,11 +1080,15 @@ class _StudioMailCachedSearchDialogState
     ],
   );
 
+  bool get _narrow => MediaQuery.sizeOf(context).width < 600;
+
   Widget _controls() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Text(widget.strings.mailCachedSearchAbout),
-      const SizedBox(height: 16),
+      if (!_narrow) ...[
+        Text(widget.strings.mailCachedSearchAbout),
+        const SizedBox(height: 16),
+      ],
       if (_savedStore != null) _savedControls(),
       DropdownButtonFormField<String>(
         key: const ValueKey('studio-mail-cached-search-scope'),
@@ -1241,6 +1247,10 @@ class _StudioMailCachedSearchDialogState
         tilePadding: EdgeInsets.zero,
         title: Text(widget.strings.mailCachedSearchHelp),
         children: [
+          if (_narrow) ...[
+            Text(widget.strings.mailCachedSearchAbout),
+            const SizedBox(height: 8),
+          ],
           Text(widget.strings.mailCachedSearchGrammar),
           const SizedBox(height: 8),
           for (final example in const [

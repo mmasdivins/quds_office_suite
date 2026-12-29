@@ -234,11 +234,21 @@ class ReportStudioPageState extends State<ReportStudioPage> {
     try {
       _doc.loadBytes(bytes, name: file.name);
     } on ReportTemplateException catch (e) {
-      _cannot('Cannot open {name}: {error}', file.name, '$e');
+      _cannot('Cannot open {name}: {error}', file.name, _reason(e));
     } on ReportPackageException catch (e) {
-      _cannot('Cannot open {name}: {error}', file.name, e.message);
+      _cannot('Cannot open {name}: {error}', file.name, _reason(e));
     }
   }
+
+  /// Why [error] happened, in the language of the window.
+  String _reason(Exception error) => switch (error) {
+    ReportTemplateException(:final errors) =>
+      errors.isEmpty ? '' : _s.designer.diagnostic(errors.first.summary),
+    ReportPackageException(:final message) => _s.designer.message(message),
+    FileSystemException(:final osError?) => osError.message,
+    FileSystemException(:final message) => message,
+    _ => '$error',
+  };
 
   void _cannot(String message, String name, String error) {
     _toast(
@@ -258,20 +268,20 @@ class ReportStudioPageState extends State<ReportStudioPage> {
       _cannot(
         'Cannot open {name}: {error}',
         ReportDocument.baseName(path),
-        '$e',
+        _reason(e),
       );
     } on ReportPackageException catch (e) {
       _cannot(
         'Cannot open {name}: {error}',
         ReportDocument.baseName(path),
-        e.message,
+        _reason(e),
       );
     } on FileSystemException catch (e) {
       await widget.recent.remove(path);
       _cannot(
         'Cannot read {name}: {error}',
         ReportDocument.baseName(path),
-        e.message,
+        _reason(e),
       );
     }
   }
@@ -305,10 +315,10 @@ class ReportStudioPageState extends State<ReportStudioPage> {
       );
       return true;
     } on FileSystemException catch (e) {
-      _cannot('Cannot save: {error}', '', e.message);
+      _cannot('Cannot save: {error}', '', _reason(e));
       return false;
     } on ReportPackageException catch (e) {
-      _cannot('Cannot save: {error}', '', e.message);
+      _cannot('Cannot save: {error}', '', _reason(e));
       return false;
     }
   }
@@ -410,7 +420,7 @@ class ReportStudioPageState extends State<ReportStudioPage> {
         }),
       );
     } on FileSystemException catch (e) {
-      _cannot('Cannot export: {error}', '', e.message);
+      _cannot('Cannot export: {error}', '', _reason(e));
     }
   }
 
@@ -700,7 +710,11 @@ class ReportStudioPageState extends State<ReportStudioPage> {
           children: <Widget>[
             Row(
               children: <Widget>[
-                Expanded(child: Text(head.familyTitle)),
+                Expanded(
+                  child: Text(
+                    _s.isRtl ? head.familyTitle : _s.t(head.familyTitle),
+                  ),
+                ),
                 const SizedBox(width: 12),
                 Text(
                   head.familyTitleAr,
@@ -713,7 +727,7 @@ class ReportStudioPageState extends State<ReportStudioPage> {
               ],
             ),
             Text(
-              head.description,
+              _s.t(head.description),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 11, color: Color(0xFF6B7280)),
@@ -731,7 +745,9 @@ class ReportStudioPageState extends State<ReportStudioPage> {
               for (final ReportTemplateInfo head in heads)
                 if (head.category == c) family(head),
             ],
-            child: Text('${c.title}  ·  ${c.titleAr}'),
+            child: Text(
+              _s.isRtl ? c.titleAr : '${_s.t(c.title)}  ·  ${c.titleAr}',
+            ),
           ),
       if (_catalog.folder != null) ...<Widget>[
         const Divider(height: 8),
@@ -788,9 +804,9 @@ class ReportStudioPageState extends State<ReportStudioPage> {
         }),
       );
     } on FileSystemException catch (e) {
-      _cannot('Cannot save the template: {error}', '', e.message);
+      _cannot('Cannot save the template: {error}', '', _reason(e));
     } on ReportPackageException catch (e) {
-      _cannot('Cannot save the template: {error}', '', e.message);
+      _cannot('Cannot save the template: {error}', '', _reason(e));
     }
   }
 
@@ -809,9 +825,9 @@ class ReportStudioPageState extends State<ReportStudioPage> {
       await Process.start(opener, <String>[dir.path], runInShell: false);
       await _catalog.load();
     } on FileSystemException catch (e) {
-      _cannot('Cannot open {name}: {error}', dir.path, e.message);
+      _cannot('Cannot open {name}: {error}', dir.path, _reason(e));
     } on ProcessException catch (e) {
-      _cannot('Cannot open {name}: {error}', dir.path, e.message);
+      _cannot('Cannot open {name}: {error}', dir.path, _reason(e));
     }
   }
 
@@ -913,7 +929,7 @@ class ReportStudioPageState extends State<ReportStudioPage> {
                 MenuItemButton(
                   leadingIcon: Icon(_categoryIcon(c), size: 18),
                   onPressed: () => _saveAsTemplate(c),
-                  child: Text(_s.isRtl ? c.titleAr : c.title),
+                  child: Text(_s.t(c.title)),
                 ),
             ],
             child: Text(_s.t('Save as template')),
@@ -1002,6 +1018,7 @@ class ReportStudioPageState extends State<ReportStudioPage> {
                 in <(StudioLanguage, String)>[
                   (StudioLanguage.system, s.t('Same as the system')),
                   (StudioLanguage.english, 'English'),
+                  (StudioLanguage.german, 'Deutsch'),
                   (StudioLanguage.arabic, 'العربية'),
                 ])
               MenuItemButton(

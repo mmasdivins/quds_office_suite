@@ -275,9 +275,10 @@ extension MailCachedHeaderSearch on SqliteMailRepository {
         SqliteMailRepository._fail(MailProblemCode.invalidInput);
       }
       parsed = null;
+      if (cursor == null) await _indexLetters(account, query);
     } else {
       try {
-        parsed = MailHeaderSearchQuery.parse(query);
+        parsed = MailHeaderSearchQuery.parse(query, normalize: mailSearchText);
       } on MailHeaderSearchException {
         SqliteMailRepository._fail(MailProblemCode.invalidInput);
       }

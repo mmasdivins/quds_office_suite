@@ -1750,9 +1750,10 @@ class RenderReportDataExplorer extends RenderBox {
     config
       ..isSemanticBoundary = true
       ..textDirection = TextDirection.ltr
-      ..label = 'Report data explorer'
+      ..label = _controller.strings.t('Report data explorer')
       ..value =
-          '${t.title}: ${t.rows.length} rows, ${t.columns.length} columns';
+          '${t.title}: ${_controller.strings.count(t.rows.length, 'row')}, '
+          '${_controller.strings.count(t.columns.length, 'column')}';
   }
 }
 

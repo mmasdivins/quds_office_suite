@@ -210,6 +210,55 @@ void main() {
     expect(value(await archive.statistics()).messages, 1);
   });
 
+  test('finds words however they are marked, in older archives, too', () async {
+    final saved = await add(
+      message(
+        'one',
+        subject: 'רִבִּי עֲקִיבָא',
+        plain: 'كَتَبَ مُحَمَّدٌ كِتَابًا',
+      ),
+    );
+    await add(message('two'));
+    final id = saved.entry.id;
+    Future<void> check() async {
+      for (final query in [
+        'محمد',
+        'bcontent:محمد*',
+        '"كتب محمد"',
+        'مُحَمَّد',
+        'subject:עקיבא',
+      ]) {
+        expect(await find(query), [id], reason: query);
+      }
+      expect(await find('محمود'), isEmpty);
+      expect(value(await archive.verifyIntegrity()).issues, isEmpty);
+    }
+
+    await check();
+    final hit = value(
+      await archive.search(const MailArchiveSearchRequest(query: 'محمد')),
+    ).hits.single;
+    expect(hit.preview, 'كَتَبَ مُحَمَّدٌ كِتَابًا');
+
+    // As an older version has left it
+    database
+      ..execute('UPDATE archive_fts SET subject=?,body=? WHERE id=?', [
+        'רִבִּי עֲקִיבָא',
+        'كَتَبَ مُحَمَّدٌ كِتَابًا',
+        id,
+      ])
+      ..execute('DROP TABLE archive_fts_letters');
+    await archive.close();
+    await open();
+    expect(value(await archive.verifyIntegrity()).issues, isEmpty);
+    // A search works if the older index cannot be changed.
+    fault = (_) =>
+        throw const MailStoreStorageException(MailProblemCode.storageFailure);
+    expect(await find('subject:עקיבא'), isEmpty);
+    fault = null;
+    await check();
+  });
+
   for (final query in [
     'subject:quarterly',
     'from:Alice',

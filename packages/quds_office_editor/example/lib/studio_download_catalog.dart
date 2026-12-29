@@ -1,3 +1,4 @@
+import 'package:crisp_marker/crisp_marker.dart' show MarkerModel;
 import 'package:flutter/foundation.dart';
 import 'package:quds_proofing_spacy/quds_proofing_spacy.dart';
 
@@ -5,6 +6,7 @@ import 'studio_font_pack_host.dart';
 
 import 'studio_arabic_morph_host.dart';
 import 'studio_hunspell_host.dart';
+import 'studio_marker_models.dart';
 import 'studio_ocr_model.dart';
 import 'studio_spacy_host.dart';
 
@@ -17,6 +19,7 @@ enum StudioDownloadKind {
   entities,
   fonts,
   ocr,
+  marks,
 }
 
 /// The state a package row shows in its status chip.
@@ -37,7 +40,7 @@ enum StudioDownloadState {
 
 /// Which existing review dialog shows source, files, SHA-256 and licence and
 /// performs the explicit install.
-enum StudioDownloadReview { dictionaries, analysis, fontPack, ocr }
+enum StudioDownloadReview { dictionaries, analysis, fontPack, ocr, marks }
 
 /// One downloadable package, read from the hosts. The Language downloads
 /// overview lists exactly these; the review dialogs install them.
@@ -192,6 +195,7 @@ List<StudioDownloadItem> studioDownloadCatalog({
   required StudioSpacyHost spacy,
   StudioFontPackHost? fontPacks,
   StudioOcrModel? ocrModel,
+  StudioMarkerModels? markers,
   bool pdfOcrOnly = false,
   StudioDownloadActivity? activity,
 }) {
@@ -415,6 +419,21 @@ List<StudioDownloadItem> studioDownloadCatalog({
         installed: status.installed,
         problem: status.problem,
         remove: () => fontPacks!.remove(pack),
+      ),
+    );
+  }
+  for (final model in markers?.models ?? const <MarkerModel>[]) {
+    items.add(
+      item(
+        id: model.id,
+        kind: StudioDownloadKind.marks,
+        language: model.language,
+        title: model.title,
+        bytes: model.bytes,
+        licence: model.licence,
+        review: StudioDownloadReview.marks,
+        installed: markers!.installed(model),
+        remove: () => markers.remove(model),
       ),
     );
   }

@@ -284,37 +284,38 @@ class _PdfSampleGalleryDialogState extends State<PdfSampleGalleryDialog> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        SizedBox(
-          height: 42,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            children: <Widget>[
-              for (final String group in StudioPdfGallery.templateGroups)
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(end: 6),
-                  child: ChoiceChip(
-                    label: Text(
-                      StudioPdfGallery.templateGroupTitle(group, arabic),
-                    ),
-                    selected: group == _group,
-                    selectedColor: accent.withValues(alpha: 0.18),
-                    labelStyle: TextStyle(
-                      fontSize: 12,
-                      fontWeight: group == _group
-                          ? FontWeight.w700
-                          : FontWeight.w500,
-                      color: group == _group ? accent : onSurface,
-                    ),
-                    onSelected: (_) => setState(() {
-                      _group = group;
-                      WidgetsBinding.instance.addPostFrameCallback(
-                        (_) => _scrollToSelected(),
-                      );
-                    }),
-                  ),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                key: const ValueKey('studio-pdf-template-group'),
+                value: _group,
+                isDense: true,
+                borderRadius: BorderRadius.circular(8),
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: onSurface,
                 ),
-            ],
+                items: [
+                  for (final group in StudioPdfGallery.templateGroups)
+                    DropdownMenuItem(
+                      value: group,
+                      child: Text(
+                        StudioPdfGallery.templateGroupTitle(group, arabic),
+                      ),
+                    ),
+                ],
+                onChanged: (group) => setState(() {
+                  _group = group!;
+                  WidgetsBinding.instance.addPostFrameCallback(
+                    (_) => _scrollToSelected(),
+                  );
+                }),
+              ),
+            ),
           ),
         ),
         Expanded(child: list),

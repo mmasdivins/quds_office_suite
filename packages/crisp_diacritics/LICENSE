@@ -1,0 +1,46 @@
+MIT License (code, scripts, and web playground)
+
+Copyright (c) 2026 CrispStrobe
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+lib/src/unicode_data.g.dart is derived from the Unicode Character Database,
+(c) Unicode, Inc., under the Unicode License v3
+(https://www.unicode.org/license.txt).
+
+lib/src/keyboard_data.g.dart is derived from xkeyboard-config, under the
+licences in LICENSE-XKB.txt.
+
+lib/assets/hebrew.cdr and lib/assets/greek.cdr hold the glyph substitution
+tables of the fonts Niqqud Noto and Polytonic Gentium, under the SIL Open Font
+License 1.1 (../base/OFL-*.txt in the repository). They were counted from the
+corpora named in the README of the repository, some of which ask for
+attribution: Open Scriptures Hebrew Bible (CC BY 4.0), SBLGNT (CC BY 4.0),
+Perseus Digital Library (CC BY-SA 4.0), Universal Dependencies.
+
+lib/assets/arabic.cdr holds the glyph substitution tables of the font Tashkeel
+Kitab by ieasybooks (https://github.com/ieasybooks/tashkeel-kitab; code under
+the MIT License, font under the SIL Open Font License 1.1).
+
+lib/assets/arabic_words.xz holds words and how frequent they are, counted from
+Wikipedia in Arabic and Moroccan Arabic (CC BY-SA 4.0), arabic_tweets_dialects
+by amgadhasan (MIT) and the Arabic Dialects Dataset by Mahmoud El-Haj, Paul
+Rayson and Mariam Aboelezz (CC BY 4.0).

@@ -832,18 +832,7 @@ class _StudioMailUnifiedInboxState extends State<StudioMailUnifiedInbox> {
           child: ListView(
             shrinkWrap: true,
             children: [
-              for (final account in _entries)
-                ListTile(
-                  title: Text(account.source._label ?? account.fallback),
-                  subtitle: Text(_coverage(account.source)),
-                  trailing: TextButton(
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      account.openAccount();
-                    },
-                    child: Text(_openAccountLabel),
-                  ),
-                ),
+              for (final account in _entries) _coverageTile(context, account),
             ],
           ),
         ),
@@ -854,6 +843,34 @@ class _StudioMailUnifiedInboxState extends State<StudioMailUnifiedInbox> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _coverageTile(
+    BuildContext context,
+    StudioMailUnifiedInboxEntry account,
+  ) {
+    final open = TextButton(
+      onPressed: () {
+        Navigator.of(context).pop();
+        account.openAccount();
+      },
+      child: Text(_openAccountLabel),
+    );
+    final coverage = Text(_coverage(account.source));
+    // Beside the button, a phone has no room left for the text.
+    final below =
+        MediaQuery.sizeOf(context).width <
+        MediaQuery.textScalerOf(context).scale(480);
+    return ListTile(
+      title: Text(account.source._label ?? account.fallback),
+      subtitle: below
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [coverage, open],
+            )
+          : coverage,
+      trailing: below ? null : open,
     );
   }
 

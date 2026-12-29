@@ -16,6 +16,8 @@ extension StudioNotesStrings on StudioStrings {
   String get notesAccounts => _notesText('Accounts', 'Konten', 'الحسابات');
   String get notesNotebooks =>
       _notesText('Notebooks', 'Notizbücher', 'دفاتر الملاحظات');
+  String get notesAllCategories =>
+      _notesText('All categories', 'Alle Kategorien', 'كل الفئات');
   String get notesSearchHint => _notesText(
     'Search notes…',
     'Notizen durchsuchen…',

@@ -7,13 +7,21 @@ import 'package:quds_mail_core/quds_mail_core.dart';
 import 'package:quds_mail_mime/quds_mail_mime.dart';
 
 import 'credentials/secure_storage_service.dart' show SecureStorage;
+import 'studio_command_menu.dart';
+import 'studio_error_text.dart';
+import 'studio_strings.dart';
 
 /// Shared credential-vault key matching `crispoffice_cli` (`cli_crypto_keys.dart`)
 /// so keys created or imported in Studio GUI work seamlessly in the CLI too.
 const studioMailCryptoKeyringStorageKey = 'crispoffice.mail.crypto.keyring.v1';
 
 /// Outbound signing or encryption protocol choice in Studio Mail compose.
-enum StudioMailCryptoMode { none, smime, pgp }
+///
+/// The draft store keeps the same choice, so a reopened draft does not lose it.
+typedef StudioMailCryptoMode = MailDraftProtection;
+
+/// Loads the keys when a message asks for protection.
+typedef StudioMailKeyringLoader = Future<MailCryptoKeyring> Function();
 
 /// Non-secret metadata entry for displaying a stored key or certificate in UI.
 final class StudioMailCryptoEntry {
@@ -32,7 +40,18 @@ final class StudioMailCryptoEntry {
   final String label;
   final String fingerprint;
   final String? publicMaterial;
+
+  /// Whether the private key belongs to it, too.
+  bool get isOwn => category.endsWith('-id');
+
+  String get protocol => category.startsWith('smime') ? 'S/MIME' : 'OpenPGP';
 }
+
+/// `Name <address>`, or the address alone where that is the name, too.
+String _certificateLabel(Object? name, Object? email) =>
+    '${name ?? ''}'.trim().isEmpty || name == email
+    ? '${email ?? ''}'
+    : '$name <${email ?? ''}>';
 
 /// Manages local S/MIME X.509 certificates/identities and OpenPGP RSA keys
 /// persisted in [SecureStorage] (or an in-memory map for tests).
@@ -93,7 +112,7 @@ final class StudioMailCryptoKeyringStore {
       StudioMailCryptoEntry(
         id: r['id'] as String? ?? '',
         category: 'smime-id',
-        label: '${r['name'] ?? ''} <${r['email'] ?? ''}>',
+        label: _certificateLabel(r['name'], r['email']),
         fingerprint: r['fingerprint'] as String? ?? '',
         publicMaterial: r['certPem'] as String?,
       ),
@@ -101,7 +120,7 @@ final class StudioMailCryptoKeyringStore {
       StudioMailCryptoEntry(
         id: r['id'] as String? ?? '',
         category: 'smime-cert',
-        label: '${r['name'] ?? ''} <${r['email'] ?? ''}>',
+        label: _certificateLabel(r['name'], r['email']),
         fingerprint: r['fingerprint'] as String? ?? '',
         publicMaterial: r['certPem'] as String?,
       ),
@@ -131,7 +150,9 @@ final class StudioMailCryptoKeyringStore {
       if (pem != null) {
         try {
           certs.add(parseX509CertificatePem(pem));
-        } on Object {/* skip malformed */}
+        } on Object {
+          /* skip malformed */
+        }
       }
     }
     for (final row in _smimeIdentities) {
@@ -143,7 +164,9 @@ final class StudioMailCryptoKeyringStore {
           final key = parseRsaPrivateKeyPem(keyPem);
           smimeIds.add(MailSmimeIdentity(certificate: cert, privateKey: key));
           certs.add(cert);
-        } on Object {/* skip malformed */}
+        } on Object {
+          /* skip malformed */
+        }
       }
     }
     final pgpPubs = <MailPgpPublicKey>[];
@@ -153,7 +176,9 @@ final class StudioMailCryptoKeyringStore {
       if (armor != null) {
         try {
           pgpPubs.add(parseOpenPgpPublicKeyArmor(armor));
-        } on Object {/* skip malformed */}
+        } on Object {
+          /* skip malformed */
+        }
       }
     }
     for (final row in _pgpIdentities) {
@@ -165,7 +190,9 @@ final class StudioMailCryptoKeyringStore {
           final key = parseRsaPrivateKeyPem(keyPem);
           pgpIds.add(MailPgpKeyPair(publicKey: pub, privateKey: key));
           pgpPubs.add(pub);
-        } on Object {/* skip malformed */}
+        } on Object {
+          /* skip malformed */
+        }
       }
     }
     return MailCryptoKeyring(
@@ -211,7 +238,7 @@ final class StudioMailCryptoKeyringStore {
       return StudioMailCryptoEntry(
         id: id,
         category: 'smime-id',
-        label: '$cleanName <$cleanEmail>',
+        label: _certificateLabel(cleanName, cleanEmail),
         fingerprint: cert.sha256Fingerprint,
         publicMaterial: cert.toPem(),
       );
@@ -254,7 +281,7 @@ final class StudioMailCryptoKeyringStore {
       return StudioMailCryptoEntry(
         id: id,
         category: 'smime-cert',
-        label: '${cert.subjectCommonName} <${cert.subjectEmail ?? ''}>',
+        label: _certificateLabel(cert.subjectCommonName, cert.subjectEmail),
         fingerprint: cert.sha256Fingerprint,
         publicMaterial: cert.toPem(),
       );
@@ -290,96 +317,6 @@ final class StudioMailCryptoKeyringStore {
     _pgpPublicKeys.removeWhere((r) => r['id'] == id);
     await _save();
   }
-}
-
-/// Applies real S/MIME or OpenPGP signing and/or encryption to an outbound
-/// MIME payload using [keyring].
-Uint8List applyStudioOutboundCrypto({
-  required Uint8List plainMime,
-  required MailCryptoKeyring keyring,
-  required String sender,
-  required List<String> recipients,
-  required String subject,
-  StudioMailCryptoMode signMode = StudioMailCryptoMode.none,
-  StudioMailCryptoMode encryptMode = StudioMailCryptoMode.none,
-}) {
-  if (signMode == StudioMailCryptoMode.none &&
-      encryptMode == StudioMailCryptoMode.none) {
-    return plainMime;
-  }
-  var payload = plainMime;
-  final toHeader = recipients.join(', ');
-  if (signMode == StudioMailCryptoMode.smime) {
-    final id =
-        keyring.smimeIdentities
-            .where(
-              (i) =>
-                  i.certificate.identity.toLowerCase() == sender.toLowerCase(),
-            )
-            .firstOrNull ??
-        keyring.smimeIdentities.firstOrNull;
-    if (id == null) {
-      throw StateError('No S/MIME signing identity configured in keyring.');
-    }
-    payload = signSmimeMime(
-      payload,
-      identity: id,
-      from: encryptMode == StudioMailCryptoMode.none ? sender : null,
-      to: encryptMode == StudioMailCryptoMode.none ? toHeader : null,
-      subject: encryptMode == StudioMailCryptoMode.none ? subject : null,
-    );
-  } else if (signMode == StudioMailCryptoMode.pgp) {
-    final id =
-        keyring.pgpIdentities
-            .where(
-              (i) =>
-                  i.publicKey.userId.toLowerCase().contains(sender.toLowerCase()),
-            )
-            .firstOrNull ??
-        keyring.pgpIdentities.firstOrNull;
-    if (id == null) {
-      throw StateError('No OpenPGP signing identity configured in keyring.');
-    }
-    payload = signOpenPgpMime(
-      payload,
-      identity: id,
-      from: encryptMode == StudioMailCryptoMode.none ? sender : null,
-      to: encryptMode == StudioMailCryptoMode.none ? toHeader : null,
-      subject: encryptMode == StudioMailCryptoMode.none ? subject : null,
-    );
-  }
-  if (encryptMode == StudioMailCryptoMode.smime) {
-    final target = recipients.firstOrNull?.toLowerCase() ?? '';
-    final cert = keyring.trustedCertificates
-        .where((c) => c.identity.toLowerCase() == target)
-        .firstOrNull;
-    if (cert == null) {
-      throw StateError('No trusted S/MIME certificate found for $target.');
-    }
-    payload = encryptSmimeMime(
-      payload,
-      recipientCert: cert,
-      from: sender,
-      to: toHeader,
-      subject: subject,
-    );
-  } else if (encryptMode == StudioMailCryptoMode.pgp) {
-    final target = recipients.firstOrNull?.toLowerCase() ?? '';
-    final pub = keyring.pgpPublicKeys
-        .where((k) => k.userId.toLowerCase().contains(target))
-        .firstOrNull;
-    if (pub == null) {
-      throw StateError('No trusted OpenPGP public key found for $target.');
-    }
-    payload = encryptOpenPgpMime(
-      payload,
-      recipientKey: pub,
-      from: sender,
-      to: toHeader,
-      subject: subject,
-    );
-  }
-  return payload;
 }
 
 /// Verifies S/MIME or OpenPGP signatures and decrypts encrypted messages using
@@ -419,11 +356,13 @@ MailMessage verifyOrDecryptStudioMessage(
 Future<void> showStudioMailKeyringDialog(
   BuildContext context, {
   required StudioMailCryptoKeyringStore store,
+  StudioStrings strings = const StudioStrings(StudioLanguage.en),
   String initialEmail = '',
   int generateBitLength = 2048,
 }) => showDialog<void>(
   context: context,
   builder: (_) => _StudioMailKeyringDialog(
+    strings: strings,
     store: store,
     initialEmail: initialEmail,
     generateBitLength: generateBitLength,
@@ -432,11 +371,13 @@ Future<void> showStudioMailKeyringDialog(
 
 class _StudioMailKeyringDialog extends StatefulWidget {
   const _StudioMailKeyringDialog({
+    required this.strings,
     required this.store,
     required this.initialEmail,
     required this.generateBitLength,
   });
 
+  final StudioStrings strings;
   final StudioMailCryptoKeyringStore store;
   final String initialEmail;
   final int generateBitLength;
@@ -463,7 +404,7 @@ class _StudioMailKeyringDialogState extends State<_StudioMailKeyringDialog> {
     try {
       await widget.store.load();
     } on Object {
-      _status = 'Failed to load keyring.';
+      _status = widget.strings.productivity('Failed to load keyring.');
       _isError = true;
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -471,10 +412,16 @@ class _StudioMailKeyringDialogState extends State<_StudioMailKeyringDialog> {
   }
 
   Future<void> _generate() async {
-    final res = await showDialog<({StudioMailCryptoMode mode, String email, String name})>(
-      context: context,
-      builder: (_) => _GenerateIdentityDialog(initialEmail: widget.initialEmail),
-    );
+    final res =
+        await showDialog<
+          ({StudioMailCryptoMode mode, String email, String name})
+        >(
+          context: context,
+          builder: (_) => _GenerateIdentityDialog(
+            strings: widget.strings,
+            initialEmail: widget.initialEmail,
+          ),
+        );
     if (res == null || res.email.isEmpty || !mounted) return;
     setState(() {
       _busy = true;
@@ -491,13 +438,16 @@ class _StudioMailKeyringDialogState extends State<_StudioMailKeyringDialog> {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _status = 'Generated ${entry.category}: ${entry.id}';
+        _status = widget.strings.filled('Generated {}: {}', [
+          entry.protocol,
+          entry.label,
+        ]);
       });
     } on Object catch (e) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _status = 'Key generation failed: $e';
+        _status = widget.strings.filled('Key generation failed: {}', [e]);
         _isError = true;
       });
     }
@@ -506,7 +456,7 @@ class _StudioMailKeyringDialogState extends State<_StudioMailKeyringDialog> {
   Future<void> _import() async {
     final raw = await showDialog<String>(
       context: context,
-      builder: (_) => const _ImportKeyDialog(),
+      builder: (_) => _ImportKeyDialog(strings: widget.strings),
     );
     if (raw == null || raw.trim().isEmpty || !mounted) return;
     setState(() {
@@ -519,25 +469,68 @@ class _StudioMailKeyringDialogState extends State<_StudioMailKeyringDialog> {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _status = 'Imported ${entry.category}: ${entry.id}';
+        _status = widget.strings.filled('Imported {}: {}', [
+          entry.protocol,
+          entry.label,
+        ]);
       });
     } on Object catch (e) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _status = '$e';
+        _status = studioErrorText(e, widget.strings);
         _isError = true;
       });
     }
   }
 
+  void _copy(StudioMailCryptoEntry entry) {
+    unawaited(Clipboard.setData(ClipboardData(text: entry.publicMaterial!)));
+    setState(() {
+      _status = widget.strings.filled('Copied public key for {}.', [
+        entry.label,
+      ]);
+      _isError = false;
+    });
+  }
+
   Future<void> _delete(StudioMailCryptoEntry entry) async {
+    final strings = widget.strings;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(strings.filled('Delete “{}”?', [entry.label])),
+        content: Text(
+          strings.productivity(
+            entry.isOwn
+                ? widget.strings.productivity(
+                    'This is your private key. Without it, messages that were encrypted for it can never be read again. There is no other copy in CrispOffice.',
+                  )
+                : widget.strings.productivity(
+                    'Messages to this person can no longer be encrypted until the key is imported again.',
+                  ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(strings.productivity('Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('keyring-delete-confirm'),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(strings.productivity('Delete key')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     setState(() => _busy = true);
     await widget.store.deleteEntry(entry.id);
     if (!mounted) return;
     setState(() {
       _busy = false;
-      _status = 'Deleted ${entry.id}.';
+      _status = widget.strings.filled('Deleted {}.', [entry.label]);
       _isError = false;
     });
   }
@@ -547,15 +540,12 @@ class _StudioMailKeyringDialogState extends State<_StudioMailKeyringDialog> {
     final theme = Theme.of(context);
     final items = widget.store.entries;
     return AlertDialog(
-      title: const Row(
+      title: Row(
         children: [
           Icon(Icons.vpn_key_outlined),
           SizedBox(width: 8),
           Expanded(
-            child: Text(
-              'S/MIME & OpenPGP Keys',
-              overflow: TextOverflow.ellipsis,
-            ),
+            child: Text(widget.strings.productivity('S/MIME & OpenPGP Keys')),
           ),
         ],
       ),
@@ -573,13 +563,13 @@ class _StudioMailKeyringDialogState extends State<_StudioMailKeyringDialog> {
                   key: const ValueKey('keyring-generate-button'),
                   onPressed: _busy || _loading ? null : _generate,
                   icon: const Icon(Icons.add, size: 18),
-                  label: const Text('Generate'),
+                  label: Text(widget.strings.productivity('Generate')),
                 ),
                 OutlinedButton.icon(
                   key: const ValueKey('keyring-import-button'),
                   onPressed: _busy || _loading ? null : _import,
                   icon: const Icon(Icons.file_upload_outlined, size: 18),
-                  label: const Text('Import'),
+                  label: Text(widget.strings.productivity('Import')),
                 ),
               ],
             ),
@@ -600,9 +590,11 @@ class _StudioMailKeyringDialogState extends State<_StudioMailKeyringDialog> {
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : items.isEmpty
-                  ? const Center(
+                  ? Center(
                       child: Text(
-                        'No S/MIME certificates or OpenPGP keys stored yet.',
+                        widget.strings.productivity(
+                          'No S/MIME certificates or OpenPGP keys stored yet.',
+                        ),
                       ),
                     )
                   : ListView.separated(
@@ -610,53 +602,97 @@ class _StudioMailKeyringDialogState extends State<_StudioMailKeyringDialog> {
                       separatorBuilder: (_, _) => const SizedBox(height: 6),
                       itemBuilder: (ctx, i) {
                         final item = items[i];
-                        final isOwn = item.category.endsWith('-id');
+                        final isOwn = item.isOwn;
+                        final narrow = MediaQuery.sizeOf(context).width < 600;
                         return Card(
                           margin: EdgeInsets.zero,
                           child: ListTile(
                             key: ValueKey('keyring-entry-${item.id}'),
-                            leading: Icon(
-                              isOwn
-                                  ? Icons.key_outlined
-                                  : Icons.verified_user_outlined,
+                            contentPadding: narrow
+                                ? const EdgeInsetsDirectional.only(start: 12)
+                                : null,
+                            leading: narrow
+                                ? null
+                                : Icon(
+                                    isOwn
+                                        ? Icons.key_outlined
+                                        : Icons.verified_user_outlined,
+                                  ),
+                            title: Text(
+                              item.label,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            title: Text(item.label),
                             subtitle: Text(
-                              '${item.category} · ${item.fingerprint.length > 24 ? '${item.fingerprint.substring(0, 24)}…' : item.fingerprint}',
+                              '${item.protocol} · ${widget.strings.productivity(isOwn ? 'Own private key' : 'Public key of a contact')}\n${item.fingerprint}',
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (item.publicMaterial != null)
-                                  IconButton(
-                                    tooltip: 'Copy public key / certificate',
-                                    onPressed: _busy
-                                        ? null
-                                        : () {
-                                            Clipboard.setData(
-                                              ClipboardData(
-                                                text: item.publicMaterial!,
-                                              ),
-                                            );
-                                            setState(() {
-                                              _status =
-                                                  'Copied public key for ${item.id}.';
-                                              _isError = false;
-                                            });
-                                          },
-                                    icon: const Icon(Icons.copy, size: 18),
+                            trailing: narrow
+                                ? StudioCommandMenu(
+                                    key: ValueKey('keyring-more-${item.id}'),
+                                    tooltip: widget.strings.productivity(
+                                      'More commands',
+                                    ),
+                                    commands: [
+                                      if (item.publicMaterial != null)
+                                        (
+                                          key: ValueKey(
+                                            'keyring-copy-${item.id}',
+                                          ),
+                                          icon: Icons.copy,
+                                          label: widget.strings.productivity(
+                                            'Copy public key / certificate',
+                                          ),
+                                          run: _busy ? null : () => _copy(item),
+                                        ),
+                                      (
+                                        key: ValueKey(
+                                          'keyring-delete-${item.id}',
+                                        ),
+                                        icon: Icons.delete_outline,
+                                        label: widget.strings.productivity(
+                                          'Delete key',
+                                        ),
+                                        run: _busy
+                                            ? null
+                                            : () => unawaited(_delete(item)),
+                                      ),
+                                    ],
+                                  )
+                                : Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (item.publicMaterial != null)
+                                        IconButton(
+                                          tooltip: widget.strings.productivity(
+                                            'Copy public key / certificate',
+                                          ),
+                                          onPressed: _busy
+                                              ? null
+                                              : () => _copy(item),
+                                          icon: const Icon(
+                                            Icons.copy,
+                                            size: 18,
+                                          ),
+                                        ),
+                                      IconButton(
+                                        key: ValueKey(
+                                          'keyring-delete-${item.id}',
+                                        ),
+                                        tooltip: widget.strings.productivity(
+                                          'Delete key',
+                                        ),
+                                        onPressed: _busy
+                                            ? null
+                                            : () => _delete(item),
+                                        icon: const Icon(
+                                          Icons.delete_outline,
+                                          size: 18,
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                IconButton(
-                                  key: ValueKey('keyring-delete-${item.id}'),
-                                  tooltip: 'Delete key',
-                                  onPressed: _busy ? null : () => _delete(item),
-                                  icon: const Icon(
-                                    Icons.delete_outline,
-                                    size: 18,
-                                  ),
-                                ),
-                              ],
-                            ),
                           ),
                         );
                       },
@@ -668,7 +704,7 @@ class _StudioMailKeyringDialogState extends State<_StudioMailKeyringDialog> {
       actions: [
         TextButton(
           onPressed: _busy ? null : () => Navigator.pop(context),
-          child: const Text('Close'),
+          child: Text(widget.strings.productivity('Close')),
         ),
       ],
     );
@@ -676,7 +712,11 @@ class _StudioMailKeyringDialogState extends State<_StudioMailKeyringDialog> {
 }
 
 class _GenerateIdentityDialog extends StatefulWidget {
-  const _GenerateIdentityDialog({required this.initialEmail});
+  const _GenerateIdentityDialog({
+    required this.strings,
+    required this.initialEmail,
+  });
+  final StudioStrings strings;
   final String initialEmail;
 
   @override
@@ -700,49 +740,63 @@ class _GenerateIdentityDialogState extends State<_GenerateIdentityDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Generate Encryption Identity'),
+    title: Text(widget.strings.productivity('Generate Encryption Identity')),
     content: SizedBox(
       width: 420,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          DropdownButtonFormField<StudioMailCryptoMode>(
-            key: const ValueKey('keyring-gen-mode'),
-            initialValue: _mode,
-            decoration: const InputDecoration(labelText: 'Protocol'),
-            items: const [
-              DropdownMenuItem(
-                value: StudioMailCryptoMode.smime,
-                child: Text('S/MIME (X.509 RSA Certificate)'),
+      child: SingleChildScrollView(
+        // The label of the first field stands on its border.
+        padding: const EdgeInsets.only(top: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 12,
+          children: [
+            DropdownButtonFormField<StudioMailCryptoMode>(
+              key: const ValueKey('keyring-gen-mode'),
+              isExpanded: true,
+              initialValue: _mode,
+              decoration: InputDecoration(
+                labelText: widget.strings.productivity('Protocol'),
               ),
-              DropdownMenuItem(
-                value: StudioMailCryptoMode.pgp,
-                child: Text('OpenPGP (RFC 4880 RSA Key Pair)'),
-              ),
-            ],
-            onChanged: (v) {
-              if (v != null) setState(() => _mode = v);
-            },
-          ),
-          TextField(
-            key: const ValueKey('keyring-gen-email'),
-            controller: _email,
-            decoration: const InputDecoration(labelText: 'Email address'),
-          ),
-          TextField(
-            key: const ValueKey('keyring-gen-name'),
-            controller: _name,
-            decoration: const InputDecoration(
-              labelText: 'Display name (optional)',
+              items: [
+                DropdownMenuItem(
+                  value: StudioMailCryptoMode.smime,
+                  child: Text(
+                    widget.strings.productivity('S/MIME certificate'),
+                  ),
+                ),
+                DropdownMenuItem(
+                  value: StudioMailCryptoMode.pgp,
+                  child: Text(widget.strings.productivity('OpenPGP key pair')),
+                ),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _mode = v);
+              },
             ),
-          ),
-        ],
+            TextField(
+              key: const ValueKey('keyring-gen-email'),
+              controller: _email,
+              decoration: InputDecoration(
+                labelText: widget.strings.productivity('Email address'),
+              ),
+            ),
+            TextField(
+              key: const ValueKey('keyring-gen-name'),
+              controller: _name,
+              decoration: InputDecoration(
+                labelText: widget.strings.productivity(
+                  'Display name (optional)',
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     ),
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
+        child: Text(widget.strings.productivity('Cancel')),
       ),
       FilledButton(
         key: const ValueKey('keyring-gen-confirm'),
@@ -751,14 +805,15 @@ class _GenerateIdentityDialogState extends State<_GenerateIdentityDialog> {
           email: _email.text.trim(),
           name: _name.text.trim(),
         )),
-        child: const Text('Generate'),
+        child: Text(widget.strings.productivity('Generate')),
       ),
     ],
   );
 }
 
 class _ImportKeyDialog extends StatefulWidget {
-  const _ImportKeyDialog();
+  const _ImportKeyDialog({required this.strings});
+  final StudioStrings strings;
 
   @override
   State<_ImportKeyDialog> createState() => _ImportKeyDialogState();
@@ -775,16 +830,17 @@ class _ImportKeyDialogState extends State<_ImportKeyDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Import Certificate / Public Key'),
+    title: Text(widget.strings.productivity('Import Certificate / Public Key')),
     content: SizedBox(
       width: 480,
       child: TextField(
         key: const ValueKey('keyring-import-input'),
         controller: _text,
         maxLines: 8,
-        decoration: const InputDecoration(
-          hintText:
-              'Paste -----BEGIN CERTIFICATE----- or -----BEGIN PGP PUBLIC KEY BLOCK-----',
+        decoration: InputDecoration(
+          hintText: widget.strings.productivity(
+            'Paste -----BEGIN CERTIFICATE----- or -----BEGIN PGP PUBLIC KEY BLOCK-----',
+          ),
           border: OutlineInputBorder(),
         ),
       ),
@@ -792,12 +848,12 @@ class _ImportKeyDialogState extends State<_ImportKeyDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
+        child: Text(widget.strings.productivity('Cancel')),
       ),
       FilledButton(
         key: const ValueKey('keyring-import-confirm'),
         onPressed: () => Navigator.pop(context, _text.text),
-        child: const Text('Import'),
+        child: Text(widget.strings.productivity('Import')),
       ),
     ],
   );

@@ -1,4 +1,6 @@
 import 'package:enough_mail/enough_mail.dart' as mail;
+import 'package:quds_office_engine/quds_office_engine.dart'
+    show compareOfficeText;
 
 typedef StudioMailFolderRow = ({
   mail.Mailbox box,
@@ -76,7 +78,7 @@ List<StudioMailFolderRow> studioMailFolderRows(
     children.sort((a, b) {
       final order = rank(a).compareTo(rank(b));
       if (order != 0) return order;
-      final name = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      final name = compareOfficeText(a.name, b.name);
       return name != 0 ? name : a.path.compareTo(b.path);
     });
     for (final box in children) {

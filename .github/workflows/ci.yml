@@ -1,11 +1,18 @@
 name: CI
 
-# Lean checks: "plan" selects the jobs that a change can affect. Skipped jobs
-# count as passed for branch protection. If planning fails, every job runs.
+# Runners are shared by all repositories of the account and often have to be
+# waited for an hour. So there are few jobs, they do not wait for each other,
+# and each finds out by itself (tool/ci/plan.py) what the change can affect.
+# On main, it does nothing if the pull request was tested with the same files
+# (tool/ci/tested.py).
+# A job goes on after a failure, so that one run shows everything that is wrong.
 # full-ci.yml calls this workflow with full: true to run everything.
 on:
   push:
     branches: [main]
+    # Pull requests are always checked: without a run, their required checks
+    # would never be there.
+    paths-ignore: ['docs/**', '**.md']
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -17,6 +24,9 @@ on:
 
 permissions:
   contents: read
+  # For tool/ci/tested.py
+  checks: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -25,235 +35,61 @@ concurrency:
 # The pub workspace contains Flutter packages, so every job resolves it with
 # the Flutter SDK (which bundles Dart). The engine itself stays pure Dart.
 jobs:
-  plan:
+  engine:
+    name: quds_office_engine
     if: github.event.pull_request.draft != true
-    name: Plan
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      packages: ${{ steps.plan.outputs.packages }}
-      engine: ${{ steps.plan.outputs.engine }}
-      editor: ${{ steps.plan.outputs.editor }}
-      studio: ${{ steps.plan.outputs.studio }}
-      report_studio: ${{ steps.plan.outputs.report_studio }}
-      pdf: ${{ steps.plan.outputs.pdf }}
-      credentials: ${{ steps.plan.outputs.credentials }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: packages/quds_office_engine
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-          filter: blob:none
-          sparse-checkout: |
-            /tool/ci/
-            pubspec.yaml
-          sparse-checkout-cone-mode: false
-      - run: python3 tool/ci/test_plan.py
-      - id: plan
-        env:
-          FULL: ${{ inputs.full || github.event_name == 'workflow_dispatch' }}
-          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
-        run: |
-          if [[ $FULL == true ]]; then
-            python3 tool/ci/plan.py --full
-          elif [[ -n $BEFORE ]]; then
-            git fetch --quiet --depth=1 --filter=blob:none origin "$BEFORE"
-            python3 tool/ci/plan.py --base "$BEFORE"
-          else
-            # HEAD is the merge of the pull request into its base branch.
-            python3 tool/ci/plan.py --base HEAD^1
-          fi
-
-  packages:
-    name: Dart packages
-    needs: plan
-    if: "${{ (!cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.packages != '')) && github.event.pull_request.draft != true }}"
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - id: prepare
+        uses: ./.github/actions/prepare
         with:
-          channel: stable
-          flutter-version: 3.47.8
-          cache: true
-      - run: flutter pub get
-      - name: Check the affected packages
-        env:
-          PACKAGES: ${{ needs.plan.outputs.packages }}
-        run: bash tool/ci/test_packages.sh $PACKAGES
-
-  credentials:
-    name: Credentials (${{ matrix.os }})
-    needs: plan
-    if: "${{ (!cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.credentials == 'true')) && github.event.pull_request.draft != true }}"
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Allow long paths
-        if: runner.os == 'Windows'
-        run: git config --global core.longpaths true
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: 3.47.8
-          cache: true
-      - name: Install the keyring
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gnome-keyring libsecret-1-dev dbus
-      - run: flutter pub get
-      - name: Test the native credential store
-        run: bash tool/ci/credentials.sh
-      - name: Test with a CalDAV server
-        if: runner.os == 'Linux'
-        run: |
-          python3 -m venv "$RUNNER_TEMP/radicale"
-          "$RUNNER_TEMP/radicale/bin/pip" install --quiet radicale==3.9.3
-          PYTHON="$RUNNER_TEMP/radicale/bin/python" bash tool/ci/caldav.sh
-
-  studio:
-    name: Studio
-    needs: plan
-    if: "${{ (!cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.studio == 'true')) && github.event.pull_request.draft != true }}"
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    defaults:
-      run:
-        working-directory: packages/quds_office_editor/example
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: 3.47.8
-          cache: true
-      - name: Resolve workspace
-        working-directory: .
-        run: flutter pub get
+          parts: engine
+          full: ${{ inputs.full }}
+          check: quds_office_engine
       - name: Analyze
-        run: >-
-          flutter analyze
-          lib/studio_assistant_*.dart
-          lib/studio_document_session.dart
-          lib/studio_mail_cloud.dart
-          lib/studio_mail_credentials.dart
-          lib/studio_mail_ews.dart
-          lib/studio_mail_native.dart
-          lib/studio_mail_presets.dart
-          lib/studio_mail_strings.dart
-          lib/studio_ribbon_preferences.dart
-          lib/studio_settings.dart
-          lib/studio_settings_backend_io.dart
-          lib/studio_settings_backend_web.dart
-          lib/suite_workspace.dart
-          lib/suite_workspace_settings.dart
-          test/studio_document_session_test.dart
-          test/studio_assistant_*_test.dart
-          test/studio_mail_cloud_test.dart
-          test/studio_mail_credentials_test.dart
-          test/studio_mail_ews_test.dart
-          test/studio_mail_presets_test.dart
-          test/studio_settings_test.dart
-      - name: Test document assistant
-        run: flutter test --no-pub test/studio_assistant_*_test.dart
-      - name: Test offline cache credential isolation
-        run: node --test tool/custom_service_worker_test.mjs
-      - name: Test mail, settings and tasks
-        run: >-
-          flutter test --no-pub
-          test/studio_mail*_test.dart
-          test/studio_saved_mail_test.dart
-          test/studio_settings_test.dart
-          test/studio_ribbon_preferences_test.dart
-          test/studio_document_session_test.dart
-          test/studio_tasks_test.dart
-      - name: Test calendar in a daylight-saving timezone
-        if: success() || failure()
-        env:
-          TZ: Europe/Berlin
-        run: >-
-          flutter test --no-pub test/studio_calendar_test.dart
-          test/studio_calendar_grid_test.dart test/studio_calendar_combined_test.dart
-          test/studio_live_productivity_test.dart
-
-  engine:
-    name: quds_office_engine
-    needs: plan
-    if: "${{ (!cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.engine == 'true')) && github.event.pull_request.draft != true }}"
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: packages/quds_office_engine
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: 3.47.8
-          cache: true
-      - name: Resolve workspace
-        working-directory: .
-        run: flutter pub get
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        run: dart analyze --fatal-infos
+      - name: Test
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        run: dart test --concurrency="$(nproc)"
+      - name: PDF codec portability (dart2js)
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        run: dart test --platform node test/pdf_filter_expansion_test.dart test/pdf_ccitt_test.dart
+      - name: Bounded parser fuzzing
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        run: |
+          # fuzz_opc is run locally: the repair fallback costs a few ms per
+          # malformed package, which exceeds covfuzz's blind slow-parse budget.
+          for parser in deflate pdf xml font cfb; do
+            dart run tool/fuzz/fuzz_$parser.dart 5000
+          done
+      - name: Office macros on the VM and in JavaScript
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        run: python3 ../../tool/ci/macros.py
       - name: Analyze vendored legacy DOC parser
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
         working-directory: packages/legacy_doc_parser
         run: dart analyze
       - name: Test vendored legacy DOC parser
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
         working-directory: packages/legacy_doc_parser
         run: dart test
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Install parser oracle test dependencies
-        working-directory: packages/legacy_doc_parser
-        run: python -m pip install -r tool/fidelity/requirements-test.txt
       - name: Test parser oracle harness
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
         working-directory: packages/legacy_doc_parser
-        run: python -m unittest discover -s tool/fidelity -p 'test_*.py'
-      - run: dart analyze --fatal-infos
-      - run: dart test
-
-  pdf_codecs:
-    name: PDF codec qualification (VM and dart2js)
-    needs: plan
-    if: "${{ (!cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.engine == 'true')) && github.event.pull_request.draft != true }}"
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: packages/quds_office_engine
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: 3.47.8
-          cache: true
-      - name: Resolve workspace
-        working-directory: .
-        run: flutter pub get
-      - name: Upload resolved workspace lockfile
-        uses: actions/upload-artifact@v4
-        with:
-          name: pdf-codec-workspace-lock
-          path: pubspec.lock
-          if-no-files-found: error
-          retention-days: 7
-      - name: Codec pixel and negative-control tests (VM)
-        run: dart test test/pdf_filter_expansion_test.dart test/pdf_ccitt_test.dart
-      - name: Existing JBIG2 regression
-        if: success() || failure()
-        run: dart test test/fidelity_waves_test.dart -n 'wave 5a JBIG2'
-      - name: PDF codec portability (dart2js)
-        if: success() || failure()
-        run: dart test --platform node test/pdf_filter_expansion_test.dart test/pdf_ccitt_test.dart
-      - name: Collect notices from exact resolved package sources
-        if: success() || failure()
+        run: |
+          python3 -m venv "$RUNNER_TEMP/oracle"
+          "$RUNNER_TEMP/oracle/bin/pip" install --quiet -r tool/fidelity/requirements-test.txt
+          "$RUNNER_TEMP/oracle/bin/python" -m unittest discover -s tool/fidelity -p 'test_*.py'
+      - name: Collect codec notices from exact resolved package sources
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
         working-directory: .
         run: |
           python3 - <<'PY'
@@ -286,99 +122,41 @@ jobs:
                   if (package / extra).is_file():
                       shutil.copyfile(package / extra, target / extra)
           PY
-      - name: Upload resolved codec license evidence
-        if: success() || failure()
+      - name: Upload the lockfile and codec license evidence
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: pdf-codec-license-evidence
-          path: pdf-codec-license-evidence/
+          path: |
+            pubspec.lock
+            pdf-codec-license-evidence/
           if-no-files-found: error
           retention-days: 7
 
-  pdf:
-    name: pdf
-    needs: plan
-    if: "${{ (!cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.pdf == 'true')) && github.event.pull_request.draft != true }}"
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: 3.47.8
-          cache: true
-
-      - name: Resolve workspace
-        run: flutter pub get
-
-      - name: Analyze PDF engine
-        working-directory: packages/quds_office_engine
-        run: >
-          dart analyze
-          lib/src/pdf
-          test/pdf_ccitt_test.dart
-          test/pdf_filter_expansion_test.dart
-          test/pdf_image_interlace_test.dart
-          test/pdf_security_test.dart
-          test/pdf_tounicode_multirange_test.dart
-          test/pdf_xref_and_indexed_image_test.dart
-          test/bounded_cfb_reader_test.dart
-
-      - name: Test PDF engine
-        working-directory: packages/quds_office_engine
-        run: >
-          dart test
-          test/pdf_ccitt_test.dart
-          test/pdf_file_test.dart
-          test/pdf_filter_expansion_test.dart
-          test/pdf_image_interlace_test.dart
-          test/pdf_security_test.dart
-          test/pdf_tounicode_multirange_test.dart
-          test/pdf_xref_and_indexed_image_test.dart
-          test/bounded_cfb_reader_test.dart
-
-      - name: Analyze PDF editor
-        working-directory: packages/quds_office_editor
-        run: >
-          flutter analyze --no-fatal-infos
-          lib/src/editor_pdf
-          lib/src/core/input_bridge.dart
-          lib/src/embed/office_controller.dart
-          lib/src/embed/office_editors.dart
-          test/pdf_raster_test.dart
-          test/pdf_low_resolution_print_raster_test.dart
-          test/pdf_surface_test.dart
-
-      - name: Test PDF editor
-        working-directory: packages/quds_office_editor
-        run: >
-          flutter test
-          test/pdf_raster_test.dart
-          test/pdf_low_resolution_print_raster_test.dart
-          test/pdf_pixel_compare_render_test.dart
-          test/pdf_surface_test.dart
-
   editor:
     name: quds_office_editor
-    needs: plan
-    if: "${{ (!cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.editor == 'true')) && github.event.pull_request.draft != true }}"
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: packages/quds_office_editor
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
         with:
-          channel: stable
-          flutter-version: 3.47.8
-          cache: true
-      - name: Resolve workspace
-        working-directory: .
-        run: flutter pub get
-      - run: flutter analyze
-      - run: flutter test
+          fetch-depth: 2
+      - id: prepare
+        uses: ./.github/actions/prepare
+        with:
+          parts: editor
+          full: ${{ inputs.full }}
+          check: quds_office_editor
+      - name: Analyze
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        run: flutter analyze
+      - name: Test
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        run: flutter test --no-pub
       - name: Upload golden failure diffs
         if: failure()
         uses: actions/upload-artifact@v4
@@ -388,45 +166,166 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  report_studio:
-    name: quds_report_studio
-    needs: plan
-    if: "${{ (!cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.report_studio == 'true')) && github.event.pull_request.draft != true }}"
+  studio:
+    name: Studio
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/quds_report_studio
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: 3.47.8
-          cache: true
-      - name: Resolve workspace
-        working-directory: .
-        run: flutter pub get
-      - run: flutter analyze
-      - run: flutter test
-
-  studio_example:
-    name: Studio example (full suite)
-    if: "${{ (github.event_name == 'workflow_dispatch' && !inputs.full) && github.event.pull_request.draft != true }}"
-    runs-on: macos-15
-    timeout-minutes: 180
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: packages/quds_office_editor/example
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
         with:
-          channel: stable
-          flutter-version: 3.47.8
-          cache: true
+          fetch-depth: 2
+      - id: prepare
+        uses: ./.github/actions/prepare
+        with:
+          parts: studio
+          full: ${{ inputs.full }}
+          check: Studio
+      - name: Analyze
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        run: >-
+          flutter analyze
+          lib/studio_assistant_*.dart
+          lib/studio_document_session.dart
+          lib/studio_mail_cloud.dart
+          lib/studio_mail_credentials.dart
+          lib/studio_mail_ews.dart
+          lib/studio_mail_native.dart
+          lib/studio_mail_presets.dart
+          lib/studio_mail_strings.dart
+          lib/studio_ribbon_preferences.dart
+          lib/studio_settings.dart
+          lib/studio_settings_backend_io.dart
+          lib/studio_settings_backend_web.dart
+          lib/suite_workspace.dart
+          lib/suite_workspace_settings.dart
+          test/studio_document_session_test.dart
+          test/studio_assistant_*_test.dart
+          test/studio_mail_cloud_test.dart
+          test/studio_mail_credentials_test.dart
+          test/studio_mail_ews_test.dart
+          test/studio_mail_presets_test.dart
+          test/studio_settings_test.dart
+      - name: Test document assistant
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        run: flutter test --no-pub test/studio_assistant_*_test.dart
+      - name: Test offline cache credential isolation
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        run: node --test tool/custom_service_worker_test.mjs
+      - name: Test mail, settings and tasks
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        run: >-
+          flutter test --no-pub
+          test/studio_mail*_test.dart
+          test/studio_saved_mail_test.dart
+          test/studio_settings_test.dart
+          test/studio_ribbon_preferences_test.dart
+          test/studio_document_session_test.dart
+          test/studio_tasks_test.dart
+      - name: Test scripts and downloads
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        run: >-
+          flutter test --no-pub
+          test/studio_script*_test.dart
+          test/studio_marker_models_test.dart
+          test/studio_downloads*_test.dart
+      - name: Test calendar in a daylight-saving timezone
+        if: ${{ !cancelled() && steps.prepare.outputs.run == 'true' }}
+        env:
+          TZ: Europe/Berlin
+        run: >-
+          flutter test --no-pub test/studio_calendar_test.dart
+          test/studio_calendar_grid_test.dart test/studio_calendar_combined_test.dart
+          test/studio_live_productivity_test.dart
+
+  packages:
+    name: Dart packages
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: prepare
+        uses: ./.github/actions/prepare
+        with:
+          parts: packages report_studio credentials hosted_mcp
+          full: ${{ inputs.full }}
+          check: Dart packages
+      - name: Test the CI scripts
+        if: ${{ !cancelled() }}
+        run: python3 tool/ci/test_plan.py
+      - name: Check the affected packages
+        if: ${{ !cancelled() && steps.prepare.outputs.packages != '' }}
+        env:
+          PACKAGES: ${{ steps.prepare.outputs.packages }}
+        run: bash tool/ci/test_packages.sh $PACKAGES
+      - name: Check Report Studio
+        if: ${{ !cancelled() && steps.prepare.outputs.report_studio == 'true' }}
+        working-directory: apps/quds_report_studio
+        run: |
+          flutter analyze
+          flutter test --no-pub
+      - name: Test the native credential store
+        if: ${{ !cancelled() && steps.prepare.outputs.credentials == 'true' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gnome-keyring libsecret-1-dev dbus
+          bash tool/ci/credentials.sh
+      - name: Test with a CalDAV server
+        if: ${{ !cancelled() && steps.prepare.outputs.credentials == 'true' }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/radicale"
+          "$RUNNER_TEMP/radicale/bin/pip" install --quiet radicale==3.9.3
+          PYTHON="$RUNNER_TEMP/radicale/bin/python" bash tool/ci/caldav.sh
+      - name: Test the hosted document MCP
+        if: ${{ !cancelled() && steps.prepare.outputs.hosted_mcp == 'true' }}
+        run: |
+          command -v podman > /dev/null || sudo apt-get install -y podman
+          dart compile exe packages/crispoffice_cli/bin/crispoffice.dart -o tool/hosted-mcp/crispoffice
+          podman build --tag localhost/crispoffice-mcp:local tool/hosted-mcp
+          python3 tool/hosted-mcp/smoke.py
+
+  # Branch protection requires these two names. The engine and editor jobs run
+  # their tests. A skipped job counts as passed and needs no runner.
+  pdf:
+    name: pdf
+    needs: [engine, editor]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo '::error::See the jobs quds_office_engine and quds_office_editor' && exit 1
+
+  pdf_codecs:
+    name: PDF codec qualification (VM and dart2js)
+    needs: engine
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo '::error::See the job quds_office_engine' && exit 1
+
+  studio_example:
+    name: Studio example (full suite)
+    if: github.event_name == 'workflow_dispatch' || inputs.full
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: packages/quds_office_editor/example
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/prepare
+        with:
+          parts: studio
+          full: true
       - name: Install pdftoppm (gallery rendering test)
-        run: brew install poppler
-      - name: Resolve workspace
-        working-directory: .
-        run: flutter pub get
-      - run: flutter test
+        run: sudo apt-get update -qq && sudo apt-get install -y poppler-utils
+      - run: flutter test --no-pub

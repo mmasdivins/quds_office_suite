@@ -615,6 +615,36 @@ extension StudioMailFeedback on StudioStrings {
     'Eine öffentliche Microsoft-Desktop-App mit Loopback-Umleitung und delegierten Berechtigungen Mail.ReadWrite, Mail.Send und User.Read verwenden. Möglicherweise muss die Administration den Zugriff erlauben.',
     'استخدم تسجيل تطبيق Microsoft عام لسطح المكتب مع إعادة توجيه محلية وأذونات مفوّضة Mail.ReadWrite وMail.Send وUser.Read. قد يلزم الحصول على موافقة المسؤول.',
   );
+  String get mailCloudScopeCalendar => _mailText(
+    'Include Calendar access',
+    'Zugriff auf den Kalender einschließen',
+    'تضمين الوصول إلى التقويم',
+  );
+  String get mailCloudScopeCalendarHelp => _mailText(
+    'Optional permission to read and manage calendars.',
+    'Optionale Berechtigung zum Lesen und Verwalten von Kalendern.',
+    'إذن اختياري لقراءة التقاويم وإدارتها.',
+  );
+  String get mailCloudScopeContacts => _mailText(
+    'Include Contacts access',
+    'Zugriff auf Kontakte einschließen',
+    'تضمين الوصول إلى جهات الاتصال',
+  );
+  String get mailCloudScopeContactsHelp => _mailText(
+    'Optional permission to read and manage contacts.',
+    'Optionale Berechtigung zum Lesen und Verwalten von Kontakten.',
+    'إذن اختياري لقراءة جهات الاتصال وإدارتها.',
+  );
+  String get mailCloudScopeSettings => _mailText(
+    'Include mailbox settings (out of office)',
+    'Postfacheinstellungen einschließen (Abwesenheit)',
+    'تضمين إعدادات صندوق البريد (خارج المكتب)',
+  );
+  String get mailCloudScopeSettingsHelp => _mailText(
+    'Optional permission for Microsoft 365 automatic replies.',
+    'Optionale Berechtigung für automatische Antworten in Microsoft 365.',
+    'إذن اختياري للردود التلقائية في Microsoft 365.',
+  );
   String get mailCloudDiagnostics => _mailText(
     'Verbose diagnostic logs',
     'Ausführliche Diagnoseprotokolle',

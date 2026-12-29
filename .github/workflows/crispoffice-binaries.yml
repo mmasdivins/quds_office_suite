@@ -8,6 +8,11 @@ on:
         required: false
         type: number
         default: 14
+      apple:
+        description: "macOS and iOS: include, skip or only"
+        required: false
+        type: string
+        default: include
       windows_source_ref:
         description: Build only Windows from this release ref
         required: false
@@ -39,7 +44,7 @@ env:
 
 jobs:
   macos:
-    if: inputs.windows_source_ref == ''
+    if: inputs.windows_source_ref == '' && inputs.apple != 'skip'
     name: macOS
     runs-on: macos-15
     timeout-minutes: 90
@@ -89,7 +94,7 @@ jobs:
           retention-days: ${{ inputs.artifact_retention_days || 14 }}
 
   windows-source:
-    if: inputs.macos_source_ref == ''
+    if: inputs.macos_source_ref == '' && inputs.apple != 'only'
     name: Prepare Windows source
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -157,7 +162,7 @@ jobs:
           retention-days: ${{ inputs.artifact_retention_days || 14 }}
 
   linux:
-    if: inputs.windows_source_ref == '' && inputs.macos_source_ref == ''
+    if: inputs.windows_source_ref == '' && inputs.macos_source_ref == '' && inputs.apple != 'only'
     name: Linux
     runs-on: ubuntu-22.04
     timeout-minutes: 45
@@ -195,7 +200,7 @@ jobs:
           retention-days: ${{ inputs.artifact_retention_days || 14 }}
 
   android:
-    if: inputs.windows_source_ref == '' && inputs.macos_source_ref == ''
+    if: inputs.windows_source_ref == '' && inputs.macos_source_ref == '' && inputs.apple != 'only'
     name: Android arm64
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -241,7 +246,7 @@ jobs:
           retention-days: ${{ inputs.artifact_retention_days || 14 }}
 
   ios:
-    if: inputs.windows_source_ref == '' && inputs.macos_source_ref == ''
+    if: inputs.windows_source_ref == '' && inputs.macos_source_ref == '' && inputs.apple != 'skip'
     name: iOS and iPadOS arm64 (unsigned)
     runs-on: macos-15
     timeout-minutes: 90
@@ -271,7 +276,7 @@ jobs:
           retention-days: ${{ inputs.artifact_retention_days || 14 }}
 
   web:
-    if: inputs.windows_source_ref == '' && inputs.macos_source_ref == ''
+    if: inputs.windows_source_ref == '' && inputs.macos_source_ref == '' && inputs.apple != 'only'
     name: Web
     runs-on: ubuntu-latest
     timeout-minutes: 30

@@ -337,6 +337,7 @@ Future<void> _show(
 
 Future<void> _connect(WidgetTester tester) async {
   await tester.enterText(_field('cloud-mailbox'), 'reader@example.test');
+  await _pump(tester);
   await tester.ensureVisible(_field('cloud-connect'));
   await _pump(tester);
   await tester.tap(_field('cloud-connect'));
