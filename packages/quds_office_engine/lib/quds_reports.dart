@@ -20,6 +20,7 @@ export 'src/reports/report_inheritance.dart';
 export 'src/reports/report_layout.dart';
 export 'src/reports/report_mock_data.dart';
 export 'src/reports/report_package.dart';
+export 'src/reports/report_paragraph.dart' show ReportMarkupPiece, reportMarkup;
 export 'src/reports/report_pdf_writer.dart';
 export 'src/reports/report_script.dart';
 export 'src/reports/report_shape.dart';

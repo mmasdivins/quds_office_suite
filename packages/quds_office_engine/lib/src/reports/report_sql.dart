@@ -66,6 +66,34 @@ abstract interface class ReportSqlConnector {
   Future<ReportSqlResult> run(ReportSqlQuery query);
 }
 
+/// A connector that takes many queries at once. Queries that run for each row
+/// of a list ([ReportDataSchema.parentOf]) differ only in their values, so a
+/// server can check the text and connect a single time.
+abstract interface class ReportSqlBatchConnector
+    implements ReportSqlConnector {
+  /// Runs [queries] and gives their results in the same order.
+  Future<List<ReportSqlResult>> runAll(List<ReportSqlQuery> queries);
+}
+
+/// Rows of a query that runs for each row of a list.
+class ReportRowQueryResult {
+  /// ReportRowQueryResult API.
+  const ReportRowQueryResult({
+    required this.all,
+    required this.byRow,
+    required this.runs,
+  });
+
+  /// All rows, one list after the other.
+  final ReportSqlResult all;
+
+  /// The rows for each row of the list, in the order of its rows.
+  final List<List<Map<String, Object?>>> byRow;
+
+  /// How many times the query ran: once for rows with the same values.
+  final int runs;
+}
+
 /// Parameters and first checks of the text of a query.
 abstract final class ReportSql {
   static final RegExp _token = RegExp(

@@ -319,7 +319,16 @@ class QudsReportXmlParser {
     return trimmed.sublist(start, end).join('\n');
   }
 
-  static String _content(XmlElement e) {
+  static String _content(XmlElement e) => normalizeContent(_rawContent(e));
+
+  /// A run keeps the spaces that separate it from its neighbours; those of a
+  /// run written over several lines are only layout.
+  static String _runContent(XmlElement e) {
+    final String raw = _rawContent(e);
+    return raw.contains('\n') ? normalizeContent(raw) : raw;
+  }
+
+  static String _rawContent(XmlElement e) {
     final StringBuffer b = StringBuffer();
     for (final XmlNode n in e.children) {
       if (n is XmlText) {
@@ -328,7 +337,7 @@ class QudsReportXmlParser {
         b.write(n.text);
       }
     }
-    return normalizeContent(b.toString());
+    return b.toString();
   }
 
   void _readRoot(XmlElement root) {
@@ -383,7 +392,20 @@ class QudsReportXmlParser {
           'mirrorLayout',
         ], 'QudsReport') ??
         true;
+    t.endless =
+        _bool(root, const <String>['endless'], 'QudsReport') ?? false;
+    t
+      ..visibleWhen = _expr(
+        _attr(root, const <String>['visibleWhen']),
+        'Settings/Page@visibleWhen',
+      )
+      ..resetPageNumbers =
+          _bool(root, const <String>['resetPageNumbers'], 'QudsReport') ??
+          false;
     const Set<String> known = <String>{
+      'endless',
+      'visiblewhen',
+      'resetpagenumbers',
       'mirrorrtl',
       'mirrorlayout',
       'name',
@@ -430,6 +452,8 @@ class QudsReportXmlParser {
                   if (n is XmlText) n.text else if (n is XmlCdata) n.text,
               ].join(), 'Script', functions: true) ??
               '';
+        case 'Pages':
+          _readPages(child);
         case 'Bands':
           sawBands = true;
           _readBands(child);
@@ -447,6 +471,23 @@ class QudsReportXmlParser {
       _warn('QudsReport', 'No <Bands> section');
     }
     t.sortBands();
+  }
+
+  void _readPages(XmlElement pages) {
+    for (final XmlElement p in pages.childElements) {
+      final String path = 'Pages/${p.localName}';
+      final String name =
+          _attr(p, const <String>['template', 'name'])?.trim() ?? '';
+      if (p.localName != 'Page') {
+        _warn(path, 'Unknown element ignored');
+      } else if (name.isEmpty) {
+        _error(path, 'A page needs the name of its template');
+      } else if (_template.pages.contains(name)) {
+        _warn(path, 'Page "$name" is there twice');
+      } else {
+        _template.pages.add(name);
+      }
+    }
   }
 
   void _readPage(XmlElement e, String path) {
@@ -561,6 +602,25 @@ class QudsReportXmlParser {
           t.formats = f;
         case 'Page':
           _readPage(s, path);
+        case 'Watermark':
+          final ReportWatermark w = ReportWatermark(
+            text: _attr(s, const <String>['text']) ?? _content(s),
+            color: _color(s, const <String>['color'], path),
+            angle: _num(s, const <String>['angle'], path)?.round(),
+            bold: _bool(s, const <String>['bold'], path) ?? true,
+            visibleWhen: _expr(
+              _attr(s, const <String>['visibleWhen']),
+              '$path@visibleWhen',
+            ),
+          );
+          final double? size = _num(s, const <String>['fontSize'], path);
+          if (size != null && size <= 0) {
+            _error('$path@fontSize', 'Font size must be more than 0');
+          } else {
+            w.fontSize = size;
+          }
+          _checkTemplate(w.text, path);
+          t.watermark = w;
         default:
           _warn(path, 'Unknown setting ignored');
       }
@@ -680,6 +740,18 @@ class QudsReportXmlParser {
           }
           for (final XmlElement c in child.childElements) {
             final String cp = '$path[$name]/${c.localName}';
+            if (c.localName == 'Param') {
+              final String? param = _attr(c, const <String>['name'])?.trim();
+              final String value =
+                  _attr(c, const <String>['value', 'expression'])?.trim() ?? '';
+              if (param == null || param.isEmpty) {
+                _error(cp, 'Param needs a name');
+                continue;
+              }
+              _checkExpression(value, '$cp[$param]');
+              table.parameters[param] = value;
+              continue;
+            }
             if (c.localName != 'Column' && c.localName != 'Field') {
               _warn(cp, 'Unknown element ignored');
               continue;
@@ -798,6 +870,21 @@ class QudsReportXmlParser {
         kind == ReportBandKind.groupHeader ||
         kind == ReportBandKind.detail ||
         kind == ReportBandKind.groupFooter;
+    var level = 0;
+    if (data) {
+      final String? raw = _attr(b, const <String>['level']);
+      final int? n = raw == null ? 0 : int.tryParse(raw.trim());
+      if (n == null || n < 0) {
+        _error('$path@level', 'Level must be a whole number');
+      } else if (kind != ReportBandKind.detail && n > ReportTemplate.maxGroups) {
+        _error(
+          '$path@level',
+          'A list has at most ${ReportTemplate.maxGroups + 1} groups',
+        );
+      } else {
+        level = n;
+      }
+    }
     final int number;
     if (kind == ReportBandKind.child) {
       if (_template.bands.isEmpty) {
@@ -807,22 +894,25 @@ class QudsReportXmlParser {
       number = _template.bands.where((ReportBand b) => b.kind == kind).length;
     } else {
       number = data ? section : 0;
-      if (_template.bandIn(kind, number) != null) {
-        _error(path, 'Duplicate ${kind.xmlName} band');
+      if (_template.bandIn(kind, number, level: level) != null) {
+        _error(
+          path,
+          data && kind != ReportBandKind.detail
+              ? 'Duplicate ${kind.xmlName} band: a group inside another needs '
+                    'level="1"'
+              : 'Duplicate ${kind.xmlName} band',
+        );
         return null;
       }
     }
-    final ReportBand band = ReportBand(kind: kind, section: number);
+    final ReportBand band = ReportBand(
+      kind: kind,
+      section: number,
+      level: level,
+    );
     band.height = _len(b, const <String>['height'], path) ?? 0;
     band.dataSet = _attr(b, const <String>['dataSet', 'dataSource', 'source']);
     if (kind == ReportBandKind.detail) {
-      final String? level = _attr(b, const <String>['level']);
-      final int? n = level == null ? 0 : int.tryParse(level.trim());
-      if (n == null || n < 0) {
-        _error('$path@level', 'Level must be a whole number');
-      } else {
-        band.level = n;
-      }
       final double columns = _num(b, const <String>['columns'], path) ?? 1;
       if (columns < 1 || columns > 50 || columns != columns.roundToDouble()) {
         _error('$path@columns', 'Columns must be a whole number from 1 to 50');
@@ -846,6 +936,27 @@ class QudsReportXmlParser {
         default:
           _warn('$path@columnOrder', 'Unknown order "$order"');
       }
+      band.crossDataSet = _attr(b, const <String>['crossDataSet']);
+      band.crossBy = _expr(
+        _attr(b, const <String>['crossBy']),
+        '$path@crossBy',
+      );
+      band.crossSortBy = _sortSpec(
+        _attr(b, const <String>['crossSortBy']),
+        '$path@crossSortBy',
+      );
+      band.crossLeft = _len(b, const <String>['crossLeft'], path) ?? 0;
+      final double? cross = _len(b, const <String>['crossWidth'], path);
+      if (cross != null && cross <= 0) {
+        _error('$path@crossWidth', 'Column width must be more than 0');
+      } else {
+        band.crossWidth = cross;
+      }
+      band.crossRepeat = _bool(b, const <String>['crossRepeat'], path) ?? true;
+      band.copies = _expr(
+        _attr(b, const <String>['copies']),
+        '$path@copies',
+      );
     }
     band.printChildWhenHidden =
         _bool(b, const <String>['printChildWhenHidden'], path) ?? false;
@@ -1131,6 +1242,8 @@ class QudsReportXmlParser {
       'wrap',
       'format',
       'hidezeros',
+      'markup',
+      'hiderepeated',
       'padding',
       'bordercolor',
       'borderwidth',
@@ -1343,7 +1456,7 @@ class QudsReportXmlParser {
       }
       t.runs.add(
         ReportTextRun(
-          text: _content(child),
+          text: _runContent(child),
           bold: _bool(child, const <String>['bold'], path),
           italic: _bool(child, const <String>['italic'], path),
           fontSize: _num(child, const <String>['fontSize', 'size'], path),
@@ -1398,6 +1511,8 @@ class QudsReportXmlParser {
     t.wordWrap = _bool(e, const <String>['wordWrap', 'wrap'], path) ?? true;
     t.format = _attr(e, const <String>['format']);
     t.hideZeros = _bool(e, const <String>['hideZeros'], path) ?? false;
+    t.markup = _bool(e, const <String>['markup'], path) ?? false;
+    t.hideRepeated = _bool(e, const <String>['hideRepeated'], path) ?? false;
     t.padding =
         _len(e, const <String>['padding'], path, unit: ReportUnit.pt) ?? 0;
     t.borderColor = _color(e, const <String>['borderColor'], path);
@@ -1546,6 +1661,12 @@ class QudsReportXmlParser {
             'ean-13': ReportBarcodeType.ean13,
             'ean13': ReportBarcodeType.ean13,
             'code-39': ReportBarcodeType.code39,
+            'gs1-128': ReportBarcodeType.gs1128,
+            'ean128': ReportBarcodeType.gs1128,
+            'ean-128': ReportBarcodeType.gs1128,
+            'data-matrix': ReportBarcodeType.dataMatrix,
+            'gs1-datamatrix': ReportBarcodeType.gs1DataMatrix,
+            'gs1-data-matrix': ReportBarcodeType.gs1DataMatrix,
           },
         ) ??
         (forceQr && e.localName == 'QrCode'
@@ -1553,7 +1674,7 @@ class QudsReportXmlParser {
             : ReportBarcodeType.code128);
     bc.showText =
         _bool(e, const <String>['showText'], path) ??
-        bc.symbology != ReportBarcodeType.qr;
+        !bc.symbology.isMatrix;
     bc.color = _color(e, const <String>['color', 'foreColor'], path);
     bc.background = _color(e, const <String>['background', 'backColor'], path);
     bc.fontSize = _num(e, const <String>['fontSize'], path) ?? 8;
@@ -2103,7 +2224,10 @@ class QudsReportXmlParser {
               e.dataSet != null &&
               e.dataSet!.trim().isNotEmpty,
         );
-    if (detail == null && t.dataSchema.tables.isNotEmpty && !chartsReadData) {
+    if (detail == null &&
+        t.dataSchema.tables.isNotEmpty &&
+        !chartsReadData &&
+        t.pages.isEmpty) {
       _warn('Bands', 'No Detail band; data rows will not print');
     }
     if (t.band(ReportBandKind.groupFooter) != null ||
@@ -2121,9 +2245,10 @@ class QudsReportXmlParser {
       fixedBands += b == null ? 0 : t.fullHeight(b);
     }
     final double body = t.pageHeight - t.margins.top - t.margins.bottom;
-    if (fixedBands >= body) {
+    if (fixedBands >= body && !t.endless) {
       _error('Bands', 'Page header + footer leave no room for content');
     }
+    color(t.watermark?.color, 'Settings/Watermark');
     for (final ReportBand b in t.bands) {
       final String bp = 'Bands/${b.kind.xmlName}';
       color(b.background, bp);
@@ -2131,14 +2256,41 @@ class QudsReportXmlParser {
       if (b.columns > 1 && !columns) {
         _warn(
           '$bp@columns',
-          (b.dataSet ?? '').trim().isEmpty
-              ? 'Columns need a data set'
+          t.usesCross(b)
+              ? 'The rows print one below the other when the columns come '
+                    'from the data'
+              : (b.dataSet ?? '').trim().isEmpty
+              ? 'Columns need a data set, or the times to print'
               : 'Columns are not used with a table or a list inside',
         );
       } else if (columns &&
           (t.columnWidthOf(b) + b.columnGap) * b.columns - b.columnGap >
               t.contentWidth + 0.5) {
         _warn('$bp@columns', 'The columns do not fit between the margins');
+      }
+      if ((b.crossDataSet ?? '').trim().isNotEmpty) {
+        final double? width = b.crossWidth;
+        if (width == null) {
+          _warn(
+            '$bp@crossWidth',
+            'The columns of the data need the width of the zone that repeats',
+          );
+        } else if (!t.usesCross(b)) {
+          _warn(
+            '$bp@crossDataSet',
+            'The columns of the data are not used with a table. Use texts '
+                'instead',
+          );
+        } else if (width > t.remainingWidth(b.crossLeft) + 0.5) {
+          _warn(
+            '$bp@crossWidth',
+            'The zone that repeats does not fit between the margins',
+          );
+        }
+      }
+      if ((b.copies ?? '').trim().isNotEmpty &&
+          b.elements.any((ReportElement e) => e is ReportTableElement)) {
+        _warn('$bp@copies', 'A band with a table prints once');
       }
       if (b.printAtBottom && !t.printsAtBottom(b)) {
         _warn(
@@ -2157,6 +2309,7 @@ class QudsReportXmlParser {
         _warn(bp, 'dataSet is only used on the Detail band');
       }
       if (t.fullHeight(b) > body &&
+          !t.endless &&
           b.kind != ReportBandKind.reportHeader &&
           b.kind != ReportBandKind.reportSummary) {
         _warn(bp, 'Band is taller than the printable page height');
@@ -2287,6 +2440,9 @@ class QudsReportXmlWriter {
       if (t.coordinateOrigin != ReportCoordinateOrigin.page)
         'coordinateOrigin': t.coordinateOrigin.name,
       if (!t.mirrorRtl) 'mirrorRtl': 'false',
+      if (t.endless) 'endless': 'true',
+      if (t.visibleWhen != null) 'visibleWhen': t.visibleWhen!,
+      if (t.resetPageNumbers) 'resetPageNumbers': 'true',
       ...t.extraAttributes,
     };
     b.write('<QudsReport${_attrs(root)}>\n');
@@ -2313,6 +2469,12 @@ class QudsReportXmlWriter {
     };
     if (fmt.isNotEmpty) {
       b.write('$indent$indent<Formats${_attrs(fmt)}/>\n');
+    }
+    final ReportWatermark? w = t.watermark;
+    if (w != null) {
+      b.write(
+        '$indent$indent<Watermark${_attrs(<String, String>{'text': w.text, if (w.color != null) 'color': w.color!, if (w.fontSize != null) 'fontSize': pt(w.fontSize!), if (w.angle != null) 'angle': '${w.angle}', if (!w.bold) 'bold': 'false', if (w.visibleWhen != null) 'visibleWhen': w.visibleWhen!})}/>\n',
+      );
     }
     b.write('$indent</Settings>\n');
 
@@ -2342,11 +2504,16 @@ class QudsReportXmlWriter {
           if (table.connection.isNotEmpty) 'connection': table.connection,
           if (table.isQuery) 'sql': table.sql,
         });
-        if (table.columns.isEmpty) {
+        if (table.columns.isEmpty && table.parameters.isEmpty) {
           b.write('$p2<Table$ta/>\n');
           continue;
         }
         b.write('$p2<Table$ta>\n');
+        for (final MapEntry<String, String> p in table.parameters.entries) {
+          b.write(
+            '$p2$indent<Param${_attrs(<String, String>{'name': p.key, 'value': p.value})}/>\n',
+          );
+        }
         for (final ReportDataColumn c in table.columns) {
           b.write(
             '$p2$indent<Column${_attrs(<String, String>{'name': c.name, if (c.type != ReportDataType.text) 'type': c.type.name, if (c.isCalculated) 'expression': c.expression!, if (c.format != null && c.format!.trim().isNotEmpty) 'format': c.format!.trim(), if (c.description.isNotEmpty) 'description': c.description})}/>\n',
@@ -2364,6 +2531,16 @@ class QudsReportXmlWriter {
             ? '$indent<Script>${encodeXmlText(script)}</Script>\n'
             : '$indent<Script><![CDATA[\n$script\n]]></Script>\n',
       );
+    }
+
+    if (t.pages.isNotEmpty) {
+      b.write('$indent<Pages>\n');
+      for (final String page in t.pages) {
+        b.write(
+          '$indent$indent<Page${_attrs(<String, String>{'template': page})}/>\n',
+        );
+      }
+      b.write('$indent</Pages>\n');
     }
 
     b.write('$indent<Bands>\n');
@@ -2397,12 +2574,19 @@ class QudsReportXmlWriter {
       final Map<String, String> ba = <String, String>{
         if (band.kind == ReportBandKind.detail && band.dataSet != null)
           'dataSet': band.dataSet!,
-        if (band.kind == ReportBandKind.detail && band.level > 0)
+        if (data && band.kind == host.kind && band.level > 0)
           'level': '${band.level}',
         if (band.columns > 1) 'columns': '${band.columns}',
         if (band.columnWidth != null) 'columnWidth': len(band.columnWidth!),
         if (band.columnGap > 0) 'columnGap': len(band.columnGap),
         if (band.columnOrder == ReportColumnOrder.down) 'columnOrder': 'down',
+        if (band.crossDataSet != null) 'crossDataSet': band.crossDataSet!,
+        if (band.crossBy != null) 'crossBy': band.crossBy!,
+        if (band.crossSortBy != null) 'crossSortBy': band.crossSortBy!,
+        if (band.crossLeft != 0) 'crossLeft': len(band.crossLeft),
+        if (band.crossWidth != null) 'crossWidth': len(band.crossWidth!),
+        if (!band.crossRepeat) 'crossRepeat': 'false',
+        if (band.copies != null) 'copies': band.copies!,
         'height': len(band.height),
         if (band.rowHeight != null) 'rowHeight': len(band.rowHeight!),
         if (band.groupBy != null) 'groupBy': band.groupBy!,
@@ -2499,6 +2683,8 @@ class QudsReportXmlWriter {
           if (!e.wordWrap) 'wordWrap': 'false',
           if (e.format != null) 'format': e.format!,
           if (e.hideZeros) 'hideZeros': 'true',
+          if (e.markup) 'markup': 'true',
+          if (e.hideRepeated) 'hideRepeated': 'true',
           if (e.padding != 0) 'padding': '${pt(e.padding)}pt',
           if (e.borderColor != null) 'borderColor': e.borderColor!,
           if (e.borderWidth != 0) 'borderWidth': '${pt(e.borderWidth)}pt',

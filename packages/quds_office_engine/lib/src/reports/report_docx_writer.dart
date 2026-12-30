@@ -14,6 +14,7 @@ import 'report_expression.dart';
 import 'report_expression_engine.dart';
 import 'report_fonts.dart';
 import 'report_layout.dart';
+import 'report_paragraph.dart';
 import 'report_template.dart';
 import 'report_units.dart';
 import 'report_value.dart';
@@ -28,7 +29,10 @@ import 'report_value.dart';
 /// tables are real Word tables whose header row repeats on every page.
 class ReportDocxWriter {
   /// ReportDocxWriter API.
-  const ReportDocxWriter({required this.engine, required this.scope});
+  const ReportDocxWriter({required this.engine, required this.scope})
+    : _totalPages = 'NUMPAGES';
+
+  const ReportDocxWriter._(this.engine, this.scope, this._totalPages);
 
   /// Evaluates header/footer placeholders.
   final QudsExpressionEngine engine;
@@ -36,11 +40,12 @@ class ReportDocxWriter {
   /// Root scope for header/footer text (page 1, final page count).
   final ReportScope scope;
 
-  /// Serializes [layout].
-  Uint8List write(ReportDocumentLayout layout) {
+  /// Word field for the number of pages.
+  final String _totalPages;
+
+  /// Writes what [layout], one of the design pages, printed to [body].
+  void _writeBody(ReportDocumentLayout layout, _Part body) {
     final ReportTemplate t = layout.template;
-    final _Ids ids = _Ids();
-    final _Part body = _Part('/word/document.xml', ids);
     final _BlockWriter bodyWriter = _BlockWriter(t, body);
     final ReportBand? detail = t.detail;
     final bool pageEachRow =
@@ -71,26 +76,12 @@ class ReportDocxWriter {
       }
     }
     bodyWriter.flush();
+  }
 
-    ReportBand? pageBand(ReportBandKind kind) =>
-        layout.printed == null
-        ? switch (t.band(kind)) {
-            final ReportBand b => t.merged(b),
-            null => null,
-          }
-        : layout.printed![kind];
-    final ReportBand? headerBand = pageBand(ReportBandKind.pageHeader);
-    final ReportBand? footerBand = pageBand(ReportBandKind.pageFooter);
-    final _Part? header = headerBand == null
-        ? null
-        : _bandPart('/word/header1.xml', headerBand, layout, ids);
-    final _Part? footer = footerBand == null
-        ? null
-        : _bandPart('/word/footer1.xml', footerBand, layout, ids);
-    final bool titlePg =
-        (headerBand != null && !headerBand.printOnFirstPage) ||
-        (footerBand != null && !footerBand.printOnFirstPage);
-
+  /// Serializes [layout], with a Word section for each design page.
+  Uint8List write(ReportDocumentLayout layout) {
+    final _Ids ids = _Ids();
+    final _Part body = _Part('/word/document.xml', ids);
     final OpcPackage package = OpcPackage.empty();
     package.packageRelationships.add(
       type: RelationshipTypes.officeDocument,
@@ -113,7 +104,7 @@ class ReportDocxWriter {
     package.createPart(
       '/word/styles.xml',
       OfficeContentTypes.wordStyles,
-      utf8.encode(_stylesXml(t)),
+      utf8.encode(_stylesXml(layout.template)),
     );
     package.createPart(
       '/word/settings.xml',
@@ -124,6 +115,75 @@ class ReportDocxWriter {
         '<w:defaultTabStop w:val="720"/><w:compat/></w:settings>',
       ),
     );
+    final List<ReportDocumentLayout> parts = layout.sections;
+    bool restarts(int i) =>
+        i >= parts.length || parts[i].template.resetPageNumbers;
+    var sect = '';
+    for (int i = 0; i < parts.length; i++) {
+      final ReportDocumentLayout part = parts[i];
+      _writeBody(part, body);
+      // One design page with numbers of its own.
+      final bool alone =
+          parts.length > 1 && (i == 0 || restarts(i)) && restarts(i + 1);
+      sect = ReportDocxWriter._(
+        engine,
+        scope.copyWith(
+          system: scope.system.copyWith(
+            pageNumber: part.firstPageNumber,
+            totalPages: alone ? part.pages.length : null,
+          ),
+        ),
+        alone ? 'SECTIONPAGES' : 'NUMPAGES',
+      )._section(part, i, package, rels, ids);
+      if (i + 1 < parts.length) {
+        body.xml.write(
+          '<w:p><w:pPr><w:spacing w:before="0" w:after="0"/>$sect</w:pPr></w:p>',
+        );
+      }
+    }
+    package.createPart(
+      '/word/document.xml',
+      OfficeContentTypes.wordMain,
+      utf8.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document ${_namespaces()}><w:body>${body.xml}$_emptyParagraph$sect'
+        '</w:body></w:document>',
+      ),
+    );
+    _addMedia(package, body);
+    return package.save();
+  }
+
+  /// Adds the header and footer of [layout], the design page [index], to
+  /// [package]. Returns the properties of its section.
+  String _section(
+    ReportDocumentLayout layout,
+    int index,
+    OpcPackage package,
+    RelationshipCollection rels,
+    _Ids ids,
+  ) {
+    final ReportTemplate t = layout.template;
+    // `header1` and `header2` for the first one, `header3`... for the next.
+    final int n = index * 2 + 1;
+    ReportBand? pageBand(ReportBandKind kind) =>
+        layout.printed == null
+        ? switch (t.band(kind)) {
+            final ReportBand b => t.merged(b),
+            null => null,
+          }
+        : layout.printed![kind];
+    final ReportBand? headerBand = pageBand(ReportBandKind.pageHeader);
+    final ReportBand? footerBand = pageBand(ReportBandKind.pageFooter);
+    final _Part? header = headerBand == null
+        ? null
+        : _bandPart('/word/header$n.xml', headerBand, layout, ids);
+    final _Part? footer = footerBand == null
+        ? null
+        : _bandPart('/word/footer$n.xml', footerBand, layout, ids);
+    final bool titlePg =
+        (headerBand != null && !headerBand.printOnFirstPage) ||
+        (footerBand != null && !footerBand.printOnFirstPage);
 
     final StringBuffer refs = StringBuffer();
     void addHf(
@@ -152,47 +212,38 @@ class ReportDocxWriter {
     }
 
     if (header != null) {
-      addHf(header, isHeader: true, type: 'default', id: 'rIdHeader1');
+      addHf(header, isHeader: true, type: 'default', id: 'rIdHeader$n');
       if (titlePg) {
         final _Part first = headerBand!.printOnFirstPage
-            ? _bandPart('/word/header2.xml', headerBand, layout, ids)
-            : (_Part('/word/header2.xml', ids)..xml.write(_emptyParagraph));
-        addHf(first, isHeader: true, type: 'first', id: 'rIdHeader2');
+            ? _bandPart('/word/header${n + 1}.xml', headerBand, layout, ids)
+            : (_Part('/word/header${n + 1}.xml', ids)..xml.write(_emptyParagraph));
+        addHf(first, isHeader: true, type: 'first', id: 'rIdHeader${n + 1}');
       }
     }
     if (footer != null) {
-      addHf(footer, isHeader: false, type: 'default', id: 'rIdFooter1');
+      addHf(footer, isHeader: false, type: 'default', id: 'rIdFooter$n');
       if (titlePg) {
         final _Part first = footerBand!.printOnFirstPage
-            ? _bandPart('/word/footer2.xml', footerBand, layout, ids)
-            : (_Part('/word/footer2.xml', ids)..xml.write(_emptyParagraph));
-        addHf(first, isHeader: false, type: 'first', id: 'rIdFooter2');
+            ? _bandPart('/word/footer${n + 1}.xml', footerBand, layout, ids)
+            : (_Part('/word/footer${n + 1}.xml', ids)..xml.write(_emptyParagraph));
+        addHf(first, isHeader: false, type: 'first', id: 'rIdFooter${n + 1}');
       }
     }
 
     final double headerH = headerBand?.designHeight ?? 0;
     final double footerH = footerBand?.designHeight ?? 0;
     final bool landscape = t.pageWidth > t.pageHeight;
-    final String sect =
-        '<w:sectPr>$refs'
+    final bool numbers =
+        index > 0 && t.resetPageNumbers;
+    return '<w:sectPr>$refs'
         '<w:pgSz w:w="${_tw(t.pageWidth)}" w:h="${_tw(t.pageHeight)}"'
         '${landscape ? ' w:orient="landscape"' : ''}/>'
         '<w:pgMar w:top="${_tw(t.margins.top + headerH)}" w:right="${_tw(t.margins.right)}" '
         'w:bottom="${_tw(t.margins.bottom + footerH)}" w:left="${_tw(t.margins.left)}" '
         'w:header="${_tw(t.margins.top)}" w:footer="${_tw(t.margins.bottom)}" w:gutter="0"/>'
+        '${numbers ? '<w:pgNumType w:start="1"/>' : ''}'
         '${titlePg ? '<w:titlePg/>' : ''}'
         '${t.isRtl ? '<w:bidi/>' : ''}</w:sectPr>';
-    package.createPart(
-      '/word/document.xml',
-      OfficeContentTypes.wordMain,
-      utf8.encode(
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<w:document ${_namespaces()}><w:body>${body.xml}$_emptyParagraph$sect'
-        '</w:body></w:document>',
-      ),
-    );
-    _addMedia(package, body);
-    return package.save();
   }
 
   static const String _emptyParagraph =
@@ -288,7 +339,37 @@ class ReportDocxWriter {
           items.add(
             _Para(
               rect: rect,
-              runs: _runs(e.text, e.format, hideZeros: e.hideZeros),
+              runs: <_Run>[
+                for (final ReportMarkupPiece p
+                    in (e.markup ? reportMarkup(e.text) : null) ??
+                        <ReportMarkupPiece>[
+                          (
+                            text: e.text,
+                            bold: false,
+                            italic: false,
+                            underline: false,
+                          ),
+                        ])
+                  for (final _Run r in _runs(
+                    p.text,
+                    e.format,
+                    hideZeros: e.hideZeros,
+                  ))
+                    if (e.markup && r.field == null)
+                      for (final ReportMarkupPiece q
+                          in reportMarkup(r.text) ??
+                              <ReportMarkupPiece>[
+                                (
+                                  text: r.text,
+                                  bold: false,
+                                  italic: false,
+                                  underline: false,
+                                ),
+                              ])
+                        _Run.text(q.text).marked(p).marked(q)
+                    else
+                      r.marked(p),
+              ],
               font: ReportFontSpec(
                 family: e.style.fontFamily ?? t.defaultFont,
                 size: e.style.fontSize ?? t.defaultFontSize,
@@ -374,7 +455,7 @@ class ReportDocxWriter {
               out.add(_Run.field('PAGE', '${scope.system.pageNumber}'));
             } else if (path == 'system.totalpages' ||
                 path == 'system.pagecount') {
-              out.add(_Run.field('NUMPAGES', '${scope.system.totalPages}'));
+              out.add(_Run.field(_totalPages, '${scope.system.totalPages}'));
             } else {
               final ReportValue v = engine.evaluate(expression, scope);
               if (!hideZeros || !QudsExpressionEngine.isZero(v)) {
@@ -495,6 +576,16 @@ class _Part {
 }
 
 class _Run {
+  const _Run._(
+    this.text,
+    this.field,
+    this.bold,
+    this.italic,
+    this.size,
+    this.underline,
+    this.link,
+  );
+
   const _Run.text(
     this.text, {
     this.bold,
@@ -532,6 +623,19 @@ class _Run {
 
   /// External URI.
   final String? link;
+
+  /// This run with the format of the tags around it.
+  _Run marked(ReportMarkupPiece p) => p.bold || p.italic || p.underline
+      ? _Run._(
+          text,
+          field,
+          p.bold ? true : bold,
+          p.italic ? true : italic,
+          size,
+          p.underline ? true : underline,
+          link,
+        )
+      : this;
 }
 
 sealed class _Item {

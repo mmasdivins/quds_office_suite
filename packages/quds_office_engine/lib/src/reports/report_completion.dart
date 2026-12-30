@@ -3,6 +3,7 @@ library;
 
 import 'arabic_tafqeet.dart';
 import 'report_data.dart';
+import 'report_inheritance.dart';
 import 'report_script.dart';
 import 'report_template.dart';
 import 'report_units.dart';
@@ -174,7 +175,11 @@ class ReportCompleter {
     ReportFunctionInfo('MOD', 'n, divisor', 'Remainder'),
     ReportFunctionInfo('POWER', 'n, exponent', 'Power'),
     ReportFunctionInfo('SQRT', 'n', 'Square root'),
-    ReportFunctionInfo('FORMAT', "value, 'n2'", 'Format with a spec'),
+    ReportFunctionInfo(
+      'FORMAT',
+      "value, 'n2'",
+      'Format with a spec, or a number of decimals',
+    ),
     ReportFunctionInfo('CONCAT', 'a, b, …', 'Join texts'),
     ReportFunctionInfo('UPPER', 'text', 'Upper case'),
     ReportFunctionInfo('LOWER', 'text', 'Lower case'),
@@ -219,12 +224,17 @@ class ReportCompleter {
     ('UserName', 'Current user'),
     ('ReportName', 'Template name'),
     ('GroupNumber', 'Group number'),
+    ('ColumnNumber', 'Which column of the data prints (1-based)'),
+    ('ColumnCount', 'How many columns the data gives'),
+    ('CopyNumber', 'Which one of the times a row prints (1-based)'),
+    ('CopyCount', 'Times that a row prints'),
   ];
 
   static const List<(String, String)> _group = <(String, String)>[
     ('Key', 'Group value'),
     ('Count', 'Rows in the group'),
     ('Number', 'Group number (1-based)'),
+    ('Outer', 'The group that this one is inside of'),
     ('Index', 'Group index (0-based)'),
     ('Rows', 'Rows of the group'),
   ];
@@ -507,6 +517,8 @@ class ReportCompleter {
       for (final String s in <String>[
         text,
         if (self != null) ReportScriptCode.withoutComments(template.script),
+        for (ReportBase? b = template.base; b != null; b = b.base)
+          ReportScriptCode.withoutComments(b.template.script),
       ])
         for (final RegExpMatch m in _declared.allMatches(s))
           ReportCompletionItem(
@@ -518,6 +530,13 @@ class ReportCompleter {
       for (final (ReportBand b, ReportElement e) in template.allElements)
         if (e.name case final String name when name.isNotEmpty)
           root(name, b.kind.xmlName),
+      if (template.base != null)
+        const ReportCompletionItem(
+          label: 'base()',
+          insert: 'base()',
+          kind: ReportCompletionKind.function,
+          detail: 'Run the script of the base report',
+        ),
       const ReportCompletionItem(
         label: 'LOG(value)',
         insert: 'LOG()',
@@ -559,28 +578,19 @@ class ReportCompleter {
     ];
   }
 
-  /// Functions of the report script.
-  List<ReportCompletionItem> _scriptFunctions() {
-    if (template.script.trim().isEmpty) {
-      return const <ReportCompletionItem>[];
-    }
-    try {
-      return <ReportCompletionItem>[
-        for (final ReportScriptFunction f in ReportScriptCode.parse(
-          template.script,
-        ).functions.values)
-          ReportCompletionItem(
-            label: '${f.name}(${f.parameters.join(', ')})',
-            insert: '${f.name}()',
-            kind: ReportCompletionKind.function,
-            detail: 'Report script',
-            caretBack: f.parameters.isEmpty ? 0 : 1,
-          ),
-      ];
-    } on ReportScriptException {
-      return const <ReportCompletionItem>[];
-    }
-  }
+  /// Functions of the report script, and those it inherits.
+  List<ReportCompletionItem> _scriptFunctions() => <ReportCompletionItem>[
+    for (final ReportScriptFunction f in ReportScriptRuntime.functionsOf(
+      template,
+    ))
+      ReportCompletionItem(
+        label: '${f.name}(${f.parameters.join(', ')})',
+        insert: '${f.name}()',
+        kind: ReportCompletionKind.function,
+        detail: 'Report script',
+        caretBack: f.parameters.isEmpty ? 0 : 1,
+      ),
+  ];
 
   // ---------------------------------------------------------------- items
 
@@ -632,6 +642,17 @@ class ReportCompleter {
     null => null,
   };
 
+  /// List that gives the columns of [band], if any.
+  String? get _crossSet {
+    final ReportBand? b = band;
+    final ReportBand? cross = b == null ? null : template.crossOf(b);
+    if (cross == null) {
+      return null;
+    }
+    final String set = cross.crossDataSet!.trim();
+    return template.rowPath(cross, dataSet: set) ?? set;
+  }
+
   bool get _inGroup {
     final ReportBandKind? k = _host?.kind;
     return k == ReportBandKind.groupHeader ||
@@ -670,6 +691,13 @@ class ReportCompleter {
           insert: 'Parent',
           kind: ReportCompletionKind.root,
           detail: 'Row of ${_outer.first} it prints under',
+        ),
+      if (!rowFieldsOnly && _crossSet != null)
+        ReportCompletionItem(
+          label: 'Column',
+          insert: 'Column',
+          kind: ReportCompletionKind.root,
+          detail: 'Current column of $_crossSet',
         ),
       const ReportCompletionItem(
         label: 'Data',
@@ -879,6 +907,13 @@ class ReportCompleter {
             detail: 'Row of ${outer[up]} it prints under',
           ),
       ];
+    }
+    final String? cross = _crossSet;
+    if (root == 'column' && cross != null) {
+      return _withColumns(
+        _fieldsOf(_walk(_firstRow(_resolve(cross)), rest)),
+        rest.isEmpty ? cross : null,
+      );
     }
     if (_rowNames.contains(root)) {
       return _withColumns(

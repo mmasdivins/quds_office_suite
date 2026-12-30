@@ -110,7 +110,10 @@ class ReportPdfWriter {
     for (final ReportPageLayout page in layout.pages) {
       final List<PdfAcroField> fields = <PdfAcroField>[];
       ReportFieldPrimitive? field;
-      final PdfCanvas canvas = PdfCanvas(layout.pageWidth, layout.pageHeight);
+      final PdfCanvas canvas = PdfCanvas(
+        layout.widthOf(page),
+        layout.heightOf(page),
+      );
       final List<PdfEmbeddedImage> images = <PdfEmbeddedImage>[];
       final _PagePainter painter = _PagePainter(
         canvas: canvas,
@@ -159,8 +162,8 @@ class ReportPdfWriter {
       canvas.endText();
       doc.addPage(
         PdfPage(
-          width: layout.pageWidth,
-          height: layout.pageHeight,
+          width: layout.widthOf(page),
+          height: layout.heightOf(page),
           content: canvas.toStream(),
           images: images,
           links: links,
@@ -278,7 +281,8 @@ class _PagePainter {
   void _dash(ReportLineStyle style, double width) {
     final double w = width < 0.5 ? 0.5 : width;
     switch (style) {
-      case ReportLineStyle.solid:
+      // The generator draws a double line as two solid ones.
+      case ReportLineStyle.solid || ReportLineStyle.double:
         break;
       case ReportLineStyle.dashed:
         canvas.setDash(<double>[4 * w, 3 * w]);

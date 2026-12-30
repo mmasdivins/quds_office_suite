@@ -21,7 +21,7 @@ Uint8List encodeRgbaPng(int width, int height, Uint8List rgba) {
   return out.toBytes();
 }
 
-/// Black modules of a QR matrix, with a quiet border of 4 cells.
+/// Black modules of a QR or Data Matrix, with a quiet border of 4 cells.
 Uint8List encodeMatrixPng(List<List<bool>> matrix) {
   final int n = matrix.isEmpty ? 1 : matrix.length;
   final int side = n + 8;

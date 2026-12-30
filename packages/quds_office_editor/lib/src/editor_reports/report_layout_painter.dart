@@ -180,7 +180,8 @@ class ReportLayoutPainter {
 
   /// [source] cut into dashes for [style] (solid returns it unchanged).
   static Path dashPath(Path source, ReportLineStyle style, double width) {
-    if (style == ReportLineStyle.solid) {
+    // A double line is painted as two solid ones.
+    if (style == ReportLineStyle.solid || style == ReportLineStyle.double) {
       return source;
     }
     final double w = width < 0.5 ? 0.5 : width;

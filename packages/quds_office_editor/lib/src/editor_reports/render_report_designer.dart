@@ -28,6 +28,7 @@ class ReportCanvasContextHit {
     this.elementId,
     this.band,
     this.section = 0,
+    this.level = 0,
   });
 
   /// globalPosition API.
@@ -41,6 +42,9 @@ class ReportCanvasContextHit {
 
   /// Data section of [band].
   final int section;
+
+  /// Group of [band], for a group header or footer.
+  final int level;
 }
 
 /// Band canvas of the report designer.
@@ -318,7 +322,8 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
   int _revealSeen = 0;
 
   /// Scrolls the element or band picked by
-  /// [ReportDesignerController.revealDiagnostic] into view.
+  /// [ReportDesignerController.revealDiagnostic] or
+  /// [ReportDesignerController.revealSelection] into view.
   void _revealTarget() {
     if (_revealSeen == _controller.revealSerial) {
       return;
@@ -332,7 +337,12 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     Rect? target = hit == null ? null : layout.elementRect(hit.$1, hit.$2);
     if (target == null) {
       for (final ReportDesignSlot slot in layout.slots) {
-        if (slot.band.kind == _controller.revealBand) {
+        if (slot.band.kind == _controller.revealBand &&
+            (_controller.revealSection ?? slot.band.section) ==
+                slot.band.section &&
+            (_controller.revealLevel ??
+                    ReportScriptSlot.groupLevelOf(slot.band)) ==
+                ReportScriptSlot.groupLevelOf(slot.band)) {
           target = slot.caption.expandToInclude(slot.body);
           break;
         }
@@ -599,6 +609,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
           elementId: hit?.$2.id,
           band: (hit?.$1 ?? layout.slotAtY(doc.dy))?.band.kind,
           section: (hit?.$1 ?? layout.slotAtY(doc.dy))?.band.section ?? 0,
+          level: (hit?.$1 ?? layout.slotAtY(doc.dy))?.band.level ?? 0,
         ),
       );
       return;
@@ -650,7 +661,11 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       _controller.beginGesture();
       _drag = _Drag.band;
       _bandSlot = edge;
-      _controller.selectBand(edge.band.kind, section: edge.band.section);
+      _controller.selectBand(
+        edge.band.kind,
+        section: edge.band.section,
+        level: edge.band.level,
+      );
       return;
     }
     final (ReportDesignSlot, ReportElement)? hit = layout.hit(
@@ -689,7 +704,11 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     final ReportDesignSlot? slot = layout.slotAtY(doc.dy);
     _additive = _additiveKey;
     if (!_additive) {
-      _controller.selectBand(slot?.band.kind, section: slot?.band.section);
+      _controller.selectBand(
+        slot?.band.kind,
+        section: slot?.band.section,
+        level: slot?.band.level,
+      );
     }
     if (slot != null && slot.caption.contains(doc)) {
       _drag = _Drag.bandMove;
@@ -900,6 +919,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       slot.band.kind,
       h < 0 ? 0 : h,
       section: slot.band.section,
+      level: slot.band.level,
     );
   }
 
@@ -919,6 +939,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
             slot.band.kind,
             slot.band.section,
             drop.position ?? 0,
+            level: slot.band.level,
           );
         }
       case _Drag.create:
@@ -935,6 +956,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
               rect.height,
             ),
             section: slot.band.section,
+            level: slot.band.level,
           );
           if (!_shift) {
             _controller.tool = ReportDesignTool.select;
@@ -1001,6 +1023,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
         target.band.kind,
         r.top - target.body.top,
         section: target.band.section,
+        level: target.band.level,
       );
     }
   }
@@ -1267,6 +1290,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       item,
       band: slot?.band.kind,
       section: slot?.band.section ?? drop.section,
+      level: slot?.band.level,
       left: drop.ghost == null ? null : drop.at.dx,
       top: drop.ghost == null ? null : drop.at.dy,
       position: drop.position,
@@ -1458,6 +1482,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
         }
       }
     }
+    _paintWatermark(canvas, t, Size(w, h));
     final Paint margin = Paint()
       ..color = const Color(0x664472C4)
       ..style = PaintingStyle.stroke
@@ -1485,6 +1510,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
         canvas.drawRect(slot.body, Paint()..color = Color(bg.argb));
       }
       _paintColumns(canvas, slot, t);
+      _paintCross(canvas, slot, t);
       canvas.drawLine(
         slot.body.bottomLeft,
         slot.body.bottomRight,
@@ -1562,6 +1588,30 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     }
   }
 
+  /// Shades the zone that prints for each column of the data.
+  void _paintCross(Canvas canvas, ReportDesignSlot slot, ReportTemplate t) {
+    final ReportBand? cross = t.crossOf(slot.band);
+    if (cross == null) {
+      return;
+    }
+    final double width = cross.crossWidth!;
+    final Rect r = Rect.fromLTWH(
+      t.elementLeft(cross.crossLeft, width),
+      slot.body.top,
+      width,
+      slot.body.height,
+    );
+    canvas
+      ..drawRect(r, Paint()..color = const Color(0x1AED7D31))
+      ..drawRect(
+        r,
+        Paint()
+          ..color = const Color(0xAAED7D31)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1 / _scale,
+      );
+  }
+
   static const Map<ReportBandKind, Color> _captionFill =
       <ReportBandKind, Color>{
         ReportBandKind.reportHeader: Color(0xFFE6EDF7),
@@ -1598,14 +1648,20 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     final bool english = identical(strings, ReportDesignerStrings.english);
     String note(String short, String label) =>
         english ? short : strings.t(label);
-    final String name = strings.t(bandName(band.kind));
+    final int group = ReportScriptSlot.groupLevelOf(band);
+    final String name =
+        '${strings.t(bandName(band.kind))}${group == 0 ? '' : ' ${group + 1}'}';
     final List<String> notes = <String>[
       if (band.dataSet != null) '${note('data', 'Data set')}: ${band.dataSet}',
       if (band.groupBy != null) '${note('group', 'Group by')}: ${band.groupBy}',
       if (band.sortBy != null) '${note('sort', 'Sort by')}: ${band.sortBy}',
       if (band.filter != null) '${note('filter', 'Filter')}: ${band.filter}',
+      if (band.copies != null)
+        '${note('times', 'Print times')}: ${band.copies}',
       if (band.printAtBottom) note('at bottom', 'Print at bottom'),
       if (band.columns > 1) '${note('columns', 'Columns')}: ${band.columns}',
+      if (band.crossDataSet != null)
+        '${note('columns from', 'Columns from')}: ${band.crossDataSet}',
     ];
     return notes.isEmpty ? name : '$name  ·  ${notes.join('  ·  ')}';
   }
@@ -1897,6 +1953,40 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     )..layout();
     _labels[key] = tp;
     return tp;
+  }
+
+  /// The text behind the page, in the middle of what is shown of it.
+  void _paintWatermark(Canvas canvas, ReportTemplate t, Size page) {
+    final ReportWatermark? w = t.watermark;
+    if (w == null || w.text.trim().isEmpty) {
+      return;
+    }
+    final double turn = w.angle == null
+        ? math.atan2(page.height, page.width)
+        : w.angle! * math.pi / 180;
+    final TextPainter tp = _label(
+      w.text.trim(),
+      w.fontSize ?? 100,
+      Color(t.resolveColor(w.color, const ReportColor(0xFFD0D0D0)).argb),
+      w.bold,
+    );
+    final double cos = math.cos(turn).abs();
+    final double sin = math.sin(turn).abs();
+    final double fit = w.fontSize != null
+        ? 1
+        : 0.9 *
+              math.min(
+                page.width / (tp.width * cos + tp.height * sin),
+                page.height / (tp.width * sin + tp.height * cos),
+              );
+    canvas
+      ..save()
+      ..clipRect(Offset.zero & page)
+      ..translate(page.width / 2, page.height / 2)
+      ..rotate(-turn)
+      ..scale(fit);
+    tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
+    canvas.restore();
   }
 
   void _paintLabel(

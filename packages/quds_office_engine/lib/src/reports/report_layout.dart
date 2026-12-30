@@ -413,7 +413,7 @@ final class ReportBarcodePrimitive extends ReportPrimitive {
   /// 1-D modules left to right (Code 128), including quiet zones.
   final List<bool> modules;
 
-  /// 2-D modules, row-major (QR).
+  /// 2-D modules, row-major (QR and Data Matrix).
   final List<List<bool>> matrix;
 
   /// Dark module rectangles in page coordinates.
@@ -424,7 +424,7 @@ final class ReportBarcodePrimitive extends ReportPrimitive {
         ).map((ReportRect r) => bounds.turn(r, rotation));
 
   Iterable<ReportRect> _dark(ReportRect bounds) sync* {
-    if (symbology == ReportBarcodeType.qr) {
+    if (symbology.isMatrix) {
       final int n = matrix.length;
       if (n == 0) {
         return;
@@ -432,7 +432,7 @@ final class ReportBarcodePrimitive extends ReportPrimitive {
       final double side = bounds.width < bounds.height
           ? bounds.width
           : bounds.height;
-      final double cell = side / (n + 8);
+      final double cell = side / (n + 2 * symbology.quietZone);
       final double ox = bounds.left + (bounds.width - cell * n) / 2;
       final double oy = bounds.top + (bounds.height - cell * n) / 2;
       for (int r = 0; r < n; r++) {
@@ -709,11 +709,20 @@ class ReportPageLayout {
   /// ReportPageLayout API.
   ReportPageLayout({
     required this.pageNumber,
+    this.width,
+    this.height,
     List<ReportPrimitive>? primitives,
   }) : primitives = primitives ?? <ReportPrimitive>[];
 
   /// 1-based.
   final int pageNumber;
+
+  /// Size of this page, points, when it is not that of the document. See
+  /// [ReportDocumentLayout.widthOf].
+  final double? width;
+
+  /// See [width].
+  final double? height;
 
   /// Paint order.
   final List<ReportPrimitive> primitives;
@@ -731,7 +740,26 @@ class ReportDocumentLayout {
     required this.fonts,
     this.flow = const <ReportFlowEntry>[],
     this.printed,
+    this.parts = const <ReportDocumentLayout>[],
+    this.firstPageNumber = 1,
   });
+
+  /// What each design page printed, for a report that has several
+  /// ([ReportTemplate.pages]). Otherwise empty.
+  final List<ReportDocumentLayout> parts;
+
+  /// `System.PageNumber` of the first page.
+  final int firstPageNumber;
+
+  /// [parts], or this layout when it has none.
+  List<ReportDocumentLayout> get sections =>
+      parts.isEmpty ? <ReportDocumentLayout>[this] : parts;
+
+  /// Width of [page], points.
+  double widthOf(ReportPageLayout page) => page.width ?? pageWidth;
+
+  /// Height of [page], points.
+  double heightOf(ReportPageLayout page) => page.height ?? pageHeight;
 
   /// Page header and footer as the scripts of the report left them the first
   /// time they printed, with their values filled in. Null without scripts.
@@ -743,10 +771,10 @@ class ReportDocumentLayout {
   /// Source template.
   final ReportTemplate template;
 
-  /// pageWidth API.
+  /// Width of the first page, points.
   final double pageWidth;
 
-  /// pageHeight API.
+  /// Height of the first page, points.
   final double pageHeight;
 
   /// pages API.

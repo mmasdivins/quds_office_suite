@@ -27,6 +27,7 @@ import 'report_drag_item.dart';
 import 'report_field_panel.dart';
 import 'report_query_editor.dart';
 import 'report_script_editor.dart';
+import 'report_structure_panel.dart';
 import 'report_template_library.dart';
 
 /// Band report designer: toolbar, an insert panel, the design canvas or
@@ -183,6 +184,17 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
   /// Null until the user opens or closes it: open where there is room.
   bool? _fieldsOpen;
   bool _fieldsShown = false;
+
+  /// As [_fieldsOpen].
+  bool? _structureOpen;
+  bool _structureShown = false;
+
+  /// Width of the column that both panels share.
+  double get _panels => _structureShown
+      ? ReportStructurePanel.width
+      : _fieldsShown
+      ? ReportFieldPanel.width
+      : 0;
 
   ReportDragItem? _dragItem;
   int _dragPointer = 0;
@@ -849,6 +861,13 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
           label: 'Remove last column',
           icon: Icons.remove,
         ),
+      if (_c.canRepeatAcross && _c.columnTables.isNotEmpty)
+        const OfficeContextAction(
+          id: 'repeatAcross',
+          label: 'Repeat for each column of…',
+          icon: Icons.view_week_outlined,
+          separatorBefore: true,
+        ),
       if (_c.selectedElements.any(
         (ReportElement e) => _c.overridesOf(e).isNotEmpty,
       ))
@@ -876,12 +895,32 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
           icon: Icons.subdirectory_arrow_right,
           separatorBefore: true,
         ),
+      if (const <ReportBandKind?>{
+        ReportBandKind.groupHeader,
+        ReportBandKind.detail,
+        ReportBandKind.groupFooter,
+      }.contains(hit.band)) ...<OfficeContextAction>[
+        const OfficeContextAction(
+          id: 'addGroupInside',
+          label: 'Add group inside',
+          icon: Icons.playlist_add,
+        ),
+        const OfficeContextAction(
+          id: 'addGroupAround',
+          label: 'Add titles or group above',
+          icon: Icons.vertical_align_top,
+        ),
+      ],
       if (hit.band case final ReportBandKind band)
         OfficeContextAction(
           id: 'removeBand',
           label: '${_t('Remove band')}: ${_t(band.xmlName)}',
           icon: Icons.remove_circle_outline,
-          enabled: !_c.isInheritedBand(band, section: hit.section),
+          enabled: !_c.isInheritedBand(
+            band,
+            section: hit.section,
+            level: hit.level,
+          ),
           danger: true,
         ),
     ];
@@ -915,6 +954,16 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
           if (id != null && element is ReportTableElement) {
             _c.removeTableColumn(id, element.columns.length - 1);
           }
+        case 'repeatAcross':
+          _showMenu(hit.globalPosition, <OfficeContextAction>[
+            const OfficeContextAction.caption('One column for each row of'),
+            for (final String table in _c.columnTables)
+              OfficeContextAction(
+                id: table,
+                label: table,
+                icon: Icons.table_rows_outlined,
+              ),
+          ], _c.repeatAcross);
         case 'resetToBase':
           _c.resetToBase();
         case 'delete':
@@ -922,14 +971,22 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
         case 'addChild':
           final ReportBand? below = hit.band == null
               ? null
-              : _c.template.bandIn(hit.band!, hit.section);
+              : _c.template.bandIn(
+                  hit.band!,
+                  hit.section,
+                  level: hit.level,
+                );
           if (below != null) {
             _c.addChildBand(below);
           }
+        case 'addGroupInside':
+          _c.addGroup(section: hit.section);
+        case 'addGroupAround':
+          _c.addGroup(section: hit.section, around: true);
         case 'removeBand':
           final ReportBandKind? band = hit.band;
           if (band != null) {
-            _c.removeBand(band, section: hit.section);
+            _c.removeBand(band, section: hit.section, level: hit.level);
           }
       }
     });
@@ -948,8 +1005,27 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
               ? Icons.check
               : null,
         ),
+      if (_c.template.band(ReportBandKind.groupHeader) != null)
+        const OfficeContextAction(
+          id: 'addGroupInside',
+          label: 'Add group inside',
+          icon: Icons.playlist_add,
+          separatorBefore: true,
+        ),
+      if (!_c.isDesignPage)
+        const OfficeContextAction(
+          id: 'addPage',
+          label: 'Add page',
+          icon: Icons.note_add_outlined,
+          separatorBefore: true,
+        ),
     ];
     _showMenu(at, actions, (String id) {
+      if (id == 'addPage') {
+        _c.addPage();
+      } else if (id == 'addGroupInside') {
+        _c.addGroup();
+      }
       for (final ReportBandKind kind in ReportBandKind.values) {
         if (kind.name == id) {
           _c.addBand(kind);
@@ -1378,13 +1454,14 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
       tool: ReportDesignTool.barcode,
       icon: ReportToolbarIcon.barcode,
       title: 'Barcode',
-      description: 'A Code 128, Code 39 or EAN-13 barcode from a number or a field.',
+      description: 'A Code 128, GS1-128, Code 39 or EAN-13 barcode from a number or a field.',
     ),
     ReportToolboxEntry(
       tool: ReportDesignTool.qr,
       icon: ReportToolbarIcon.qr,
       title: 'QR code',
-      description: 'A square code for a link, a reference, or a field.',
+      description:
+          'A QR code or Data Matrix for a link, a reference, or a field.',
     ),
     ReportToolboxEntry(
       tool: ReportDesignTool.line,
@@ -1482,6 +1559,14 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
           tooltip: 'Start from a ready-made report',
           label: 'Templates',
         ),
+      ReportToolbarItem(
+        id: 'structure',
+        icon: ReportToolbarIcon.structure,
+        tooltip: 'The bands and elements of the report, as a tree',
+        label: 'Structure',
+        enabled: design,
+        active: design && _structureShown,
+      ),
       ReportToolbarItem(
         id: 'fields',
         icon: ReportToolbarIcon.fields,
@@ -1683,6 +1768,8 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
         _print();
       case 'templates':
         _templatesMenu(at);
+      case 'structure':
+        setState(() => _structureOpen = !_structureShown);
       case 'fields':
         setState(() => _fieldsOpen = !_fieldsShown);
       case 'variables':
@@ -1754,6 +1841,10 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (!_focus.hasPrimaryFocus) {
+      // Typing in the search of a panel.
       return KeyEventResult.ignored;
     }
     final LogicalKeyboardKey key = event.logicalKey;
@@ -2448,29 +2539,238 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
         },
       ),
     };
-    return LayoutBuilder(
+    final Widget body = LayoutBuilder(
       builder: (BuildContext context, BoxConstraints box) {
         _fieldsShown = _fieldsOpen ?? box.maxWidth >= 1200;
+        _structureShown = _structureOpen ?? box.maxWidth >= 1200;
         return _body(theme, surface);
+      },
+    );
+    if (_c.template.pages.isEmpty) {
+      return body;
+    }
+    return Directionality(
+      textDirection: _c.strings.direction,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _pageTabs(theme),
+          Expanded(child: body),
+        ],
+      ),
+    );
+  }
+
+  TextStyle _barStyle(OfficeTheme theme) => TextStyle(
+    fontFamily: theme.fontFamily ?? 'Liberation Sans',
+    fontFamilyFallback: const <String>['Noto Naskh Arabic'],
+    fontSize: 12,
+    color: theme.chromeText,
+    decoration: TextDecoration.none,
+  );
+
+  /// The design pages of the report: the report itself and its others.
+  Widget _pageTabs(OfficeTheme theme) {
+    final String? open = _c.openedPage;
+    final TextStyle style = _barStyle(theme);
+    Widget tab(String? name) {
+      final bool active = name == open;
+      final bool conditional = name == null
+          ? _c.template.visibleWhen != null
+          : _pageHasCondition(name);
+      return Semantics(
+        button: true,
+        selected: active,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            key: ValueKey<String>('page ${name ?? ''}'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _c.openPage(name),
+            onSecondaryTapUp: (TapUpDetails d) {
+              _c.openPage(name);
+              _pageMenu(d.globalPosition, name);
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: active ? theme.pageBackground : null,
+                border: Border(
+                  bottom: BorderSide(
+                    width: 2,
+                    color: active
+                        ? theme.selectionStroke
+                        : const Color(0x00000000),
+                  ),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    name ?? '${_t('Page')} 1',
+                    style: style.copyWith(
+                      color: active
+                          ? theme.documentText
+                          : theme.chromeText,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                    ),
+                  ),
+                  if (conditional) ...<Widget>[
+                    const SizedBox(width: 5),
+                    Icon(
+                      Icons.visibility_outlined,
+                      size: 12,
+                      color: active
+                          ? theme.documentText
+                          : theme.chromeText,
+                      semanticLabel: _t('Visible when'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget button(String key, IconData icon, void Function(Offset) onTap) =>
+        Semantics(
+          button: true,
+          label: _t(key),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              key: ValueKey<String>(key),
+              behavior: HitTestBehavior.opaque,
+              onTapUp: (TapUpDetails d) => onTap(d.globalPosition),
+              child: SizedBox(
+                width: 30,
+                child: Icon(icon, size: 15, color: theme.chromeText),
+              ),
+            ),
+          ),
+        );
+    return Container(
+      height: 30,
+      color: theme.chromeFill,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Flexible(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  tab(null),
+                  for (final String name in _c.template.pages) tab(name),
+                ],
+              ),
+            ),
+          ),
+          button('Add page', Icons.add, (_) => _c.addPage()),
+          button(
+            'Page options',
+            Icons.more_horiz,
+            (Offset at) => _pageMenu(at, open),
+          ),
+        ],
+      ),
+    );
+  }
+
+  final Map<String, (String, bool)> _conditions = <String, (String, bool)>{};
+
+  bool _pageHasCondition(String name) {
+    final String xml = _c.template.subreports[name] ?? '';
+    final (String, bool)? known = _conditions[name];
+    if (known != null && known.$1 == xml) {
+      return known.$2;
+    }
+    final bool out = _c.template.pageTemplate(name)?.visibleWhen != null;
+    _conditions[name] = (xml, out);
+    return out;
+  }
+
+  void _pageMenu(Offset at, String? name) {
+    final List<String> pages = _c.template.pages;
+    final int i = name == null ? -1 : pages.indexOf(name);
+    _showMenu(
+      at,
+      <OfficeContextAction>[
+        const OfficeContextAction(
+          id: 'settings',
+          label: 'Name, size and when it prints',
+          icon: Icons.tune,
+        ),
+        const OfficeContextAction(
+          id: 'add',
+          label: 'Add page',
+          icon: Icons.add,
+        ),
+        const OfficeContextAction(
+          id: 'duplicate',
+          label: 'Duplicate page',
+          icon: Icons.copy_all,
+        ),
+        if (name != null) ...<OfficeContextAction>[
+          OfficeContextAction(
+            id: 'before',
+            label: 'Move page before',
+            icon: Icons.arrow_upward,
+            enabled: i > 0,
+            separatorBefore: true,
+          ),
+          OfficeContextAction(
+            id: 'after',
+            label: 'Move page after',
+            icon: Icons.arrow_downward,
+            enabled: i >= 0 && i < pages.length - 1,
+          ),
+          const OfficeContextAction(
+            id: 'delete',
+            label: 'Delete page',
+            icon: Icons.delete_outline,
+            danger: true,
+            separatorBefore: true,
+          ),
+        ],
+      ],
+      (String action) {
+        switch (action) {
+          case 'settings':
+            (_c.subreport ?? _c)
+              ..mode = ReportDesignMode.design
+              ..select(null)
+              ..inspectorPage = ReportInspectorPage.properties;
+          case 'add':
+            _c.addPage();
+          case 'duplicate':
+            _c.addPage(duplicate: true);
+          case 'before':
+            _c.movePage(name!, -1);
+          case 'after':
+            _c.movePage(name!, 1);
+          case 'delete':
+            _c.removePage(name!);
+        }
       },
     );
   }
 
   /// The open subreport in a designer of its own, with the way back.
   Widget _subreportEditor(ReportDesignerController inner, OfficeTheme theme) {
-    final TextStyle style = TextStyle(
-      fontFamily: theme.fontFamily ?? 'Liberation Sans',
-      fontFamilyFallback: const <String>['Noto Naskh Arabic'],
-      fontSize: 12,
-      color: theme.chromeText,
-      decoration: TextDecoration.none,
-    );
+    final TextStyle style = _barStyle(theme);
+    final bool page = inner.isDesignPage;
     return Directionality(
       textDirection: _c.strings.direction,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Container(
+          if (page) _pageTabs(theme) else Container(
             height: 32,
             color: theme.chromeFill,
             padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -2530,6 +2830,10 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
               deviceFonts: widget.deviceFonts,
               onPickData: widget.onPickData,
               onPickShape: widget.onPickShape,
+              // The preview and the files are those of the whole report.
+              onExport: page ? widget.onExport : null,
+              onPrint: page ? widget.onPrint : null,
+              onPromptParameters: page ? widget.onPromptParameters : null,
               strings: _c.strings,
             ),
           ),
@@ -2567,8 +2871,7 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
             child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints box) {
                 final double toolbox = _c.mode == ReportDesignMode.design
-                    ? ReportToolbox.width +
-                          (_fieldsShown ? ReportFieldPanel.width : 0)
+                    ? ReportToolbox.width + _panels
                     : 0;
                 final double width = _clampInspector(
                   _inspectorWidth,
@@ -2617,13 +2920,32 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
                               onDragStart: _startDrag,
                             ),
                           ),
-                        if (design && _fieldsShown)
+                        if (design && _panels > 0)
                           SizedBox(
-                            width: ReportFieldPanel.width,
-                            child: ReportFieldPanel(
-                              controller: _c,
-                              theme: theme,
-                              onDragStart: _startDrag,
+                            width: _panels,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                if (_structureShown)
+                                  Expanded(
+                                    child: ReportStructurePanel(
+                                      controller: _c,
+                                      theme: theme,
+                                      onActivate: _activate,
+                                      onContextMenu: _canvasMenu,
+                                    ),
+                                  ),
+                                if (_structureShown && _fieldsShown)
+                                  Container(height: 1, color: theme.pageBorder),
+                                if (_fieldsShown)
+                                  Expanded(
+                                    child: ReportFieldPanel(
+                                      controller: _c,
+                                      theme: theme,
+                                      onDragStart: _startDrag,
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                         Expanded(child: work),

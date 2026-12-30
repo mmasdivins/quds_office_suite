@@ -184,7 +184,9 @@ class ReportDataTable {
     this.description = '',
     this.connection = '',
     this.sql = '',
-  }) : columns = columns ?? <ReportDataColumn>[];
+    Map<String, String>? parameters,
+  }) : columns = columns ?? <ReportDataColumn>[],
+       parameters = parameters ?? <String, String>{};
 
   /// Data path of the rows (`items`, `invoice.lines`).
   String name;
@@ -199,8 +201,24 @@ class ReportDataTable {
   String connection;
 
   /// Query that gives the rows (`QudsReportEngine.loadQueries`); empty when
-  /// the host feeds them.
+  /// the host feeds them. The query of `orders.lines` runs for each row of
+  /// `orders`, whose columns it can use as `:column`, and gives its `lines`.
   String sql;
+
+  /// Expressions for `:parameters` of [sql] that are not a value by that name:
+  /// `item.code`, `Parent.number`, `TRIM(item.lot)`, `Data.order[0].client`.
+  final Map<String, String> parameters;
+
+  /// Expression of the parameter [name] (case-insensitive), or null.
+  String? parameter(String name) {
+    final String lower = name.toLowerCase();
+    for (final MapEntry<String, String> e in parameters.entries) {
+      if (e.key.toLowerCase() == lower) {
+        return e.value;
+      }
+    }
+    return null;
+  }
 
   /// Whether the rows come from [sql].
   bool get isQuery => sql.trim().isNotEmpty;
@@ -225,6 +243,7 @@ class ReportDataTable {
     description: description,
     connection: connection,
     sql: sql,
+    parameters: Map<String, String>.of(parameters),
   );
 }
 
@@ -275,6 +294,19 @@ class ReportDataSchema {
     final String key = ReportData.normalizePath(name).toLowerCase();
     for (final ReportDataTable t in tables) {
       if (ReportData.normalizePath(t.name).toLowerCase() == key) {
+        return t;
+      }
+    }
+    return null;
+  }
+
+  /// The declared table that the list [name] is in: `orders` for
+  /// `orders.lines`. Null for one at the top.
+  ReportDataTable? parentOf(String name) {
+    String path = ReportData.normalizePath(name);
+    for (int dot; (dot = path.lastIndexOf('.')) > 0;) {
+      path = path.substring(0, dot);
+      if (table(path) case final ReportDataTable t) {
         return t;
       }
     }

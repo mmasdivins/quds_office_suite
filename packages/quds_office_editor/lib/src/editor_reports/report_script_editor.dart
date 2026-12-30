@@ -6,13 +6,15 @@ import 'package:flutter/services.dart';
 import 'package:quds_office_engine/quds_reports.dart';
 
 import '../embed/office_theme.dart';
+import 'render_report_designer.dart';
 import 'report_designer_controller.dart';
 import 'report_designer_strings.dart';
 
 /// Opens the editor of all scripts of the report of [controller].
 ///
-/// The list on the left has the report, its bands, and its elements, those
-/// with a script first in sight. Mistakes show while typing; **Check** also
+/// The list on the left has the report, its bands, and its elements, each with
+/// what can run before and after it prints. In a report that inherits, it
+/// tells the scripts of the base report from those that replace them. Mistakes show while typing; **Check** also
 /// runs the scripts with the preview data. Saving is one undo step; nothing
 /// changes until then. [slot] is the script to open ([ReportScriptSlot.path]);
 /// by default, that of the selection.
@@ -115,7 +117,11 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
   late final List<ReportScriptSlot> _slots = ReportScriptSlot.of(_draft);
   late ReportScriptSlot _slot = _initial();
 
-  late bool _onlyScripted = _slots.any(_hasText);
+  bool _onlyScripted = false;
+  bool _showBase = true;
+  String _find = '';
+  final Set<String> _closed = <String>{};
+  final GlobalKey _current = GlobalKey();
   bool _help = true;
   String _search = '';
   List<ReportScriptProblem> _mistakes = const <ReportScriptProblem>[];
@@ -133,7 +139,7 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
 
   bool _hasText(ReportScriptSlot s) => s.read(_draft).trim().isNotEmpty;
 
-  _ScriptText get _text => _texts.putIfAbsent(_slot.path, () {
+  _ScriptText get _text => _texts.putIfAbsent(_slot.key, () {
     final _ScriptText t = _ScriptText(_slot.read(_draft));
     t.addListener(() => _typed(t));
     return t;
@@ -144,14 +150,18 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
 
   ReportScriptSlot _initial() {
     for (final ReportScriptSlot s in _slots) {
-      if (s.path == widget.initialSlot) {
+      if (s.key == widget.initialSlot) {
         return s;
       }
     }
+    final ReportBand? band = _c.selectedBand == null ? null : _c.currentBand;
     bool selected(ReportScriptSlot s) => _c.primary != null
         ? s.elementId == _c.primary!.id
-        : _c.selectedBand != null
-        ? s.elementId == null && s.band == _c.selectedBand
+        : band != null
+        ? s.elementId == null &&
+              s.band == band.kind &&
+              s.section == band.section &&
+              s.level == ReportScriptSlot.groupLevelOf(band)
         : s.band == null;
     final List<ReportScriptSlot> own = _slots.where(selected).toList();
     return own.where(_hasText).firstOrNull ?? own.firstOrNull ?? _slots.first;
@@ -161,7 +171,16 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
   void initState() {
     super.initState();
     _mistakes = _c.checkScripts(_draft);
+    _showCurrent();
   }
+
+  /// Scrolls the list to what is open.
+  void _showCurrent() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final BuildContext? row = _current.currentContext;
+    if (row != null && row.mounted) {
+      unawaited(Scrollable.ensureVisible(row, alignment: 0.4));
+    }
+  });
 
   @override
   void dispose() {
@@ -303,6 +322,7 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
     });
     final TextEditingController t = _text;
     if (line != null) {
+      _showCurrent();
       final List<String> lines = t.text.split('\n');
       final int at = math.min(line, lines.length) - 1;
       final int from = lines
@@ -334,7 +354,9 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
                 .where(
                   (ReportScriptSlot s) => m[1] == null
                       ? s.band == null
-                      : s.owner == m[1] && s.property == '${m[2]}Print',
+                      : s.owner == m[1] &&
+                            s.property == '${m[2]}Print' &&
+                            _hasText(s),
                 )
                 .firstOrNull;
       found.add((
@@ -360,7 +382,7 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
     if (last.elementId != null) {
       _c.select(last.elementId);
     } else {
-      _c.selectBand(last.band);
+      _c.selectBand(last.band, section: last.section, level: last.level);
     }
     Navigator.of(context).pop();
   }
@@ -422,12 +444,13 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    SizedBox(width: wide ? 250 : 180, child: _list(colors)),
+                    SizedBox(width: wide ? 340 : 240, child: _list(colors)),
                     VerticalDivider(width: 1, color: colors.outlineVariant),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
+                          ..._inherited(colors),
                           Expanded(child: _editor(colors)),
                           Divider(height: 1, color: colors.outlineVariant),
                           SizedBox(height: 130, child: _results(colors)),
@@ -486,87 +509,138 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
     _ => _t('Report script'),
   };
 
-  String _title(ReportScriptSlot s) => s.band == null
-      ? _event(s)
-      : '${widget.strings.element(s.owner)}  ·  ${_event(s)}';
+  String _title(ReportScriptSlot s) =>
+      s.band == null ? _event(s) : '${_name(s)}  ·  ${_event(s)}';
+
+  String _name(ReportScriptSlot s) {
+    final ReportBand? band = s.elementId == null ? s.bandIn(_draft) : null;
+    return band == null
+        ? widget.strings.element(s.owner)
+        : RenderReportDesigner.captionOf(band, widget.strings);
+  }
+
+  bool _isWrong(ReportScriptSlot s) =>
+      _mistakes.any((ReportScriptProblem p) => _isOf(p, s));
+
+  bool _isOf(ReportScriptProblem p, ReportScriptSlot s) =>
+      p.path == s.path && identical(p.owner, s.objectIn(_draft));
+
+  /// What the base report has in [s], and whether it is the same here.
+  ({String source, bool same})? _base(ReportScriptSlot s) {
+    final String source = s.readBase(_draft);
+    return source.trim().isEmpty
+        ? null
+        : (source: source, same: source.trim() == s.read(_draft).trim());
+  }
 
   // ------------------------------------------------------------------- list
 
+  static const Map<ReportElementType, IconData> _icons =
+      <ReportElementType, IconData>{
+        ReportElementType.text: Icons.text_fields,
+        ReportElementType.image: Icons.image_outlined,
+        ReportElementType.table: Icons.table_chart_outlined,
+        ReportElementType.barcode: Icons.qr_code,
+        ReportElementType.shape: Icons.crop_square,
+        ReportElementType.chart: Icons.bar_chart,
+        ReportElementType.crosstab: Icons.grid_on,
+        ReportElementType.subreport: Icons.article_outlined,
+        ReportElementType.word: Icons.description_outlined,
+      };
+
   Widget _list(ColorScheme colors) {
-    final Set<String> wrong = <String>{
-      for (final ReportScriptProblem p in _mistakes) p.path,
-    };
     final List<Widget> rows = <Widget>[];
-    String? owner;
-    for (final ReportScriptSlot s in _slots) {
-      final bool has = _hasText(s);
-      if (_onlyScripted && !has && s.path != _slot.path) {
-        continue;
-      }
-      if (s.band != null && owner != s.ownerPath) {
-        owner = s.ownerPath;
-        rows.add(
-          Padding(
-            padding: EdgeInsetsDirectional.fromSTEB(
-              s.elementId == null ? 10 : 20,
-              8,
-              8,
-              2,
-            ),
-            child: Text(
-              widget.strings.element(s.owner),
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: s.elementId == null
-                    ? FontWeight.w700
-                    : FontWeight.w500,
-              ),
-            ),
-          ),
-        );
-      }
+    final ReportScriptSlot report = _slots.first;
+    final String find = _find.trim().toLowerCase();
+    if (find.isEmpty) {
       rows.add(
-        ListTile(
-          key: ValueKey<String>(s.path),
-          dense: true,
-          minTileHeight: 28,
-          horizontalTitleGap: 6,
-          contentPadding: EdgeInsetsDirectional.only(
-            start: s.band == null
-                ? 10
-                : s.elementId == null
-                ? 20
-                : 30,
-            end: 8,
-          ),
-          selected: s.path == _slot.path,
-          selectedTileColor: colors.secondaryContainer,
-          leading: Icon(
-            wrong.contains(s.path)
-                ? Icons.error
-                : has
-                ? Icons.code
-                : Icons.add,
-            size: 16,
-            color: wrong.contains(s.path)
-                ? colors.error
-                : has
-                ? colors.primary
-                : colors.outline,
-          ),
-          title: Text(
-            _event(s),
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: has ? null : colors.outline),
-          ),
-          onTap: () => _open(s),
+        _owner(
+          colors,
+          <ReportScriptSlot>[report],
+          icon: Icons.description_outlined,
+          name: _event(report),
+          bold: true,
         ),
       );
+    }
+    // The band and its elements, each with its two scripts.
+    List<ReportScriptSlot> of(ReportBand b, String? element) =>
+        <ReportScriptSlot>[
+          for (final ReportScriptSlot s in _slots)
+            if (s.band == b.kind &&
+                s.section == b.section &&
+                s.level == ReportScriptSlot.groupLevelOf(b) &&
+                s.elementId == element)
+              s,
+        ];
+    bool shown(List<ReportScriptSlot> own) =>
+        !_onlyScripted ||
+        own.any((ReportScriptSlot s) => _hasText(s) || s.key == _slot.key);
+    for (final ReportBand b in _draft.bands) {
+      final List<ReportScriptSlot> own = of(b, null);
+      final String name = _name(own.first);
+      final bool named = name.toLowerCase().contains(find);
+      final List<ReportElement> elements =
+          <ReportElement>[
+            for (final ReportElement e in b.elements)
+              if (shown(of(b, e.id)) &&
+                  (named ||
+                      widget.strings
+                          .element(e.displayName)
+                          .toLowerCase()
+                          .contains(find) ||
+                      _content(e).toLowerCase().contains(find)))
+                e,
+          ]..sort((ReportElement p, ReportElement q) {
+            final int down = p.y.compareTo(q.y);
+            return down != 0 ? down : p.x.compareTo(q.x);
+          });
+      if (elements.isEmpty && !(named && shown(own))) {
+        continue;
+      }
+      final String id = own.first.key;
+      final bool closed = find.isEmpty && _closed.contains(id);
+      rows.add(
+        _owner(
+          colors,
+          own,
+          icon: closed ? Icons.chevron_right : Icons.expand_more,
+          name: name,
+          bold: true,
+          onIcon: () =>
+              setState(() => closed ? _closed.remove(id) : _closed.add(id)),
+        ),
+      );
+      for (final ReportElement e in elements) {
+        if (!closed || e.id == _slot.elementId) {
+          rows.add(
+            _owner(
+              colors,
+              of(b, e.id),
+              icon: _icons[e.type] ?? Icons.widgets_outlined,
+              name: widget.strings.element(e.displayName),
+              content: _content(e),
+            ),
+          );
+        }
+      }
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+          child: TextField(
+            key: const ValueKey<String>('find'),
+            decoration: InputDecoration(
+              isDense: true,
+              prefixIcon: const Icon(Icons.search, size: 18),
+              hintText: _t('Search bands and elements'),
+              border: const OutlineInputBorder(),
+            ),
+            onChanged: (String v) => setState(() => _find = v),
+          ),
+        ),
         SwitchListTile(
           dense: true,
           contentPadding: const EdgeInsetsDirectional.only(start: 10, end: 4),
@@ -575,9 +649,225 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
           onChanged: (bool v) => setState(() => _onlyScripted = v),
         ),
         Divider(height: 1, color: colors.outlineVariant),
-        Expanded(child: ListView(children: rows)),
+        Expanded(
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: rows,
+            ),
+          ),
+        ),
       ],
     );
+  }
+
+  /// What tells [e] from others in the list: its text.
+  static String _content(ReportElement e) => e is ReportTextElement
+      ? e.text.replaceAll(RegExp(r'\s+'), ' ').trim()
+      : '';
+
+  /// One line of the list: a band, an element, or the report, with a button
+  /// for each of its scripts.
+  Widget _owner(
+    ColorScheme colors,
+    List<ReportScriptSlot> own, {
+    required IconData icon,
+    required String name,
+    String content = '',
+    bool bold = false,
+    VoidCallback? onIcon,
+  }) {
+    final bool current = own.any((ReportScriptSlot s) => s.key == _slot.key);
+    final bool element = own.first.elementId != null;
+    return Material(
+      key: current ? _current : null,
+      color: current
+          ? colors.secondaryContainer
+          : bold
+          ? colors.surfaceContainerHigh
+          : Colors.transparent,
+      child: InkWell(
+        onTap: () => _open(own.where(_hasText).firstOrNull ?? own.first),
+        child: Padding(
+          padding: EdgeInsetsDirectional.fromSTEB(element ? 22 : 6, 3, 6, 3),
+          child: Row(
+            children: <Widget>[
+              InkWell(
+                onTap: onIcon,
+                child: Icon(icon, size: 18, color: colors.outline),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: bold ? FontWeight.w700 : null,
+                      ),
+                    ),
+                    if (content.isNotEmpty)
+                      Text(
+                        content,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: colors.outline),
+                      ),
+                  ],
+                ),
+              ),
+              for (final ReportScriptSlot s in own) _button(colors, s),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Opens [s], and tells what it has: a script, that of the base, or none.
+  Widget _button(ColorScheme colors, ReportScriptSlot s) {
+    final bool has = _hasText(s);
+    final bool wrong = _isWrong(s);
+    final ({String source, bool same})? base = _base(s);
+    final (Color? fill, Color ink) = wrong
+        ? (colors.errorContainer, colors.onErrorContainer)
+        : !has
+        ? (null, colors.outline)
+        : base?.same ?? false
+        ? (colors.tertiaryContainer, colors.onTertiaryContainer)
+        : (colors.primary, colors.onPrimary);
+    final String? note = base == null
+        ? null
+        : base.same
+        ? _t('Inherited from the base report')
+        : _t('Replaces the script of the base report');
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(start: 4),
+      child: Tooltip(
+        message: note == null ? _event(s) : '${_event(s)}\n$note',
+        child: Material(
+          color: fill ?? Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(4),
+            side: BorderSide(
+              color: s.key == _slot.key
+                  ? colors.onSurface
+                  : colors.outlineVariant,
+              width: s.key == _slot.key ? 1.5 : 1,
+            ),
+          ),
+          child: InkWell(
+            key: ValueKey<String>(s.key),
+            onTap: () => _open(s),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (wrong || base != null) ...<Widget>[
+                    Icon(
+                      wrong
+                          ? Icons.error
+                          : base!.same
+                          ? Icons.link
+                          : Icons.edit,
+                      size: 11,
+                      color: ink,
+                    ),
+                    const SizedBox(width: 3),
+                  ],
+                  Text(switch (s.property) {
+                    'beforePrint' => _t('Before'),
+                    'afterPrint' => _t('After'),
+                    _ => _t('Script'),
+                  }, style: TextStyle(fontSize: 11, color: ink)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------ inheritance
+
+  void _replace(String source) => _edit(0, _text.text.length, source);
+
+  /// Above the code: the script of the base report, and what to do with it.
+  List<Widget> _inherited(ColorScheme colors) {
+    final ({String source, bool same})? base = _base(_slot);
+    if (base == null) {
+      return const <Widget>[];
+    }
+    return <Widget>[
+      Container(
+        color: colors.tertiaryContainer,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: Row(
+          children: <Widget>[
+            Icon(base.same ? Icons.link : Icons.edit, size: 16),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _t(
+                  base.same
+                      ? 'Inherited from the base report'
+                      : 'Replaces the script of the base report',
+                ),
+              ),
+            ),
+            if (base.same)
+              FilledButton.tonal(
+                onPressed: () => _replace('base();\n'),
+                child: Text(_t('Override')),
+              )
+            else ...<Widget>[
+              TextButton(
+                onPressed: () => setState(() => _showBase = !_showBase),
+                child: Text(
+                  _t(
+                    _showBase
+                        ? 'Hide that of the base'
+                        : 'Show that of the base',
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: () => _replace(base.source),
+                child: Text(_t('Reset to base')),
+              ),
+            ],
+          ],
+        ),
+      ),
+      if (_showBase && !base.same)
+        Container(
+          key: const ValueKey<String>('base script'),
+          constraints: const BoxConstraints(maxHeight: 150),
+          color: colors.surfaceContainerHighest,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(_pad),
+            child: Directionality(
+              textDirection: TextDirection.ltr,
+              child: SelectableText.rich(
+                TextSpan(
+                  style: _code.copyWith(fontSize: 12.5),
+                  children: _ScriptText.spans(
+                    base.source,
+                    _ScriptColors.of(Theme.of(context).brightness),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      Divider(height: 1, color: colors.outlineVariant),
+    ];
   }
 
   // ----------------------------------------------------------------- editor
@@ -588,9 +878,9 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
     final List<String> lines = text.text.split('\n');
     final Set<int> wrong = <int>{
       for (final ReportScriptProblem p in _mistakes)
-        if (p.path == _slot.path) p.line,
+        if (_isOf(p, _slot)) p.line,
       for (final _Finding f in _run ?? const <_Finding>[])
-        if (f.slot?.path == _slot.path) f.line,
+        if (f.slot?.key == _slot.key) f.line,
     };
     final TextPainter measure = TextPainter(
       text: const TextSpan(text: 'M', style: _code),
@@ -661,7 +951,7 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
                               child: SizedBox(
                                 width: width,
                                 child: TextField(
-                                  key: ValueKey<String>('code ${_slot.path}'),
+                                  key: ValueKey<String>('code ${_slot.key}'),
                                   controller: text,
                                   focusNode: _focus,
                                   autofocus: true,
@@ -795,9 +1085,7 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
     final List<_Finding> found = <_Finding>[
       for (final ReportScriptProblem p in _mistakes)
         (
-          slot: _slots
-              .where((ReportScriptSlot s) => s.path == p.path)
-              .firstOrNull,
+          slot: _slots.where((ReportScriptSlot s) => _isOf(p, s)).firstOrNull,
           line: p.line,
           message: p.message,
           isError: true,
@@ -888,6 +1176,7 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
           'Function of the report script',
           'function name(value) {\n  return value;\n}',
         ),
+        ('base()', 'Run the script of the base report', 'base();'),
         ('LOG(value)', 'Add a message to the warnings', 'LOG();'),
         ('// …', 'Comment', '// '),
       ];
@@ -962,7 +1251,8 @@ class _ReportScriptEditorState extends State<ReportScriptEditor> {
               section(_t('Statements'), <(String, String, String, int)>[
                 for (final (String label, String detail, String insert)
                     in _statements)
-                  if (label != 'function' || _slot.band == null)
+                  if ((label != 'function' || _slot.band == null) &&
+                      (label != 'base()' || _draft.base != null))
                     (label, detail, insert, label.startsWith('LOG') ? 2 : 0),
               ], open: _slot.band == null),
               if (self != null)
@@ -1051,7 +1341,7 @@ class _ScriptText extends TextEditingController {
     r'''(//[^\n]*|/\*[\s\S]*?(?:\*/|$))'''
     r'''|("(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?)'''
     r'''|\b(\d+(?:\.\d+)?)\b'''
-    r'''|\b(var|let|if|else|for|foreach|in|while|break|continue|return|function|true|false|null|and|or|not)\b'''
+    r'''|\b(var|let|if|else|for|foreach|in|while|break|continue|return|function|true|false|null|and|or|not|base(?=\s*\())\b'''
     r'''|\b(this|band|item|row|record|data|system|variables|vars|group)\b(?=\s*[.\[])'''
     r'''|([A-Za-z_]\w*)(?=\s*\()''',
     caseSensitive: false,
@@ -1062,7 +1352,10 @@ class _ScriptText extends TextEditingController {
     required BuildContext context,
     TextStyle? style,
     required bool withComposing,
-  }) {
+  }) => TextSpan(style: style, children: spans(text, colors));
+
+  /// [text] in [colors].
+  static List<TextSpan> spans(String text, _ScriptColors colors) {
     final List<TextSpan> out = <TextSpan>[];
     var at = 0;
     for (final RegExpMatch m in _token.allMatches(text)) {
@@ -1092,6 +1385,6 @@ class _ScriptText extends TextEditingController {
     if (at < text.length) {
       out.add(TextSpan(text: text.substring(at)));
     }
-    return TextSpan(style: style, children: out);
+    return out;
   }
 }

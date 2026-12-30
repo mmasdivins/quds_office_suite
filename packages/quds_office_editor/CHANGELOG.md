@@ -4,6 +4,32 @@ All notable changes to `quds_office_editor` are documented here.
 
 ## Unreleased
 
+- The page has a **Watermark** group in the inspector, and the canvas shows it. Codes can be Data Matrix.
+- **Repeat for each column of…** in the menu of the selected elements prints them for each row of a
+  table, side by side. The detail band has **Columns from data** in the inspector, the canvas shows the
+  zone, and the fields of that table are dropped as `{{Column.name}}`.
+- **Table from SQL** has **For each row of**: the query runs for each row of a table, with a button for
+  each value of the row, and its list goes inside the band of that row. A parameter can be an
+  **Expression**. Data shows the tables of these queries, to run and edit them.
+- The report designer has groups inside of groups: **Add group inside** and **Add titles or group
+  above** in the menu of a band, and **Group number** in the inspector to change their order.
+- The report designer has several design pages: **Add page** in the menu of the bands, and tabs above
+  the canvas to open, add, duplicate, move and delete them (`openPage`, `addPage`, `movePage`,
+  `removePage`). The page has **Visible when** and **Restart page numbers**.
+- The inspector of the report designer has **Format tags** and **Hide repeated** on texts, **Print
+  times** on detail bands, **Endless paper** on the report, double lines and GS1-128 barcodes. The
+  canvas shows the format of the tags.
+- `ReportDesignerController.imageLoader` reads the pictures that a report names by their path.
+- **Structure** in the toolbar of the report designer shows the bands and elements of the report as a
+  tree, in the order they print (`ReportStructurePanel`), with the columns of tables and the content of
+  subreports. A click selects one and scrolls the canvas to it
+  (`ReportDesignerController.revealSelection`), Ctrl adds to the selection, a double-click edits, and a
+  right-click has the menu of the canvas. Scripts, conditions and what is inherited have a mark, and
+  there is a search.
+- The script editor lists every band and element with a button for what runs before and after it
+  prints, with a search by name, text or band. In a report that inherits, it tells the scripts of the
+  base from those that replace them, shows the one of the base, and has **Override** and **Reset to
+  base**. Several detail bands no longer share their scripts there.
 - **Table from SQL** in the report designer makes a table from a `SELECT` in one window
   (`showReportQueryEditor`, `ReportDesignerController.editQuery`): the query, the values of its new
   parameters, the first rows, and which columns to print under what title. **Edit SQL** opens the same

@@ -9,6 +9,7 @@ import 'report_format.dart';
 import 'report_inheritance.dart';
 import 'report_units.dart';
 import 'report_value.dart';
+import 'report_xml.dart';
 
 /// Band sections, in canonical document order.
 enum ReportBandKind {
@@ -73,13 +74,93 @@ enum ReportImageFit { contain, cover, fill, none }
 enum ReportBorderSide { left, top, right, bottom }
 
 /// Barcode symbology.
-enum ReportBarcodeType { code128, qr, ean13, code39 }
+enum ReportBarcodeType {
+  /// code128 API.
+  code128,
+
+  /// qr API.
+  qr,
+
+  /// ean13 API.
+  ean13,
+
+  /// code39 API.
+  code39,
+
+  /// Code 128 with fields, `(01)08412345678905(10)LOT7`.
+  gs1128,
+
+  /// Data Matrix (ECC 200), square.
+  dataMatrix,
+
+  /// Data Matrix with the fields of [gs1128].
+  gs1DataMatrix;
+
+  /// Whether the code is a square of modules and not bars.
+  bool get isMatrix => this == qr || this == dataMatrix || this == gs1DataMatrix;
+
+  /// Empty modules that a square code needs around it.
+  int get quietZone => this == qr ? 4 : 1;
+}
+
+/// Text across each page, behind its content (`COPY`, `DRAFT`).
+class ReportWatermark {
+  /// ReportWatermark API.
+  ReportWatermark({
+    this.text = '',
+    this.color,
+    this.fontSize,
+    this.angle,
+    this.bold = true,
+    this.visibleWhen,
+  });
+
+  /// What it says, with expressions as any text. Without it there is none.
+  String text;
+
+  /// A light gray when null.
+  String? color;
+
+  /// Points; null makes it as large as the page.
+  double? fontSize;
+
+  /// Degrees counterclockwise; null goes from corner to corner.
+  int? angle;
+
+  /// bold API.
+  bool bold;
+
+  /// Condition for it to print, on each page (`Variables.copy`).
+  String? visibleWhen;
+
+  /// copy API.
+  ReportWatermark copy() => ReportWatermark(
+    text: text,
+    color: color,
+    fontSize: fontSize,
+    angle: angle,
+    bold: bold,
+    visibleWhen: visibleWhen,
+  );
+}
 
 /// Shape kind.
 enum ReportShapeKind { line, rectangle, roundedRectangle, ellipse }
 
 /// Stroke pattern.
-enum ReportLineStyle { solid, dashed, dotted }
+enum ReportLineStyle {
+  /// solid API.
+  solid,
+
+  /// dashed API.
+  dashed,
+
+  /// dotted API.
+  dotted,
+
+  /// Two lines as thick as the stroke, with a gap as wide as one of them.
+  double,
+}
 
 /// Page orientation.
 enum ReportOrientation { portrait, landscape }
@@ -91,6 +172,21 @@ enum ReportColumnOrder {
 
   /// From top to bottom, then the next column.
   down,
+}
+
+/// Where an element is, next to the zone of [ReportBand.crossDataSet].
+enum ReportCrossPart {
+  /// Before the zone: it prints once.
+  before,
+
+  /// In the zone: it prints for each column.
+  column,
+
+  /// After the zone: it prints to the right of the last column.
+  after,
+
+  /// Over all of the zone and more: it is as wide as all the columns.
+  over,
 }
 
 /// Origin of element `x` coordinates.
@@ -779,6 +875,8 @@ class ReportTextElement extends ReportElement {
     this.wordWrap = true,
     this.format,
     this.hideZeros = false,
+    this.markup = false,
+    this.hideRepeated = false,
     this.padding = 0,
     this.borderColor,
     this.borderWidth = 0,
@@ -828,6 +926,14 @@ class ReportTextElement extends ReportElement {
 
   /// A placeholder that gives zero prints nothing.
   bool hideZeros;
+
+  /// The tags `<b>`, `<i>`, `<u>` and `<br>` of the text, or of its data,
+  /// give their format to what is between them.
+  bool markup;
+
+  /// In a detail band, prints nothing when the text is that of the row above
+  /// it. The first row of each page and of each group always prints it.
+  bool hideRepeated;
 
   /// Inner padding, points.
   double padding;
@@ -896,6 +1002,8 @@ class ReportTextElement extends ReportElement {
     wordWrap: wordWrap,
     format: format,
     hideZeros: hideZeros,
+    markup: markup,
+    hideRepeated: hideRepeated,
     padding: padding,
     borderColor: borderColor,
     borderWidth: borderWidth,
@@ -2098,7 +2206,11 @@ class ReportWordElement extends ReportElement {
   );
 }
 
-/// One data region: optional group header, a detail band, optional group footer.
+/// The header and the footer of one of the groups of a list. See
+/// [ReportBand.level].
+typedef ReportGroupBands = ({int level, ReportBand? header, ReportBand? footer});
+
+/// One data region: a detail band with the headers and footers of its groups.
 class ReportSection {
   /// ReportSection API.
   const ReportSection({
@@ -2106,19 +2218,23 @@ class ReportSection {
     this.groupHeader,
     this.detail,
     this.groupFooter,
+    this.groups = const <ReportGroupBands>[],
   });
 
   /// Zero-based section, matching [ReportBand.section].
   final int index;
 
-  /// groupHeader API.
+  /// Header of the outermost group that has one.
   final ReportBand? groupHeader;
 
   /// detail API.
   final ReportBand? detail;
 
-  /// groupFooter API.
+  /// Footer of the outermost group that has one.
   final ReportBand? groupFooter;
+
+  /// The groups, the outermost first.
+  final List<ReportGroupBands> groups;
 }
 
 /// One band section with its elements.
@@ -2149,6 +2265,13 @@ class ReportBand {
     this.columnWidth,
     this.columnGap = 0,
     this.columnOrder = ReportColumnOrder.across,
+    this.crossDataSet,
+    this.crossBy,
+    this.crossSortBy,
+    this.crossLeft = 0,
+    this.crossWidth,
+    this.crossRepeat = true,
+    this.copies,
     this.printChildWhenHidden = false,
     this.printAtBottom = false,
     List<ReportElement>? elements,
@@ -2229,6 +2352,11 @@ class ReportBand {
   /// Its [dataSet] is evaluated for the row it prints under (`item.lines`),
   /// and its [filter] can compare with that row, which its expressions call
   /// `Parent` (`item.orderId = Parent.id`).
+  ///
+  /// Group header and footer: which group of the list they belong to. 0 is
+  /// the outermost one; the group of level 1 divides each group of level 0
+  /// again, and so on. A header without [groupBy] prints once for all the
+  /// rows it gets, such as the titles of the columns above the groups.
   int level;
 
   /// Detail: how many rows print side by side, as on a sheet of labels. The
@@ -2245,6 +2373,38 @@ class ReportBand {
 
   /// Whether the rows fill the lines or the columns first.
   ReportColumnOrder columnOrder;
+
+  /// Detail: the list that gives the columns of its section
+  /// (`Data.months`). What the bands of the section have in the zone from
+  /// [crossLeft] to [crossLeft] + [crossWidth] prints once for each of its
+  /// rows, side by side, and expressions there call that row `Column`
+  /// (`Column.name`). What is after the zone moves to the right of the last
+  /// column, and what covers it all grows with the columns. Columns that do
+  /// not fit go to more pages. Not used with a table.
+  String? crossDataSet;
+
+  /// Prints one column for each value of this expression (`item.month`)
+  /// instead of one for each row of [crossDataSet].
+  String? crossBy;
+
+  /// Sort keys of the columns, as [sortBy].
+  String? crossSortBy;
+
+  /// Where the zone that repeats starts, measured as the x of an element.
+  double crossLeft;
+
+  /// Width of the zone that repeats, points.
+  double? crossWidth;
+
+  /// Whether what is before the zone prints again on the pages with the
+  /// columns that did not fit on the first one.
+  bool crossRepeat;
+
+  /// Detail: how many times each row prints, as an expression
+  /// (`item.packages`), or the band itself when it has no [dataSet]. With 0
+  /// or no value it does not print. `System.CopyNumber` tells which one it
+  /// is. Not used with a table.
+  String? copies;
 
   /// Print the child bands also when this band does not print, because of
   /// [visibleWhen] or a script.
@@ -2276,7 +2436,8 @@ class ReportBand {
   }
 
   /// copy API.
-  ReportBand copy({bool keepIds = true}) => ReportBand(
+  ReportBand copy({bool keepIds = true, List<ReportElement>? elements}) =>
+      ReportBand(
     kind: kind,
     height: height,
     dataSet: dataSet,
@@ -2301,11 +2462,21 @@ class ReportBand {
     columnWidth: columnWidth,
     columnGap: columnGap,
     columnOrder: columnOrder,
+    crossDataSet: crossDataSet,
+    crossBy: crossBy,
+    crossSortBy: crossSortBy,
+    crossLeft: crossLeft,
+    crossWidth: crossWidth,
+    crossRepeat: crossRepeat,
+    copies: copies,
     printChildWhenHidden: printChildWhenHidden,
     printAtBottom: printAtBottom,
-    elements: <ReportElement>[
-      for (final ReportElement e in elements) e.clone(keepId: keepIds),
-    ],
+    elements:
+        elements ??
+        <ReportElement>[
+          for (final ReportElement e in this.elements)
+            e.clone(keepId: keepIds),
+        ],
     extraAttributes: Map<String, String>.of(extraAttributes),
   );
 }
@@ -2323,6 +2494,7 @@ class ReportTemplate {
     this.unit = ReportUnit.mm,
     this.coordinateOrigin = ReportCoordinateOrigin.page,
     this.mirrorRtl = true,
+    this.endless = false,
     ReportMargins? margins,
     Map<String, String>? colors,
     this.formats = const ReportFormatDefaults(),
@@ -2333,7 +2505,12 @@ class ReportTemplate {
     Map<String, String>? subreports,
     this.script = '',
     this.base,
-  }) : margins = margins ?? ReportMargins(),
+    this.visibleWhen,
+    this.resetPageNumbers = false,
+    this.watermark,
+    List<String>? pages,
+  }) : pages = pages ?? <String>[],
+       margins = margins ?? ReportMargins(),
        colors = colors ?? <String, String>{},
        variables = variables ?? <ReportVariable>[],
        bands = bands ?? <ReportBand>[],
@@ -2372,6 +2549,10 @@ class ReportTemplate {
   /// `start` / `end` follow the text direction.
   bool mirrorRtl;
 
+  /// One page as tall as what it prints, for paper on a roll. The height of
+  /// [pageSize] is only that of the designer, and there are no page breaks.
+  bool endless;
+
   /// margins API.
   final ReportMargins margins;
 
@@ -2403,6 +2584,26 @@ class ReportTemplate {
 
   /// The report this one inherits from, or null.
   ReportBase? base;
+
+  /// Design pages that print after this one, in order: names of
+  /// [subreports] that have a size, margins and bands of their own.
+  ///
+  /// All of them see the same data, and the variables, colors and script of
+  /// this report. Each starts on a new page of paper, and its [visibleWhen]
+  /// tells whether it prints.
+  final List<String> pages;
+
+  /// Whether this design page prints, as an expression that can use the
+  /// variables and functions of the report script. The script and the other
+  /// [pages] run anyway. Not used for a subreport inside a band.
+  String? visibleWhen;
+
+  /// Count `System.PageNumber` and `System.TotalPages` from 1 again for this
+  /// design page and those that follow.
+  bool resetPageNumbers;
+
+  /// Text behind the content of each page of this design page, if any.
+  ReportWatermark? watermark;
 
   /// Oriented page width, points.
   double get pageWidth => orientation == ReportOrientation.landscape
@@ -2447,6 +2648,31 @@ class ReportTemplate {
 
   /// Printable width between the side margins.
   double get contentWidth => pageWidth - margins.left - margins.right;
+
+  /// The template of design page [name], with the formats, subreports and
+  /// colors of this report, and its font when the page has none. Null when it
+  /// is missing or cannot be read.
+  ReportTemplate? pageTemplate(String name) {
+    final String? xml = subreports[name];
+    if (xml == null || xml.trim().isEmpty) {
+      return null;
+    }
+    final ReportParseResult parsed = QudsReportXmlParser().parse(xml);
+    if (!parsed.readable) {
+      return null;
+    }
+    final ReportTemplate page = parsed.template
+      ..name = name
+      ..formats = formats
+      ..subreports.addAll(subreports);
+    // Pages have no pages.
+    page.pages.clear();
+    colors.forEach((String k, String v) => page.colors.putIfAbsent(k, () => v));
+    if (page.defaultFont.isEmpty) {
+      page.defaultFont = defaultFont;
+    }
+    return page;
+  }
 
   /// Band of [kind], or null.
   ReportBand? band(ReportBandKind kind) {
@@ -2506,7 +2732,10 @@ class ReportTemplate {
     return at >= 0
         ? at
         : bands.indexWhere(
-            (ReportBand b) => b.kind == band.kind && b.section == band.section,
+            (ReportBand b) =>
+                b.kind == band.kind &&
+                b.section == band.section &&
+                b.level == band.level,
           );
   }
 
@@ -2593,21 +2822,88 @@ class ReportTemplate {
   bool usesColumns(ReportBand band) =>
       band.kind == ReportBandKind.detail &&
       band.columns > 1 &&
-      (band.dataSet ?? '').trim().isNotEmpty &&
+      ((band.dataSet ?? '').trim().isNotEmpty ||
+          (band.copies ?? '').trim().isNotEmpty) &&
+      !usesCross(band) &&
       !band.elements.any((ReportElement e) => e is ReportTableElement) &&
       childSections(band.section).isEmpty;
 
-  static int _bandOrder(ReportBand b) => switch (b.kind) {
-    ReportBandKind.reportHeader => 0,
-    ReportBandKind.pageHeader => 1,
-    ReportBandKind.groupHeader => 100 + b.section * 10,
-    ReportBandKind.detail => 101 + b.section * 10,
-    ReportBandKind.groupFooter => 102 + b.section * 10,
-    ReportBandKind.pageFooter => 100000,
-    ReportBandKind.reportSummary => 100001,
-    // First only when it has no host.
-    ReportBandKind.child => -1,
-  };
+  /// Whether the section of the detail band [band] has columns that come
+  /// from the data, see [ReportBand.crossDataSet].
+  bool usesCross(ReportBand band) =>
+      band.kind == ReportBandKind.detail &&
+      (band.crossDataSet ?? '').trim().isNotEmpty &&
+      (band.crossWidth ?? 0) > 0 &&
+      !band.elements.any((ReportElement e) => e is ReportTableElement);
+
+  /// The detail band whose [ReportBand.crossDataSet] gives the columns of
+  /// [band]: that of its own section, or of one that it prints inside. Null
+  /// when it has none.
+  ReportBand? crossOf(ReportBand band) {
+    final ReportBand host = hostOf(band);
+    if (host.kind != ReportBandKind.detail &&
+        host.kind != ReportBandKind.groupHeader &&
+        host.kind != ReportBandKind.groupFooter) {
+      return null;
+    }
+    for (int? s = host.section; s != null; s = parentSection(s)) {
+      final ReportBand? detail = bandIn(ReportBandKind.detail, s);
+      if (detail != null && usesCross(detail)) {
+        return detail;
+      }
+    }
+    return null;
+  }
+
+  static final RegExp _ofColumn = RegExp(
+    r'\b(?:Column\s*[.\[]|System\.ColumnNumber\b)',
+    caseSensitive: false,
+  );
+
+  /// Which part of the zone of [cross] the element [e] belongs to.
+  static ReportCrossPart crossPart(ReportBand cross, ReportElement e) {
+    const double eps = 0.05;
+    final double left = cross.crossLeft;
+    final double width = cross.crossWidth ?? 0;
+    if (e.x <= left + eps &&
+        e.x + e.width >= left + width - eps &&
+        e.width > width + eps &&
+        // A text of the column that is wider than it is still one.
+        !(e is ReportTextElement && _ofColumn.hasMatch(e.text)) &&
+        !_ofColumn.hasMatch(e.visibleWhen ?? '')) {
+      return ReportCrossPart.over;
+    }
+    final double middle = e.x + e.width / 2;
+    return middle < left - eps
+        ? ReportCrossPart.before
+        : middle < left + width - eps
+        ? ReportCrossPart.column
+        : ReportCrossPart.after;
+  }
+
+  /// The most groups that a list can have, one inside another.
+  static const int maxGroups = 9;
+
+  /// Place of a band among the others: the headers of the inner groups are
+  /// below those of the outer ones, and their footers above.
+  static int bandOrder(ReportBandKind kind, {int section = 0, int level = 0}) {
+    final int at = level < 0 ? 0 : (level > maxGroups ? maxGroups : level);
+    return switch (kind) {
+      ReportBandKind.reportHeader => 0,
+      ReportBandKind.pageHeader => 1,
+      ReportBandKind.groupHeader => 100 + section * 100 + at,
+      ReportBandKind.detail => 100 + section * 100 + maxGroups + 1,
+      ReportBandKind.groupFooter =>
+        100 + section * 100 + maxGroups * 2 + 2 - at,
+      ReportBandKind.pageFooter => 1 << 30,
+      ReportBandKind.reportSummary => (1 << 30) + 1,
+      // First only when it has no host.
+      ReportBandKind.child => -1,
+    };
+  }
+
+  static int _bandOrder(ReportBand b) =>
+      bandOrder(b.kind, section: b.section, level: b.level);
 
   /// The first detail band, if any.
   ReportBand? get detail => band(ReportBandKind.detail);
@@ -2640,8 +2936,51 @@ class ReportTemplate {
           groupHeader: bandIn(ReportBandKind.groupHeader, i),
           detail: bandIn(ReportBandKind.detail, i),
           groupFooter: bandIn(ReportBandKind.groupFooter, i),
+          groups: groupsIn(i),
         ),
     ];
+  }
+
+  /// The groups of the list of [section], the outermost first.
+  List<ReportGroupBands> groupsIn(int section) {
+    final Map<int, ReportGroupBands> out = <int, ReportGroupBands>{};
+    for (final ReportBand b in bands) {
+      final bool header = b.kind == ReportBandKind.groupHeader;
+      if (b.section != section ||
+          !header && b.kind != ReportBandKind.groupFooter) {
+        continue;
+      }
+      final ReportGroupBands? known = out[b.level];
+      out[b.level] = (
+        level: b.level,
+        header: known?.header ?? (header ? b : null),
+        footer: known?.footer ?? (header ? null : b),
+      );
+    }
+    return out.values.toList()..sort(
+      (ReportGroupBands a, ReportGroupBands b) => a.level - b.level,
+    );
+  }
+
+  /// What divides the rows of the group [level] of [section], or null when
+  /// all of them are one group. The innermost group follows the detail band.
+  String? groupKeyOf(int section, int level) {
+    String? of(ReportBand? b) {
+      final String key = b?.groupBy?.trim() ?? '';
+      return key.isEmpty ? null : key;
+    }
+
+    final List<ReportGroupBands> groups = groupsIn(section);
+    for (final ReportGroupBands g in groups) {
+      if (g.level == level) {
+        return (identical(g, groups.last)
+                ? of(bandIn(ReportBandKind.detail, section))
+                : null) ??
+            of(g.header) ??
+            of(g.footer);
+      }
+    }
+    return null;
   }
 
   /// Section whose rows the detail band of [section] prints inside, or null
@@ -2726,14 +3065,25 @@ class ReportTemplate {
         : resolve(detail.dataSet, parentSection(detail.section));
   }
 
-  /// Band of [kind] inside [section], or null.
-  ReportBand? bandIn(ReportBandKind kind, int section) {
+  /// Band of [kind] inside [section], or null. [level] tells apart the
+  /// headers and footers of several groups; without it, it is the first one.
+  ReportBand? bandIn(ReportBandKind kind, int section, {int? level}) {
+    final bool group =
+        kind == ReportBandKind.groupHeader ||
+        kind == ReportBandKind.groupFooter;
+    ReportBand? found;
     for (final ReportBand b in bands) {
-      if (b.kind == kind && b.section == section) {
+      if (b.kind != kind || b.section != section) {
+        continue;
+      }
+      if (!group || b.level == level) {
         return b;
       }
+      if (level == null && (found == null || b.level < found.level)) {
+        found = b;
+      }
     }
-    return null;
+    return found;
   }
 
   /// Every element with its band.
@@ -2866,6 +3216,7 @@ class ReportTemplate {
     unit: unit,
     coordinateOrigin: coordinateOrigin,
     mirrorRtl: mirrorRtl,
+    endless: endless,
     margins: margins.copy(),
     colors: Map<String, String>.of(colors),
     formats: formats,
@@ -2880,5 +3231,9 @@ class ReportTemplate {
     subreports: Map<String, String>.of(subreports),
     script: script,
     base: base,
+    visibleWhen: visibleWhen,
+    resetPageNumbers: resetPageNumbers,
+    watermark: watermark?.copy(),
+    pages: List<String>.of(pages),
   );
 }

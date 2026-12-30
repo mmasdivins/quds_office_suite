@@ -99,6 +99,7 @@ class ReportScriptSlot {
     required this.property,
     this.band,
     this.section = 0,
+    this.level = 0,
     this.elementId,
   });
 
@@ -121,6 +122,7 @@ class ReportScriptSlot {
             property: event,
             band: b.kind,
             section: b.section,
+            level: groupLevelOf(b),
           ),
         for (final (int i, ReportElement e) in b.elements.indexed)
           for (final String event in events)
@@ -131,6 +133,7 @@ class ReportScriptSlot {
               property: event,
               band: b.kind,
               section: b.section,
+              level: groupLevelOf(b),
               elementId: e.id,
             ),
       ],
@@ -139,6 +142,17 @@ class ReportScriptSlot {
 
   /// Path of the script in [ReportScriptProblem.path].
   final String path;
+
+  /// [path], made different for each of several bands of a kind.
+  String get key =>
+      '$path${section == 0 ? '' : '#$section'}${level == 0 ? '' : '.$level'}';
+
+  /// Which group of its list [band] is of; 0 for the other bands.
+  static int groupLevelOf(ReportBand band) =>
+      band.kind == ReportBandKind.groupHeader ||
+          band.kind == ReportBandKind.groupFooter
+      ? band.level
+      : 0;
 
   /// [path] without the event.
   final String ownerPath;
@@ -155,16 +169,28 @@ class ReportScriptSlot {
   /// Data section of [band].
   final int section;
 
+  /// Group of [band], see [ReportBand.level].
+  final int level;
+
   /// Element that has the script. Null for the report and for bands.
   final String? elementId;
 
   /// Band of the script in [t].
   ReportBand? bandIn(ReportTemplate t) =>
-      band == null ? null : t.bandIn(band!, section);
+      band == null ? null : t.bandIn(band!, section, level: level);
 
   /// What `this` is in the script: an element or a band of [t], or null.
   Object? objectIn(ReportTemplate t) =>
       elementId == null ? bandIn(t) : t.findElement(elementId!)?.$2;
+
+  /// The script that the base report of [t] has here; empty when it has none
+  /// or this is not inherited.
+  String readBase(ReportTemplate t) {
+    final Object? owner = objectIn(t);
+    return band != null && owner == null
+        ? ''
+        : t.base?.scriptOf(t, owner, property) ?? '';
+  }
 
   /// The script in [t]; empty when there is none.
   String read(ReportTemplate t) => switch (objectIn(t)) {
@@ -381,6 +407,7 @@ class _Snapshot {
     this.selection,
     this.band,
     this.section,
+    this.level,
     this.images,
     this.shapes,
     this.documents,
@@ -392,6 +419,7 @@ class _Snapshot {
   final List<String> selection;
   final ReportBandKind? band;
   final int section;
+  final int level;
   final Map<String, Uint8List> images;
   final Map<String, Uint8List> shapes;
   final Map<String, Uint8List> documents;
@@ -553,6 +581,7 @@ class ReportDesignerController extends ChangeNotifier {
     this.mockRows = 12,
     this.undoLimit = 100,
     this.imagePicker,
+    this.imageLoader,
     this.fontPicker,
     this.dataPicker,
     this._deviceFonts,
@@ -674,6 +703,10 @@ class ReportDesignerController extends ChangeNotifier {
   /// buttons are hidden while it is null.
   ReportImagePicker? imagePicker;
 
+  /// Reads the pictures that a report names by their path, for the preview
+  /// and the files it exports; see [QudsReportEngine.imageLoader].
+  final Uint8List? Function(String path)? imageLoader;
+
   /// Opens the script editor; behind the inspector's "Edit scripts" button,
   /// which is hidden while it is null.
   VoidCallback? scriptEditor;
@@ -756,6 +789,9 @@ class ReportDesignerController extends ChangeNotifier {
   final List<String> _selection = <String>[];
   ReportBandKind? _selectedBand;
   int _selectedSection = 0;
+
+  /// Group of the selected group header or footer.
+  int _selectedLevel = 0;
   List<ReportElement> _clipboard = <ReportElement>[];
   ReportBandKind? _clipboardBand;
 
@@ -1257,6 +1293,7 @@ class ReportDesignerController extends ChangeNotifier {
     _dataRow = -1;
     _dataColumn = -1;
     _queryRows.clear();
+    _childRows.clear();
     _queryProblems.clear();
     _previewRevision = -1;
     final Map<String, Uint8List> next = <String, Uint8List>{...?images};
@@ -1311,19 +1348,78 @@ class ReportDesignerController extends ChangeNotifier {
   }
 
   Map<String, Object?> _withQueryRows(Map<String, Object?> base) {
-    if (_queryRows.isEmpty) {
+    if (_queryRows.isEmpty && _childRows.isEmpty) {
       return base;
     }
+    final List<ReportDataTable> tables = <ReportDataTable>[
+      for (final ReportDataTable t in _template.dataSchema.tables)
+        if (t.isQuery) t,
+    ];
     ReportData? out;
-    for (final ReportDataTable t in _template.dataSchema.tables) {
-      final List<Map<String, Object?>>? rows = t.isQuery
-          ? _queryRows[_queryKey(t.name)]
-          : null;
-      if (rows != null) {
-        (out ??= ReportData(ReportData.copyMap(base))).setTable(t.name, rows);
+    ReportData copy() => out ??= ReportData(ReportData.copyMap(base));
+    for (final ReportDataTable t in tables) {
+      final String key = _queryKey(t.name);
+      final List<Map<String, Object?>>? rows = _queryRows[key];
+      if (rows != null && !_childRows.containsKey(key)) {
+        copy().setTable(t.name, rows);
+      }
+    }
+    // Lists inside rows, the outer ones first.
+    int depth(ReportDataTable t) => t.name.split('.').length;
+    for (final ReportDataTable t in <ReportDataTable>[
+      ...tables,
+    ]..sort((ReportDataTable a, ReportDataTable b) => depth(a) - depth(b))) {
+      final List<List<Map<String, Object?>>>? lists =
+          _childRows[_queryKey(t.name)];
+      if (lists == null) {
+        continue;
+      }
+      final String name = t.name.split('.').last;
+      final List<Map<String, Object?>> rows = _rowsAround(
+        copy().values,
+        t.name,
+      );
+      for (int i = 0; i < rows.length; i++) {
+        rows[i][_fieldIn(rows[i], name)] = <Map<String, Object?>>[
+          // The query only ran for the first rows while designing.
+          if (i < lists.length)
+            for (final Map<String, Object?> r in lists[i])
+              Map<String, Object?>.of(r),
+        ];
       }
     }
     return out?.values ?? base;
+  }
+
+  static String _fieldIn(Map<String, Object?> row, String name) =>
+      row.keys.firstWhere(
+        (String k) => k.toLowerCase() == name.toLowerCase(),
+        orElse: () => name,
+      );
+
+  /// The rows that have the list [table] in them, in order.
+  static List<Map<String, Object?>> _rowsAround(
+    Map<String, Object?> data,
+    String table,
+  ) {
+    final List<String> path = ReportData.normalizePath(table).split('.');
+    final List<Map<String, Object?>> out = <Map<String, Object?>>[];
+    void walk(Object? at, int depth) {
+      if (at is List<Object?>) {
+        for (final Object? row in at) {
+          walk(row, depth);
+        }
+      } else if (at is Map<String, Object?>) {
+        if (depth == path.length - 1) {
+          out.add(at);
+        } else {
+          walk(at[_fieldIn(at, path[depth])], depth + 1);
+        }
+      }
+    }
+
+    walk(data, 0);
+    return out;
   }
 
   /// Data-explorer name of the attribute table for an embedded shape file.
@@ -1664,6 +1760,17 @@ class ReportDesignerController extends ChangeNotifier {
   final Map<String, List<Map<String, Object?>>> _queryRows =
       <String, List<Map<String, Object?>>>{};
 
+  /// Rows of the queries that run for each row of a list, by table: those of
+  /// each row, in order.
+  final Map<String, List<List<Map<String, Object?>>>> _childRows =
+      <String, List<List<Map<String, Object?>>>>{};
+
+  /// The query that [tryQuery] ran for each row.
+  ReportRowQueryResult? _tried;
+
+  /// Rows of the outer list that a query runs for while designing.
+  static const int queryPreviewParents = 20;
+
   final Map<String, String> _queryProblems = <String, String>{};
   final Set<String> _queryRunning = <String>{};
 
@@ -1714,10 +1821,52 @@ class ReportDesignerController extends ChangeNotifier {
     }
     for (final ReportDataTable t in _template.dataSchema.tables) {
       if (t.isQuery) {
-        _queryRows[_queryKey(t.name)] = ReportData(data).rows(t.name);
+        final String key = _queryKey(t.name);
+        if (engine.isRowQuery(t, data: data)) {
+          final String name = t.name.split('.').last;
+          _keepChildren(t.name, <List<Map<String, Object?>>>[
+            for (final Map<String, Object?> row in _rowsAround(data, t.name))
+              ReportData.rowsAt(row, _fieldIn(row, name)),
+          ]);
+        } else {
+          _childRows.remove(key);
+          _queryRows[key] = ReportData(data).rows(t.name);
+        }
       }
     }
     _queryRowsChanged();
+  }
+
+  void _keepChildren(String table, List<List<Map<String, Object?>>> byRow) {
+    final String key = _queryKey(table);
+    _childRows[key] = byRow;
+    _queryRows[key] = <Map<String, Object?>>[
+      for (final List<Map<String, Object?>> rows in byRow) ...rows,
+    ];
+  }
+
+  void _dropRows(String table) {
+    final String key = _queryKey(table);
+    bool gone(String k) => k == key || k.startsWith('$key.');
+    // What is inside belongs to the rows that go away.
+    _queryRows.removeWhere((String k, _) => gone(k));
+    _childRows.removeWhere((String k, _) => gone(k));
+  }
+
+  /// Runs the queries around the list [table] that did not run yet, whose
+  /// rows it needs.
+  Future<void> _loadAround(String table) async {
+    final ReportDataTable? outer = _template.dataSchema.parentOf(table);
+    if (outer == null) {
+      return;
+    }
+    if (outer.isQuery && !_queryRows.containsKey(_queryKey(outer.name))) {
+      if (!await runQuery(outer.name)) {
+        throw ReportSqlException('${outer.name}: ${_notice ?? ''}');
+      }
+    } else {
+      await _loadAround(outer.name);
+    }
   }
 
   void _queryRowsChanged() {
@@ -1741,19 +1890,32 @@ class ReportDesignerController extends ChangeNotifier {
     _queryProblems.remove(key);
     notifyListeners();
     final ReportSqlResult result;
+    ReportRowQueryResult? inner;
     try {
-      result = await engine.runQuery(
-        t,
-        _sqlConnectors,
-        data: mockData,
-        maxRows: queryPreviewRows,
-      );
+      await _loadAround(table);
+      if (engine.isRowQuery(t, data: mockData)) {
+        inner = await engine.runRowQuery(
+          t,
+          _sqlConnectors,
+          data: mockData,
+          maxRows: queryPreviewRows,
+          maxParents: queryPreviewParents,
+        );
+        result = inner.all;
+      } else {
+        result = await engine.runQuery(
+          t,
+          _sqlConnectors,
+          data: mockData,
+          maxRows: queryPreviewRows,
+        );
+      }
     } on Object catch (e) {
       _queryRunning.remove(key);
       if (!_disposed) {
         final String problem = e is ReportSqlException ? e.message : '$e';
         // Rows of an earlier query would hide that this one failed.
-        _queryRows.remove(key);
+        _dropRows(table);
         _queryProblems[key] = problem;
         _notice = problem;
         _queryRowsChanged();
@@ -1790,7 +1952,12 @@ class ReportDesignerController extends ChangeNotifier {
         return true;
       });
     }
-    _queryRows[_queryKey(table)] = result.rows;
+    _dropRows(table);
+    if (inner != null) {
+      _keepChildren(table, inner.byRow);
+    } else {
+      _queryRows[key] = result.rows;
+    }
     _notice = result.truncated
         ? 'Showing the first ${result.rows.length} rows'
         : null;
@@ -1868,10 +2035,46 @@ class ReportDesignerController extends ChangeNotifier {
     return name;
   }
 
+  /// The tables that a query can run for each row of.
+  List<String> get rowTables => <String>[
+    for (final ReportDataTableView t in dataOutline)
+      if (!t.isFields && shapeKeyForTable(t.name) == null) t.name,
+  ];
+
+  /// The columns that the query of a list inside [table] can use as
+  /// `:parameters`: those of its row, and of the rows around it.
+  List<String> rowParameters(String table) {
+    final Map<String, String> out = <String, String>{};
+    String path = ReportData.normalizePath(table);
+    while (path.isNotEmpty) {
+      for (final ReportDataTableView t in dataOutline) {
+        if (t.isFields || !_sameTable(t.name, path)) {
+          continue;
+        }
+        for (final ReportDataColumnView c in t.columns) {
+          // A list inside the row is no value.
+          if (RegExp(r'^[A-Za-z][A-Za-z0-9_]*$').hasMatch(c.name) &&
+              !dataOutline.any(
+                (ReportDataTableView l) =>
+                    !l.isFields && _sameTable(l.name, '$path.${c.name}'),
+              )) {
+            out.putIfAbsent(c.name.toLowerCase(), () => c.name);
+          }
+        }
+      }
+      final int dot = path.lastIndexOf('.');
+      path = dot < 0 ? '' : path.substring(0, dot);
+    }
+    return out.values.toList();
+  }
+
   /// The `:parameters` of [sql] that are neither variables of the report nor
-  /// values of its data.
-  List<String> unknownParameters(String sql) {
+  /// values of its data, nor columns of [forEach], the table that the query
+  /// runs for each row of.
+  List<String> unknownParameters(String sql, {String? forEach}) {
     final Set<String> known = <String>{
+      if (forEach != null)
+        for (final String c in rowParameters(forEach)) c.toLowerCase(),
       for (final ReportVariable v in _template.variables) v.name.toLowerCase(),
       for (final MapEntry<String, Object?> e in mockData.entries)
         if (e.value is! Map) e.key.toLowerCase(),
@@ -1883,25 +2086,48 @@ class ReportDesignerController extends ChangeNotifier {
   }
 
   /// First rows of [sql], without changing the report. [values] are those of
-  /// [unknownParameters]. Throws a [ReportSqlException] when it fails.
+  /// [unknownParameters], and [parameters] the expressions of others. With
+  /// [forEach], it runs for the first rows of that table. Throws a
+  /// [ReportSqlException] when it fails.
   Future<ReportSqlResult> tryQuery(
     String sql, {
     String? connection,
     Map<String, Object?> values = const <String, Object?>{},
-  }) => engine.runQuery(
-    ReportDataTable(
-      name: 'query',
+    Map<String, String> parameters = const <String, String>{},
+    String? forEach,
+  }) async {
+    final ReportDataTable table = ReportDataTable(
+      name: forEach == null ? 'query' : '$forEach.query',
       connection: connection ?? _sqlConnectors.keys.first,
       sql: sql,
-    ),
-    _sqlConnectors,
-    data: <String, Object?>{...mockData, ...values},
-    maxRows: queryPreviewRows,
-  );
+      parameters: parameters,
+    );
+    _tried = null;
+    if (forEach == null) {
+      return engine.runQuery(
+        table,
+        _sqlConnectors,
+        data: <String, Object?>{...mockData, ...values},
+        maxRows: queryPreviewRows,
+      );
+    }
+    await _loadAround(table.name);
+    final ReportRowQueryResult result = await engine.runRowQuery(
+      table,
+      _sqlConnectors,
+      data: <String, Object?>{...mockData, ...values},
+      maxRows: queryPreviewRows,
+      maxParents: queryPreviewParents,
+    );
+    _tried = result;
+    return result.all;
+  }
 
   /// Saves the query [sql] in the table [name] with the [columns] and rows it
   /// gave, in one undo step. A table that is not there yet is created.
-  /// [variables] are added to the report. With [print], a table with those
+  /// [variables] are added to the report, and [parameters] are the
+  /// expressions of the query. The name of a list inside the rows of another
+  /// table has both: `orders.lines`. With [print], a table with those
   /// columns goes on the page and is selected. Returns whether it did;
   /// [notice] says why not.
   bool saveQuery(
@@ -1911,10 +2137,12 @@ class ReportDesignerController extends ChangeNotifier {
     required List<ReportDataColumn> columns,
     String? connection,
     List<ReportVariable> variables = const <ReportVariable>[],
+    Map<String, String> parameters = const <String, String>{},
     Set<String>? print,
   }) {
     final String n = ReportData.normalizePath(name);
-    if (_template.dataSchema.table(n) == null && _rejectPath(n, 'table')) {
+    if (_template.dataSchema.table(n) == null &&
+        _rejectPath(n, 'table', inRows: true)) {
       return false;
     }
     _oneStep(() {
@@ -1932,13 +2160,21 @@ class ReportDesignerController extends ChangeNotifier {
         t
           ..connection = connection ?? _sqlConnectors.keys.first
           ..sql = sql.trim()
+          ..parameters.clear()
+          ..parameters.addAll(parameters)
           ..columns.clear()
           ..columns.addAll(columns)
           ..columns.addAll(calculated);
         return true;
       });
       _queryProblems.remove(_queryKey(n));
-      _queryRows[_queryKey(n)] = result.rows;
+      _dropRows(n);
+      if (_tried case final ReportRowQueryResult tried
+          when identical(tried.all, result)) {
+        _keepChildren(n, tried.byRow);
+      } else {
+        _queryRows[_queryKey(n)] = result.rows;
+      }
       if (print != null && print.isNotEmpty) {
         _printQuery(n, print);
       }
@@ -1948,6 +2184,12 @@ class ReportDesignerController extends ChangeNotifier {
   }
 
   void _printQuery(String table, Set<String> columns) {
+    final int dot = table.lastIndexOf('.');
+    final String outer = dot < 0 ? '' : table.substring(0, dot);
+    if (outer.isNotEmpty && rowTables.any((String t) => _sameTable(t, outer))) {
+      _printInside(outer, table, columns);
+      return;
+    }
     // A band that is still empty is where a new report waits for its rows.
     final ReportBand? now = currentBand;
     bool blank(ReportBand b) =>
@@ -1961,6 +2203,33 @@ class ReportDesignerController extends ChangeNotifier {
     if (band != null) {
       selectBand(band.kind, section: band.section);
     }
+    final ReportElement? e = insertItem(
+      ReportDragTable(table),
+      printed: columns,
+    );
+    if (e != null) {
+      select(e.id);
+    }
+  }
+
+  /// Prints [table] inside the band that prints the rows of [outer].
+  void _printInside(String outer, String table, Set<String> columns) {
+    bool rowsOf(ReportBand b) =>
+        b.kind == ReportBandKind.detail &&
+        _sameTable(_template.rowPath(b), outer);
+    bool texts(ReportBand b) =>
+        !b.elements.any((ReportElement e) => e is ReportTableElement);
+    mode = ReportDesignMode.design;
+    if (!_template.bands.any((ReportBand b) => rowsOf(b) && texts(b))) {
+      _notice = _template.bands.any(rowsOf)
+          ? 'A list cannot print inside the rows of a table. Print those rows '
+                'with texts, and then drag the list from Fields'
+          : 'Print the rows of "$outer" first, and then drag the list from '
+                'Fields';
+      return;
+    }
+    // An empty band that waits for its rows would take the list.
+    _selectedBand = null;
     final ReportElement? e = insertItem(
       ReportDragTable(table),
       printed: columns,
@@ -2038,6 +2307,7 @@ class ReportDesignerController extends ChangeNotifier {
       ..clear()
       ..addAll(values);
     _previewRevision = -1;
+    _report?.setRuntimeValues(values);
     notifyListeners();
   }
 
@@ -2054,6 +2324,7 @@ class ReportDesignerController extends ChangeNotifier {
     clock: clock,
     userName: userName,
     variables: runtimeVariables,
+    imageLoader: imageLoader,
   );
 
   /// Static template checks (unknown functions, bad expressions).
@@ -2069,6 +2340,7 @@ class ReportDesignerController extends ChangeNotifier {
   int _revealSerial = 0;
   String? _revealElement;
   ReportBandKind? _revealBand;
+  int? _revealSection;
   String? _highlightProperty;
 
   /// Every problem with the template as it is now: the parser's checks
@@ -2172,7 +2444,7 @@ class ReportDesignerController extends ChangeNotifier {
   /// Problem last picked with [revealDiagnostic].
   ReportDiagnostic? get activeProblem => _activeProblem;
 
-  /// Bumped by [revealDiagnostic]; the canvas scrolls [revealElement] or
+  /// Bumped by [revealDiagnostic] and [revealSelection]; the canvas scrolls [revealElement] or
   /// [revealBand] into view when it changes.
   int get revealSerial => _revealSerial;
 
@@ -2181,6 +2453,27 @@ class ReportDesignerController extends ChangeNotifier {
 
   /// Band to scroll into view when there is no [revealElement].
   ReportBandKind? get revealBand => _revealBand;
+
+  /// Data section of [revealBand]; null for the first band of its kind.
+  int? get revealSection => _revealSection;
+
+  /// Group of [revealBand], or null for the first one.
+  int? get revealLevel => _revealLevel;
+  int? _revealLevel;
+
+  /// Scrolls the canvas to the selected element or band.
+  void revealSelection() {
+    final ReportBand? band = currentBand;
+    if (band == null && _selection.isEmpty) {
+      return;
+    }
+    _revealElement = _selection.lastOrNull;
+    _revealBand = band?.kind;
+    _revealSection = band?.section;
+    _revealLevel = band == null ? null : ReportScriptSlot.groupLevelOf(band);
+    _revealSerial++;
+    notifyListeners();
+  }
 
   /// Inspector property a problem points at; the inspector scrolls to it
   /// and marks it until the selection changes or the property is set.
@@ -2193,6 +2486,9 @@ class ReportDesignerController extends ChangeNotifier {
   bool revealDiagnostic(ReportDiagnostic d) {
     _endEdits();
     _activeProblem = d;
+    if (d.path.startsWith('Pages/')) {
+      return openPage(d.path.substring('Pages/'.length));
+    }
     final ReportDiagnosticTarget t = d.target;
     String? property;
     bool found = true;
@@ -2215,6 +2511,7 @@ class ReportDesignerController extends ChangeNotifier {
         _setBand(band);
         _selection.clear();
         _revealBand = band.kind;
+        _revealSection = null;
         _revealElement = null;
         if (index != null && index < band.elements.length) {
           final ReportElement e = band.elements[index];
@@ -2228,6 +2525,11 @@ class ReportDesignerController extends ChangeNotifier {
             'dataSet' ||
             'groupBy' ||
             'filter' ||
+            'copies' ||
+            'crossDataSet' ||
+            'crossBy' ||
+            'crossSortBy' ||
+            'crossWidth' ||
             'visibleWhen' ||
             'beforePrint' ||
             'afterPrint' ||
@@ -2328,7 +2630,12 @@ class ReportDesignerController extends ChangeNotifier {
 
   /// Live preview of the current template with [mockData], cached per
   /// [revision]. Null when generation failed ([previewError]).
+  ///
+  /// Another design page previews the whole report.
   ReportDocumentLayout? get previewLayout {
+    if (_report case final ReportDesignerController report) {
+      return report.previewLayout;
+    }
     if (_previewRevision != _revision) {
       _previewRevision = _revision;
       try {
@@ -2344,12 +2651,18 @@ class ReportDesignerController extends ChangeNotifier {
 
   /// Error raised by the last preview generation.
   Object? get previewError {
+    if (_report case final ReportDesignerController report) {
+      return report.previewError;
+    }
     previewLayout;
     return _previewError;
   }
 
   /// Exports the current template with [mockData].
   Future<Uint8List> export(ReportExportFormat format) {
+    if (_report case final ReportDesignerController report) {
+      return report.export(format);
+    }
     final QudsReportEngine e = engine;
     final Map<String, Object?> data = mockData;
     return switch (format) {
@@ -2445,19 +2758,22 @@ class ReportDesignerController extends ChangeNotifier {
     final ReportBandKind? kind = _selectedBand;
     return kind == null
         ? null
-        : _template.bandIn(kind, _selectedSection) ?? _template.band(kind);
+        : _template.bandIn(kind, _selectedSection, level: _selectedLevel) ??
+              _template.bandIn(kind, _selectedSection) ??
+              _template.band(kind);
   }
 
   void _setBand(ReportBand? band) {
     _selectedBand = band?.kind;
     _selectedSection = band?.section ?? 0;
+    _selectedLevel = band == null ? 0 : ReportScriptSlot.groupLevelOf(band);
   }
 
-  /// The band of [kind] in [section]; without one, the selected band or the
-  /// first of its kind.
-  ReportBand? _bandFor(ReportBandKind kind, [int? section]) {
+  /// The band of [kind] in [section], of its group [level] or the first one;
+  /// without a section, the selected band or the first of its kind.
+  ReportBand? _bandFor(ReportBandKind kind, [int? section, int? level]) {
     if (section != null) {
-      return _template.bandIn(kind, section);
+      return _template.bandIn(kind, section, level: level);
     }
     final ReportBand? current = currentBand;
     return current?.kind == kind ? current : _template.band(kind);
@@ -2519,10 +2835,11 @@ class ReportDesignerController extends ChangeNotifier {
   }
 
   /// Selects a band (clears element selection).
-  void selectBand(ReportBandKind? kind, {int? section}) {
+  /// [level] tells apart the headers and footers of several groups.
+  void selectBand(ReportBandKind? kind, {int? section, int? level}) {
     _endEdits();
     _selection.clear();
-    _setBand(kind == null ? null : _bandFor(kind, section));
+    _setBand(kind == null ? null : _bandFor(kind, section, level));
     _selectedBand = kind;
     notifyListeners();
   }
@@ -2582,8 +2899,9 @@ class ReportDesignerController extends ChangeNotifier {
     ReportBandKind kind,
     double height, {
     int? section,
+    int? level,
   }) {
-    final ReportBand? band = _bandFor(kind, section);
+    final ReportBand? band = _bandFor(kind, section, level);
     if (band == null) {
       return;
     }
@@ -2598,11 +2916,12 @@ class ReportDesignerController extends ChangeNotifier {
     ReportBandKind target,
     double top, {
     int? section,
+    int? level,
   }) {
     final (ReportBand, ReportElement)? found = _template.findElement(id);
     final ReportBand? to = section == null
         ? _template.band(target)
-        : _template.bandIn(target, section);
+        : _template.bandIn(target, section, level: level);
     if (found == null || to == null || identical(found.$1, to)) {
       return;
     }
@@ -2814,6 +3133,7 @@ class ReportDesignerController extends ChangeNotifier {
     ReportBandKind band,
     ReportRect rect, {
     int? section,
+    int? level,
   }) {
     if (tool == ReportDesignTool.select) {
       return null;
@@ -2822,7 +3142,7 @@ class ReportDesignerController extends ChangeNotifier {
       addSection();
       return null;
     }
-    final ReportBand? target = _bandFor(band, section);
+    final ReportBand? target = _bandFor(band, section, level);
     if (target == null) {
       return null;
     }
@@ -3090,8 +3410,8 @@ class ReportDesignerController extends ChangeNotifier {
       _template.base?.inherits(element) ?? false;
 
   /// Whether the band of [kind] comes from the base report.
-  bool isInheritedBand(ReportBandKind kind, {int? section}) {
-    final ReportBand? band = _bandFor(kind, section);
+  bool isInheritedBand(ReportBandKind kind, {int? section, int? level}) {
+    final ReportBand? band = _bandFor(kind, section, level);
     return band != null && _inheritsBand(band);
   }
 
@@ -3101,7 +3421,11 @@ class ReportDesignerController extends ChangeNotifier {
   /// The band here that is [from] of the base report.
   ReportBand? _bandLike(ReportTemplate base, ReportBand from) {
     final ReportBand host = base.hostOf(from);
-    final ReportBand? here = _template.bandIn(host.kind, host.section);
+    final ReportBand? here = _template.bandIn(
+      host.kind,
+      host.section,
+      level: host.level,
+    );
     return here == null || identical(host, from)
         ? here
         : _template
@@ -3362,7 +3686,21 @@ class ReportDesignerController extends ChangeNotifier {
               (current != null && _isDataBand(current.kind)
                   ? current.section
                   : sections.firstOrNull?.index ?? 0);
-    if (_template.bandIn(kind, at) != null) {
+    int? level = 0;
+    if (kind == ReportBandKind.groupHeader ||
+        kind == ReportBandKind.groupFooter) {
+      level = _groupWithout(kind, at, current);
+      if (level == null) {
+        selectBand(
+          kind,
+          section: at,
+          level: current != null && current.section == at
+              ? ReportScriptSlot.groupLevelOf(current)
+              : null,
+        );
+        return;
+      }
+    } else if (_template.bandIn(kind, at) != null) {
       selectBand(kind, section: at);
       return;
     }
@@ -3371,6 +3709,7 @@ class ReportDesignerController extends ChangeNotifier {
         ReportBand(
           kind: kind,
           section: at,
+          level: level!,
           height: 20 * 72 / 25.4,
           groupBy: kind == ReportBandKind.groupHeader ? 'item.category' : null,
         ),
@@ -3378,7 +3717,90 @@ class ReportDesignerController extends ChangeNotifier {
       _template.sortBands();
       return true;
     });
-    selectBand(kind, section: at);
+    selectBand(kind, section: at, level: level);
+  }
+
+  /// The group of [section] that has no band of [kind] yet: the one that is
+  /// selected, or the innermost. Null when all of them have it.
+  int? _groupWithout(ReportBandKind kind, int section, ReportBand? current) {
+    final List<ReportGroupBands> groups = _template.groupsIn(section);
+    if (groups.isEmpty) {
+      return 0;
+    }
+    final List<int> free = <int>[
+      for (final ReportGroupBands g in groups)
+        if ((kind == ReportBandKind.groupHeader ? g.header : g.footer) == null)
+          g.level,
+    ];
+    if (current != null &&
+        current.section == section &&
+        current.kind != kind &&
+        _isDataBand(current.kind) &&
+        current.kind != ReportBandKind.detail &&
+        free.contains(current.level)) {
+      return current.level;
+    }
+    return free.lastOrNull;
+  }
+
+  /// Adds the header of one more group to the list of [section], the
+  /// selected one by default, and selects it: inside the groups that it has,
+  /// or [around] them. Returns null, with [notice], when it cannot be there.
+  ReportBand? addGroup({int? section, bool around = false}) {
+    final ReportBand? current = currentBand;
+    final int at =
+        section ??
+        (current != null && _isDataBand(current.kind)
+            ? current.section
+            : _template.sections.firstOrNull?.index ?? 0);
+    final List<ReportGroupBands> groups = _template.groupsIn(at);
+    ReportBand? refuse(String why) {
+      _notice = why;
+      notifyListeners();
+      return null;
+    }
+
+    if (groups.length > ReportTemplate.maxGroups) {
+      return refuse('This list has too many groups');
+    }
+    final int last = groups.lastOrNull?.level ?? -1;
+    // The levels start at 0 and have no holes, unless the base has them.
+    final bool shift = around && (groups.firstOrNull?.level ?? 1) == 0;
+    if (shift || last >= ReportTemplate.maxGroups) {
+      if (_template.bands.any(
+        (ReportBand b) =>
+            b.section == at &&
+            b.kind != ReportBandKind.detail &&
+            _isDataBand(b.kind) &&
+            _inheritsBand(b),
+      )) {
+        return refuse('The groups of the base report cannot be changed');
+      }
+    }
+    final ReportBand band = ReportBand(
+      kind: ReportBandKind.groupHeader,
+      section: at,
+      level: around ? 0 : last + 1,
+      height: 10 * 72 / 25.4,
+      groupBy: around && groups.isNotEmpty ? null : 'item.category',
+    );
+    _mutate(() {
+      if (shift || last >= ReportTemplate.maxGroups) {
+        for (int i = 0; i < groups.length; i++) {
+          final int level = i + (around ? 1 : 0);
+          groups[i].header?.level = level;
+          groups[i].footer?.level = level;
+        }
+        if (!around) {
+          band.level = groups.length;
+        }
+      }
+      _template.bands.add(band);
+      _template.sortBands();
+      return true;
+    });
+    selectBand(band.kind, section: at, level: band.level);
+    return band;
   }
 
   /// Adds a child band that prints right below [below], which can be one
@@ -3461,8 +3883,8 @@ class ReportDesignerController extends ChangeNotifier {
   /// child band below the band at [position] of [ReportTemplate.bands]. The
   /// other bands print at a fixed place. Returns whether it moved; [notice] says
   /// why not.
-  bool moveBand(ReportBandKind kind, int section, int position) {
-    final ReportBand? band = _template.bandIn(kind, section);
+  bool moveBand(ReportBandKind kind, int section, int position, {int? level}) {
+    final ReportBand? band = _template.bandIn(kind, section, level: level);
     if (band == null) {
       return false;
     }
@@ -3510,7 +3932,7 @@ class ReportDesignerController extends ChangeNotifier {
       if (target == section) {
         return false;
       }
-      if (_template.bandIn(kind, target) != null) {
+      if (_template.bandIn(kind, target, level: band.level) != null) {
         return refuse('That section already has a band of this kind');
       }
       if (_inheritsBand(band)) {
@@ -3619,6 +4041,17 @@ class ReportDesignerController extends ChangeNotifier {
       }
       child = parsed.template;
     }
+    _openInner(child, name, sample: _subreportSample(found.$1, e));
+    return true;
+  }
+
+  /// Opens [child], the subreport or design [page] called [name].
+  void _openInner(
+    ReportTemplate child,
+    String name, {
+    Map<String, Object?>? sample,
+    bool page = false,
+  }) {
     child.subreports
       ..addAll(_template.subreports)
       // Takes the name, for the subreports inside of it.
@@ -3631,11 +4064,13 @@ class ReportDesignerController extends ChangeNotifier {
             shapes: Map<String, Uint8List>.of(shapes),
             documents: Map<String, Uint8List>.of(documents),
             embeddedFonts: Map<String, ReportFontFiles>.of(embeddedFonts),
-            sampleData: _subreportSample(found.$1, e),
+            sampleData: sample,
+            mockData: page ? _mockOverride : null,
             clock: clock,
             userName: userName,
             mockRows: mockRows,
             undoLimit: undoLimit,
+            imageLoader: imageLoader,
           )
           ..strings = strings
           ..snapToGrid = snapToGrid
@@ -3646,13 +4081,188 @@ class ReportDesignerController extends ChangeNotifier {
           v.name: v.literal(now: clock?.call())?.toDart() ?? v.value,
       ...runtimeVariables,
     });
+    if (page) {
+      inner
+        .._report = this
+        .._sqlConnectors = _sqlConnectors
+        .._queryRows.addAll(_queryRows)
+        .._childRows.addAll(_childRows)
+        .._zoom = _zoom;
+    }
     _subreport = inner;
     _subreportName = name;
     _subreportRevision = inner.revision;
     _subreportChanged = false;
     inner.addListener(_syncSubreport);
     notifyListeners();
+  }
+
+  // ---------------------------------------------------------- design pages
+
+  /// Of the editor of another design page: that of the report.
+  ReportDesignerController? _report;
+
+  /// Whether this edits another design page of a report ([openPage]). Its
+  /// data, variables, colors and report script are those of the report, and
+  /// so are the preview and the exported files.
+  bool get isDesignPage => _report != null;
+
+  /// Name of the other design page that is open, or null while the first one
+  /// is, which is the report itself.
+  String? get openedPage =>
+      _subreport?._report == null ? null : _subreportName;
+
+  /// Opens design page [name] of [ReportTemplate.pages] in [subreport]; with
+  /// null, goes back to the first one. Returns whether it opened.
+  bool openPage(String? name) {
+    if (name == null) {
+      closeSubreport();
+      return true;
+    }
+    if (openedPage == name) {
+      return true;
+    }
+    closeSubreport();
+    _endEdits();
+    final ReportTemplate? page = _template.pages.contains(name)
+        ? _template.pageTemplate(name)
+        : null;
+    if (page == null) {
+      _notice = 'This page cannot be read';
+      notifyListeners();
+      return false;
+    }
+    page
+      ..dataSchema = _template.dataSchema.copy()
+      ..script = _template.script;
+    page.variables
+      ..clear()
+      ..addAll(_template.variables.map((ReportVariable v) => v.copy()));
+    page.colors
+      ..clear()
+      ..addAll(_template.colors);
+    _openInner(page, name, sample: _sample, page: true);
     return true;
+  }
+
+  /// Adds a design page after the one that is open, with its size and
+  /// margins, and opens it. With [duplicate] it has its bands too.
+  String addPage({bool duplicate = false}) {
+    final String? after = openedPage;
+    final ReportTemplate from = after == null
+        ? _template
+        : _subreport!.template;
+    closeSubreport();
+    _endEdits();
+    final String name = _freePageName();
+    final ReportTemplate page = from.copy(keepIds: false);
+    if (!duplicate) {
+      page
+        ..visibleWhen = null
+        ..resetPageNumbers = false
+        ..endless = false
+        ..bands.clear()
+        ..bands.add(
+          ReportBand(kind: ReportBandKind.detail, height: 40 * 72 / 25.4),
+        );
+    }
+    _mutate(() {
+      _template.subreports[name] = _pageXml(page..name = name);
+      _template.pages.insert(
+        after == null ? 0 : _template.pages.indexOf(after) + 1,
+        name,
+      );
+      return true;
+    });
+    openPage(name);
+    return name;
+  }
+
+  String _freePageName() {
+    final Set<String> taken = <String>{
+      for (final String s in _template.subreports.keys) s.toLowerCase(),
+      for (final String s in _template.pages) s.toLowerCase(),
+    };
+    for (int i = 2; ; i++) {
+      if (!taken.contains('page$i')) {
+        return 'Page$i';
+      }
+    }
+  }
+
+  /// Removes design page [name] with what it has.
+  void removePage(String name) {
+    if (!_template.pages.contains(name)) {
+      return;
+    }
+    if (openedPage == name) {
+      closeSubreport();
+    }
+    _mutate(() {
+      _template.pages.remove(name);
+      _template.subreports.remove(name);
+      return true;
+    });
+  }
+
+  /// Moves design page [name] [by] places. The report itself always is the
+  /// first one.
+  void movePage(String name, int by) {
+    final int from = _template.pages.indexOf(name);
+    final int to = from + by;
+    if (from < 0 || to < 0 || to >= _template.pages.length || by == 0) {
+      return;
+    }
+    _mutate(() {
+      _template.pages
+        ..removeAt(from)
+        ..insert(to, name);
+      return true;
+    });
+  }
+
+  /// XML of design page [page], without what it has from the report.
+  String _pageXml(ReportTemplate page) {
+    final ReportTemplate own = page.copy()
+      ..script = ''
+      ..formats = const ReportFormatDefaults()
+      ..dataSchema = ReportDataSchema();
+    own.variables.clear();
+    own.colors.clear();
+    own.pages.clear();
+    return const QudsReportXmlWriter().write(own);
+  }
+
+  /// Takes over what [inner], the editor of a design page, changed in the
+  /// report, and its name.
+  void _syncPage(ReportDesignerController inner) {
+    final ReportTemplate page = inner.template;
+    _template
+      ..script = page.script
+      ..formats = page.formats
+      ..dataSchema = page.dataSchema.copy();
+    _template.variables
+      ..clear()
+      ..addAll(page.variables.map((ReportVariable v) => v.copy()));
+    _template.colors
+      ..clear()
+      ..addAll(page.colors);
+    _sample = inner._sample;
+    _dataRevision++;
+    _queryRows
+      ..clear()
+      ..addAll(inner._queryRows);
+    _childRows
+      ..clear()
+      ..addAll(inner._childRows);
+    final String name = page.name.trim();
+    final int at = _template.pages.indexOf(_subreportName);
+    if (name != _subreportName && at >= 0) {
+      _template.pages[at] = name;
+      _template.subreports.remove(_subreportName);
+      page.subreports.remove(_subreportName);
+      _subreportName = name;
+    }
   }
 
   /// Goes back from the [subreport] to this report.
@@ -3801,13 +4411,17 @@ class ReportDesignerController extends ChangeNotifier {
       _subreportChanged = true;
       _push(_snapshot());
     }
+    final bool page = inner._report != null;
+    if (page) {
+      _syncPage(inner);
+    }
     _template.subreports
       ..addAll(<String, String>{
         for (final MapEntry<String, String> s
             in inner.template.subreports.entries)
           if (s.key != _subreportName) s.key: s.value,
       })
-      ..[_subreportName] = inner.toXml();
+      ..[_subreportName] = page ? _pageXml(inner.template) : inner.toXml();
     void take<T>(Map<String, T> own, Map<String, T> other) => own
       ..clear()
       ..addAll(other);
@@ -3933,6 +4547,81 @@ class ReportDesignerController extends ChangeNotifier {
     return null;
   }
 
+  /// List that gives the columns of [band], see [ReportBand.crossDataSet].
+  String? _columnsTable(ReportBand band) {
+    final ReportBand? cross = _template.crossOf(band);
+    final String? set = cross?.crossDataSet;
+    return cross == null || set == null
+        ? null
+        : _template.rowPath(cross, dataSet: set);
+  }
+
+  /// Tables whose rows can give the columns of a list. See [repeatAcross].
+  List<String> get columnTables {
+    final List<String> names = <String>[
+      for (final ReportDataTableView t in dataOutline.skip(1)) t.name,
+    ];
+    return <String>[
+      for (final String n in names)
+        // Not the lists inside the rows of another.
+        if (!names.any((String o) => n.startsWith('$o.'))) n,
+    ];
+  }
+
+  /// Whether [repeatAcross] can be used: the selection is in a band that
+  /// repeats with the data.
+  bool get canRepeatAcross {
+    final ReportElement? e = selectedElements.firstOrNull;
+    final ReportBand? band = e == null ? null : _template.findElement(e.id)?.$1;
+    return band != null && _isDataBand(_template.hostOf(band).kind);
+  }
+
+  /// Prints the selected elements once for each row of [table], side by
+  /// side: the zone that they take is that of [ReportBand.crossDataSet].
+  bool repeatAcross(String table) {
+    if (!canRepeatAcross) {
+      return false;
+    }
+    final List<ReportElement> selected = selectedElements;
+    final ReportBand band = _template.findElement(selected.first.id)!.$1;
+    final ReportBand? detail = _template.bandIn(
+      ReportBandKind.detail,
+      _template.hostOf(band).section,
+    );
+    if (detail == null ||
+        detail.elements.any((ReportElement e) => e is ReportTableElement)) {
+      _notice = detail == null
+          ? 'Add a detail band first'
+          : 'The columns of the data are not used with a table. Use texts '
+                'instead';
+      notifyListeners();
+      return false;
+    }
+    double left = double.infinity;
+    double right = 0;
+    for (final ReportElement e in selected) {
+      left = left < e.x ? left : e.x;
+      right = _max(right, e.x + e.width);
+    }
+    if (right <= left) {
+      return false;
+    }
+    _mutate(() {
+      detail
+        ..crossDataSet = 'Data.$table'
+        ..crossBy = null
+        ..crossSortBy = null
+        ..crossLeft = _round(left)
+        ..crossWidth = _round(right - left);
+      return true;
+    });
+    _selection.clear();
+    _setBand(detail);
+    _inspectorPage = ReportInspectorPage.properties;
+    notifyListeners();
+    return true;
+  }
+
   static String _pathOf(String root, String name) => ReportData.isValidName(name)
       ? '$root.$name'
       : '$root["${name.replaceAll('"', '')}"]';
@@ -3964,6 +4653,7 @@ class ReportDesignerController extends ChangeNotifier {
     ReportDragItem item, {
     ReportBandKind? band,
     int? section,
+    int? level,
     double? left,
     double? top,
     int? position,
@@ -3985,7 +4675,14 @@ class ReportDesignerController extends ChangeNotifier {
               position < _template.bands.length) {
             addChildBand(_template.bands[position]);
           } else {
-            addBand(kind, section: _isDataBand(kind) ? section : null);
+            final bool dropped = position != null && section != null;
+            if (kind == ReportBandKind.groupHeader &&
+                dropped &&
+                _groupWithout(kind, section, null) == null) {
+              addGroup(section: section);
+            } else {
+              addBand(kind, section: _isDataBand(kind) ? section : null);
+            }
           }
           return null;
         case ReportDragTool(tool: ReportDesignTool.section):
@@ -3997,7 +4694,7 @@ class ReportDesignerController extends ChangeNotifier {
         case ReportDragTable(:final String table):
           return _insertTable(
             table,
-            band == null ? currentBand : _bandFor(band, section),
+            band == null ? currentBand : _bandFor(band, section, level),
             position,
             printed,
           );
@@ -4041,6 +4738,7 @@ class ReportDesignerController extends ChangeNotifier {
       final ReportBand? to = _bandFor(
         kind,
         _template.bands.length == 1 ? null : section,
+        level,
       );
       if (to == null) {
         return null;
@@ -4056,7 +4754,13 @@ class ReportDesignerController extends ChangeNotifier {
       );
       final ReportElement? e;
       if (item case ReportDragTool(:final ReportDesignTool tool)) {
-        e = addElement(tool, kind, at, section: to.section);
+        e = addElement(
+          tool,
+          kind,
+          at,
+          section: to.section,
+          level: to.level,
+        );
       } else {
         final (
           String text,
@@ -4073,6 +4777,7 @@ class ReportDesignerController extends ChangeNotifier {
               ? ReportRect(_template.margins.left, at.top, 0, 0)
               : at,
           section: to.section,
+          level: to.level,
         );
         if (e is ReportWordElement) {
           e.source = _withoutFormat(text);
@@ -4262,6 +4967,11 @@ class ReportDesignerController extends ChangeNotifier {
         final ReportDataType type = c?.type ?? ReportDataType.text;
         final String format = (c?.format ?? '').isEmpty ? '' : ' | ${c!.format}';
         final ReportBand host = _template.hostOf(band);
+        if (_columnsTable(band) case final String columns
+            when _sameTable(columns, table) &&
+                !_sameTable(_template.rowPath(band), table)) {
+          return ('{{${_pathOf('Column', column)}$format}}', type, null);
+        }
         final ReportBand? detail = _isDataBand(host.kind)
             ? _template.bandIn(ReportBandKind.detail, host.section)
             : null;
@@ -4484,8 +5194,8 @@ class ReportDesignerController extends ChangeNotifier {
 
   /// Removes the band of [kind] with its elements and its child bands,
   /// unless it, or one of them, comes from the base report.
-  void removeBand(ReportBandKind kind, {int? section}) {
-    final ReportBand? band = _bandFor(kind, section);
+  void removeBand(ReportBandKind kind, {int? section, int? level}) {
+    final ReportBand? band = _bandFor(kind, section, level);
     if (band == null) {
       return;
     }
@@ -4612,6 +5322,7 @@ class ReportDesignerController extends ChangeNotifier {
     List<String>.of(_selection),
     _selectedBand,
     _selectedSection,
+    _selectedLevel,
     Map<String, Uint8List>.of(images),
     Map<String, Uint8List>.of(shapes),
     Map<String, Uint8List>.of(documents),
@@ -4643,6 +5354,7 @@ class ReportDesignerController extends ChangeNotifier {
       );
     _selectedBand = s.band;
     _selectedSection = s.section;
+    _selectedLevel = s.level;
     _changed();
   }
 
@@ -4870,7 +5582,7 @@ class ReportDesignerController extends ChangeNotifier {
   @override
   void notifyListeners() {
     final String key =
-        '${_selection.join(',')}|${_selectedBand?.name}|$_selectedSection|'
+        '${_selection.join(',')}|${_selectedBand?.name}|$_selectedSection.$_selectedLevel|'
         '${_mode == ReportDesignMode.data ? '$_dataTable|$_dataRow|$_dataColumn' : ''}';
     if (key != _selectionKey) {
       _selectionKey = key;
@@ -5115,6 +5827,7 @@ class ReportDesignerController extends ChangeNotifier {
       'visibleWhen' => p.decorate(hint: 'always'),
       'checkedWhen' => p.decorate(hint: 'never'),
       'filter' => p.decorate(hint: 'all rows'),
+      'copies' => p.decorate(hint: 'once'),
       'sortBy' || 'groupBy' => p.decorate(hint: 'none'),
       'dataSet' => p.decorate(
         hint: primary is ReportChartElement ? 'band rows' : 'none',
@@ -6337,6 +7050,25 @@ class ReportDesignerController extends ChangeNotifier {
         group: g,
       ),
       ReportProperty(
+        key: 'markup',
+        label: 'Format tags',
+        kind: ReportPropertyKind.toggle,
+        value: _bool(e.markup),
+        group: g,
+      ),
+      if (_template.bands.any(
+        (ReportBand b) =>
+            _template.hostOf(b).kind == ReportBandKind.detail &&
+            b.elements.any((ReportElement x) => identical(x, e)),
+      ))
+        ReportProperty(
+          key: 'hideRepeated',
+          label: 'Hide repeated',
+          kind: ReportPropertyKind.toggle,
+          value: _bool(e.hideRepeated),
+          group: g,
+        ),
+      ReportProperty(
         key: 'align',
         label: 'Align',
         kind: ReportPropertyKind.choice,
@@ -6707,8 +7439,14 @@ class ReportDesignerController extends ChangeNotifier {
     const String d = 'Data';
     const String p = 'Paging';
     const String c = 'Columns';
+    const String a = 'Columns from data';
     final bool detailish =
         b.kind == ReportBandKind.detail || b.kind == ReportBandKind.groupHeader;
+    final List<ReportGroupBands> groups =
+        b.kind == ReportBandKind.groupHeader ||
+            b.kind == ReportBandKind.groupFooter
+        ? _template.groupsIn(b.section)
+        : const <ReportGroupBands>[];
     return <ReportProperty>[
       ReportProperty(
         key: 'height',
@@ -6785,7 +7523,26 @@ class ReportDesignerController extends ChangeNotifier {
           group: d,
         ),
       ],
-      if (detailish)
+      if (groups.length > 1)
+        ReportProperty(
+          key: 'groupLevel',
+          label: 'Group number',
+          kind: ReportPropertyKind.choice,
+          value:
+              '${groups.indexWhere((ReportGroupBands g) => g.level == b.level) + 1}',
+          options: <String>[
+            for (int i = 1; i <= groups.length; i++) '$i',
+          ],
+          group: d,
+        ),
+      if (detailish ||
+          b.kind == ReportBandKind.groupFooter &&
+              _template.bandIn(
+                    ReportBandKind.groupHeader,
+                    b.section,
+                    level: b.level,
+                  ) ==
+                  null)
         ReportProperty(
           key: 'groupBy',
           label: 'Group by',
@@ -6794,6 +7551,14 @@ class ReportDesignerController extends ChangeNotifier {
           group: d,
         ),
       if (b.kind == ReportBandKind.detail) ...<ReportProperty>[
+        if (!b.elements.any((ReportElement e) => e is ReportTableElement))
+          ReportProperty(
+            key: 'copies',
+            label: 'Print times',
+            kind: ReportPropertyKind.expression,
+            value: b.copies ?? '',
+            group: d,
+          ),
         ReportProperty(
           key: 'columns',
           label: 'Columns',
@@ -6823,6 +7588,52 @@ class ReportDesignerController extends ChangeNotifier {
             value: b.columnOrder.name,
             options: _names(ReportColumnOrder.values),
             group: c,
+          ),
+        ],
+        if (!b.elements.any((ReportElement e) => e is ReportTableElement) ||
+            b.crossDataSet != null)
+          ReportProperty(
+            key: 'crossDataSet',
+            label: 'Columns from',
+            kind: ReportPropertyKind.expression,
+            value: b.crossDataSet ?? '',
+            group: a,
+          ),
+        if (b.crossDataSet != null) ...<ReportProperty>[
+          ReportProperty(
+            key: 'crossLeft',
+            label: 'Zone start',
+            kind: ReportPropertyKind.length,
+            value: _len(b.crossLeft),
+            group: a,
+          ),
+          ReportProperty(
+            key: 'crossWidth',
+            label: 'Zone width',
+            kind: ReportPropertyKind.length,
+            value: _optLen(b.crossWidth),
+            group: a,
+          ),
+          ReportProperty(
+            key: 'crossBy',
+            label: 'One for each',
+            kind: ReportPropertyKind.expression,
+            value: b.crossBy ?? '',
+            group: a,
+          ),
+          ReportProperty(
+            key: 'crossSortBy',
+            label: 'Sort columns by',
+            kind: ReportPropertyKind.expression,
+            value: b.crossSortBy ?? '',
+            group: a,
+          ),
+          ReportProperty(
+            key: 'crossRepeat',
+            label: 'Repeat left part',
+            kind: ReportPropertyKind.toggle,
+            value: _bool(b.crossRepeat),
+            group: a,
           ),
         ],
       ],
@@ -6964,6 +7775,29 @@ class ReportDesignerController extends ChangeNotifier {
         group: pg,
       ),
       ReportProperty(
+        key: 'endless',
+        label: 'Endless paper',
+        kind: ReportPropertyKind.toggle,
+        value: _bool(t.endless),
+        group: pg,
+      ),
+      if (t.pages.isNotEmpty || isDesignPage) ...<ReportProperty>[
+        ReportProperty(
+          key: 'visibleWhen',
+          label: 'Visible when',
+          kind: ReportPropertyKind.expression,
+          value: t.visibleWhen ?? '',
+          group: pg,
+        ),
+        ReportProperty(
+          key: 'resetPageNumbers',
+          label: 'Restart page numbers',
+          kind: ReportPropertyKind.toggle,
+          value: _bool(t.resetPageNumbers),
+          group: pg,
+        ),
+      ],
+      ReportProperty(
         key: 'coordinateOrigin',
         label: 'X measured from',
         kind: ReportPropertyKind.choice,
@@ -6985,6 +7819,50 @@ class ReportDesignerController extends ChangeNotifier {
           value: _len(v),
           group: pg,
         ),
+      ReportProperty(
+        key: 'watermark',
+        label: 'Text',
+        kind: ReportPropertyKind.text,
+        value: t.watermark?.text ?? '',
+        group: 'Watermark',
+      ),
+      if (t.watermark case final ReportWatermark w) ...<ReportProperty>[
+        ReportProperty(
+          key: 'watermark.color',
+          label: 'Color',
+          kind: ReportPropertyKind.color,
+          value: w.color ?? '',
+          group: 'Watermark',
+        ),
+        ReportProperty(
+          key: 'watermark.fontSize',
+          label: 'Font size',
+          kind: ReportPropertyKind.number,
+          value: _optNum(w.fontSize),
+          group: 'Watermark',
+        ),
+        ReportProperty(
+          key: 'watermark.angle',
+          label: 'Rotation',
+          kind: ReportPropertyKind.number,
+          value: w.angle == null ? '' : '${w.angle}',
+          group: 'Watermark',
+        ),
+        ReportProperty(
+          key: 'watermark.bold',
+          label: 'Bold',
+          kind: ReportPropertyKind.toggle,
+          value: _bool(w.bold),
+          group: 'Watermark',
+        ),
+        ReportProperty(
+          key: 'watermark.visibleWhen',
+          label: 'Visible when',
+          kind: ReportPropertyKind.expression,
+          value: w.visibleWhen ?? '',
+          group: 'Watermark',
+        ),
+      ],
       for (final MapEntry<String, String> c in t.colors.entries)
         ReportProperty(
           key: 'color.${c.key}',
@@ -8508,9 +9386,12 @@ class ReportDesignerController extends ChangeNotifier {
     } else {
       final List<String> all = <String>[...names];
       names.removeWhere(
-        (String n) => all.any(
-          (String o) => n.toLowerCase().startsWith('${o.toLowerCase()}.'),
-        ),
+        (String n) =>
+            // The query of a list has to be somewhere to be edited.
+            !isQueryTable(n) &&
+            all.any(
+              (String o) => n.toLowerCase().startsWith('${o.toLowerCase()}.'),
+            ),
       );
     }
     return <ReportDataTableView>[
@@ -9454,7 +10335,7 @@ class ReportDesignerController extends ChangeNotifier {
     return changed;
   }
 
-  bool _rejectPath(String path, String what) {
+  bool _rejectPath(String path, String what, {bool inRows = false}) {
     if (!ReportData.isValidPath(path)) {
       _notice =
           '"$path" is not a valid $what name: use letters, digits or _, '
@@ -9473,7 +10354,10 @@ class ReportDesignerController extends ChangeNotifier {
             prefix.toLowerCase(),
       );
       if ((last && (v != null || declared || _view(prefix) != null)) ||
-          (!last && v != null && v is! Map<String, Object?>)) {
+          (!last &&
+              v != null &&
+              v is! Map<String, Object?> &&
+              !(inRows && v is List<Object?>))) {
         _notice = '"$prefix" already exists';
         notifyListeners();
         return true;
@@ -10179,7 +11063,19 @@ class ReportDesignerController extends ChangeNotifier {
           key: 'data.sql.parameters',
           label: 'Parameters',
           kind: ReportPropertyKind.note,
-          value: <String>[for (final String p in parameters) ':$p'].join(', '),
+          value: <String>[
+            for (final String p in parameters)
+              if (t.parameter(p) case final String x) ':$p = $x' else ':$p',
+          ].join(', '),
+          group: g,
+        ),
+      if (_template.dataSchema.parentOf(t.name) != null ||
+          engine.isRowQuery(t, data: mockData))
+        ReportProperty(
+          key: 'data.sql.rows',
+          label: 'For each row of',
+          kind: ReportPropertyKind.note,
+          value: t.name.substring(0, t.name.lastIndexOf('.')),
           group: g,
         ),
       if (_sqlConnectors.isNotEmpty)
@@ -11373,6 +12269,10 @@ class ReportDesignerController extends ChangeNotifier {
         e.overhang = _parseBool(v);
       case 'hideZeros':
         e.hideZeros = _parseBool(v);
+      case 'markup':
+        e.markup = _parseBool(v);
+      case 'hideRepeated':
+        e.hideRepeated = _parseBool(v);
       case 'padding':
         final double? n = _parseLen(v);
         if (n == null || n < 0) {
@@ -11684,6 +12584,37 @@ class ReportDesignerController extends ChangeNotifier {
     return true;
   }
 
+  /// Puts the group of [b], with its header and footer, at place [to] of
+  /// those of its list. The others keep their order.
+  bool _moveGroup(ReportBand b, int to) {
+    final List<ReportGroupBands> groups = _template.groupsIn(b.section);
+    final int from = groups.indexWhere(
+      (ReportGroupBands g) => g.level == b.level,
+    );
+    if (to < 0 || to >= groups.length || to == from) {
+      return false;
+    }
+    if (groups.any(
+      (ReportGroupBands g) =>
+          g.header != null && _inheritsBand(g.header!) ||
+          g.footer != null && _inheritsBand(g.footer!),
+    )) {
+      _notice = 'The groups of the base report cannot be changed';
+      return false;
+    }
+    final List<int> levels = <int>[
+      for (final ReportGroupBands g in groups) g.level,
+    ];
+    groups.insert(to, groups.removeAt(from));
+    for (int i = 0; i < groups.length; i++) {
+      groups[i].header?.level = levels[i];
+      groups[i].footer?.level = levels[i];
+    }
+    _template.sortBands();
+    _setBand(b);
+    return true;
+  }
+
   bool _applyBand(ReportBand b, String key, String v) {
     switch (key) {
       case 'height':
@@ -11718,6 +12649,8 @@ class ReportDesignerController extends ChangeNotifier {
         }
         b.level = level;
         _fixLevels();
+      case 'groupLevel':
+        return _moveGroup(b, (int.tryParse(v.trim()) ?? 0) - 1);
       case 'rowHeight':
         if (v.trim().isEmpty) {
           b.rowHeight = null;
@@ -11728,6 +12661,8 @@ class ReportDesignerController extends ChangeNotifier {
           return false;
         }
         b.rowHeight = n;
+      case 'copies':
+        b.copies = _opt(v);
       case 'printAtBottom':
         b.printAtBottom = _parseBool(v);
       case 'printChildWhenHidden':
@@ -11759,7 +12694,36 @@ class ReportDesignerController extends ChangeNotifier {
           return false;
         }
         b.columnOrder = order;
-      case 'sortBy':
+      case 'crossDataSet':
+        b.crossDataSet = _opt(v);
+        if (b.crossDataSet != null && b.crossWidth == null) {
+          b.crossWidth = 25 * 72 / 25.4;
+          if (b.crossLeft == 0) {
+            b.crossLeft = _round(
+              (_template.coordinateOrigin == ReportCoordinateOrigin.margin
+                      ? 0
+                      : _template.margins.left) +
+                  50 * 72 / 25.4,
+            );
+          }
+        }
+      case 'crossBy':
+        b.crossBy = _opt(v);
+      case 'crossLeft':
+        final double? n = _parseLen(v);
+        if (n == null || n < 0) {
+          return false;
+        }
+        b.crossLeft = n;
+      case 'crossWidth':
+        final double? n = _parseLen(v);
+        if (n == null || n <= 0) {
+          return false;
+        }
+        b.crossWidth = n;
+      case 'crossRepeat':
+        b.crossRepeat = _parseBool(v);
+      case 'sortBy' || 'crossSortBy':
         final String? s = _opt(v);
         if (s != null) {
           try {
@@ -11771,7 +12735,11 @@ class ReportDesignerController extends ChangeNotifier {
             return false;
           }
         }
-        b.sortBy = s;
+        if (key == 'sortBy') {
+          b.sortBy = s;
+        } else {
+          b.crossSortBy = s;
+        }
       case 'sortDescending':
         b.sortDescending = _parseBool(v);
       case 'filter':
@@ -11852,10 +12820,23 @@ class ReportDesignerController extends ChangeNotifier {
     }
     switch (key) {
       case 'name':
-        if (v.trim().isEmpty) {
+        final String name = v.trim();
+        if (name.isEmpty) {
           return false;
         }
-        t.name = v.trim();
+        if (isDesignPage && name != t.name) {
+          final bool taken = t.subreports.keys.any(
+            (String s) =>
+                s != t.name && s.toLowerCase() == name.toLowerCase(),
+          );
+          if (taken || !ReportPackage.isValidKey(name)) {
+            _notice = taken
+                ? 'Another page or subreport has that name'
+                : 'A page name has letters without accents, digits, - and _';
+            return false;
+          }
+        }
+        t.name = name;
       case 'isRtl':
         t.isRtl = _parseBool(v);
       case 'mirrorRtl':
@@ -11896,6 +12877,36 @@ class ReportDesignerController extends ChangeNotifier {
           return false;
         }
         t.orientation = o;
+      case 'endless':
+        t.endless = _parseBool(v);
+      case 'visibleWhen':
+        t.visibleWhen = _opt(v);
+      case 'resetPageNumbers':
+        t.resetPageNumbers = _parseBool(v);
+      case 'watermark':
+        if (v.trim().isEmpty) {
+          t.watermark = null;
+        } else {
+          (t.watermark ??= ReportWatermark()).text = v;
+        }
+      case 'watermark.color':
+        t.watermark?.color = _opt(v);
+      case 'watermark.fontSize':
+        final double? n = _parseNum(v);
+        if (v.trim().isNotEmpty && (n == null || n <= 0)) {
+          return false;
+        }
+        t.watermark?.fontSize = n;
+      case 'watermark.angle':
+        final double? n = _parseNum(v);
+        if (v.trim().isNotEmpty && n == null) {
+          return false;
+        }
+        t.watermark?.angle = n?.round();
+      case 'watermark.bold':
+        t.watermark?.bold = _parseBool(v);
+      case 'watermark.visibleWhen':
+        t.watermark?.visibleWhen = _opt(v);
       case 'coordinateOrigin':
         final ReportCoordinateOrigin? o = reportEnumByName(
           ReportCoordinateOrigin.values,

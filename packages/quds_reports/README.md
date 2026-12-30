@@ -220,6 +220,8 @@ on the engine throws instead of printing `#ERR`.
 | **Bands** | Report header, page header, group header, detail, group footer, page footer, report summary |
 | **Detail** | One row per record, or one whole page per record (class certificates, mail-merge style) |
 | **Lists inside of lists** | Orders, their lines and the lots of each line, over any number of levels |
+| **Groups inside of groups** | Countries, their customers and their invoices, with totals for each |
+| **Design pages** | Several pages in one report, each with its size, orientation and bands |
 | **Subreports** | A small report inside of a band, with its own bands |
 | **Elements** | Text, image, table, barcode, QR, shape, chart, shape map |
 | **Charts** | Column, bar, line, area, pie, donut, stacked, combo, waterfall, gauge, bullet, funnel, scatter, bubble, radar, heatmap, sparkline, extruded |
@@ -285,6 +287,9 @@ QudsReportDesigner(
   },
 );
 ```
+
+The **Structure** panel shows the bands and elements of the report as a tree. A click selects one on the
+canvas, and a search finds one by its name or text.
 
 Fields, tables, variables and bands are dragged from the **Fields** panel onto the report, and tools
 from the insert panel. Drag the caption of a detail or group band to move it.
@@ -377,6 +382,7 @@ base of its own.
   and pass the `encode()` of the package it returns to the engine or designer.
 
 - The report script is taken function by function; its other code is one piece.
+- A script that replaces one of the base can run it with [`base()`](#scripts).
 
 Only the package keeps the link. `toXml()` writes the whole layout without it.
 
@@ -425,8 +431,8 @@ running += item.total;
 - Set report variables with `Variables.name = …`.
 - A page footer sees the variables as they were at the end of its page. What it
   changes itself is not kept for the next page.
-- Word has one header and one footer for all pages: those of the first page they
-  print on. Page numbers do change.
+- Word has one header and one footer for all pages of a design page: those of
+  the first page they print on. Page numbers do change.
 - Reports with page counts are laid out more than once. The variables start
   again each time.
 - Scripts have no access to files or the network, and one that does not end is
@@ -435,8 +441,32 @@ running += item.total;
   found before printing.
 - Renaming an element does not change the scripts that use its name.
 
-**Scripts** in the toolbar of the designer opens an editor with all of them: where they are, colors,
-completion (Ctrl+Space), and what can be used on the right. Mistakes show while you type. **Check and
+In a report that [inherits](#inheritance), a script replaces that of the base for the same element,
+band or function, and `base()` runs the replaced one:
+
+```js
+// Before print of an inherited element
+base();                       // what the base report does
+if (item.total > 1000) { this.background = '#FFF2CC'; }
+
+// Report script
+base();                       // declares the variables of the base
+function level(amount) {
+  if (amount < 0) { return 'refund'; }
+  return base(amount);        // `base()` alone passes the same values
+}
+```
+
+- Without `base()`, the script of the base does not run.
+- A base that calls `base()` runs that of its own base, and so on.
+- All scripts, also those of the base, call the new function. Functions that do not change need not be
+  repeated.
+- After **Detach from base** there is nothing left to call, and `base()` is a mistake.
+
+**Scripts** in the toolbar of the designer opens an editor with every band and element, and a button for
+what runs before and after each one: those with a script are in color. It has colors,
+completion (Ctrl+Space), and what can be used on the right. For inherited scripts it has **Override**
+and **Reset to base**. Mistakes show while you type. **Check and
 run** also runs the scripts with the preview data, for what only the data can tell.
 
 ## SQL queries
@@ -475,6 +505,30 @@ In the studio, give the connectors to `ReportDesignerController.sqlConnectors`.
 The toolbar then has **Table from SQL**: write the query, give a value to its new
 parameters, run it, tick the columns to print, and the table is on the page.
 The rows are never saved in the report.
+
+### A query for each row
+
+The query of a table inside another one runs for each of its rows. `orders` can be a query, or a table
+that the host gives.
+
+```xml
+<Table name="orders" connection="oracle" sql="SELECT number, client FROM orders"/>
+<Table name="orders.lots" connection="oracle" sql="SELECT lot FROM lots WHERE number = :number AND client = :name">
+  <Param name="name" value="TRIM(item.client)"/>
+</Table>
+```
+
+Print it as any list inside of a list, with `dataSet="item.lots"`. In the designer, choose the table in
+**For each row of**, in the window of **Table from SQL**.
+
+- `:number` is a column of the row, or of the rows around it, and else a variable of the report.
+- A `Param` gives a parameter the value of an expression: of the row (`item`), of the one around it
+  (`Parent`), or of another query (`Data.orders[0].client`), which then runs first.
+- Rows with the same values run the query once. It can run 5,000 times and give 100,000 rows.
+- Queries run before the report prints, so what a script works out comes too late for them. Use a
+  calculated column or a `Param`.
+- A connector that is a `ReportSqlBatchConnector` gets up to 200 queries at a time, to send them to the
+  server together. One query with a join is still faster.
 
 > Users can edit the query, so the server must make sure that it only reads: use
 > a database user that can only `SELECT`, and a read-only transaction. The check
@@ -529,6 +583,54 @@ In the designer, drag `orders.lines` from **Fields** onto the report, or choose 
 - A list without rows prints neither its header nor its footer.
 - A list cannot print inside the rows of a table element. Use texts for the outer rows.
 
+## Groups inside of groups
+
+A group header or footer with a `level` belongs to a group inside of the one before it. 0 is the
+outermost, and a list has up to 10.
+
+```xml
+<GroupHeader height="7mm" repeatOnEveryPage="true"><Text …>Invoice</Text></GroupHeader>
+<GroupHeader level="1" height="8mm" groupBy="item.country"><Text …>{{Group.Key}}</Text></GroupHeader>
+<GroupHeader level="2" height="7mm" groupBy="item.customer"><Text …>{{Group.Key}}, {{Group.Outer.Key}}</Text></GroupHeader>
+<Detail dataSet="sales" height="5mm"><Text …>{{item.invoice}}</Text></Detail>
+<GroupFooter level="2" height="7mm"><Text …>{{SUM(sales.amount) | n2}}</Text></GroupFooter>
+<GroupFooter level="1" height="9mm"><Text …>{{SUM(sales.amount) | n2}}</Text></GroupFooter>
+```
+
+In the designer, choose **Add group inside** or **Add titles or group above** in the menu of a band,
+and change the order with **Group number**.
+
+- A header without `groupBy` prints once, above all groups: the titles of the columns.
+- Sums in a footer are those of its group. `Group.Outer` is the group around it.
+- Groups print in the order in which they first come in the data. Sort the detail band to change it.
+
+## Design pages
+
+A report can have more pages than its first one, each with its size, orientation, margins and bands.
+They print one after the other.
+
+```xml
+<QudsReport name="Order" pageSize="A4" visibleWhen="Variables.sheet">
+  <Pages><Page template="Labels"/></Pages>
+  …
+</QudsReport>
+```
+
+`Labels` is a report of its own, stored in the `.qrep` like a subreport. Its root can have
+`visibleWhen`, to print it only sometimes, and `resetPageNumbers="true"`, to number it from 1.
+
+In the designer, choose **Add page** in the menu of the bands. Tabs above the canvas open the pages, and
+their menu duplicates, moves and deletes them.
+
+- Data, variables, colors, formats and the script are those of the report. What a script counts on one
+  page is there on the next ones.
+- A script, and `engine.setText`, reach elements of the first page by name, but not those of the
+  others. Use a variable for them.
+- PDF files have each page in its size, Word files a section and Excel files a sheet for each design page.
+- With no page to print, there is one empty page and a warning.
+- A report that inherits takes each of these pages as a whole: one that it changes no longer follows
+  its base.
+
 ## Child bands
 
 A `Child` prints right below the band it follows, its host, with the same data. A band can have
@@ -557,6 +659,53 @@ In the designer, choose **Add child band** in the menu of the band, or drag **Ch
 - Rows go from side to side, and with `columnOrder="down"` down the page first.
 - Columns need a data set, and are not used with a table or a list inside. Group headers and footers
   take the whole width.
+
+## Columns that come from the data
+
+One column for each week, month, or size, as many as the data has:
+
+```xml
+<GroupHeader height="6mm" repeatOnEveryPage="true">
+  <Text x="10mm" y="0" width="40mm" height="5mm">Item</Text>
+  <Text x="50mm" y="0" width="20mm" height="5mm">{{Column.name}}</Text>
+  <Text x="70mm" y="0" width="20mm" height="5mm">Total</Text>
+</GroupHeader>
+<Detail dataSet="items" height="5mm" crossDataSet="Data.weeks" crossLeft="50mm" crossWidth="20mm">
+  <Text x="10mm" y="0" width="40mm" height="5mm">{{item.name}}</Text>
+  <Text x="50mm" y="0" width="20mm" height="5mm">{{item[Column.field]}}</Text>
+  <Text x="70mm" y="0" width="20mm" height="5mm">{{item.total}}</Text>
+</Detail>
+```
+
+- What the bands of the list have in the zone, from `crossLeft` and as wide as `crossWidth`, prints for
+  each row of `crossDataSet`. It works in its group headers and footers, its child bands, and the lists
+  inside of it.
+- What is after the zone goes to the right of the last column. What covers the zone and more, such as a
+  line, grows with the columns.
+- `item` is the row and `Column` the column. A cell is `item[Column.field]` when the column names the
+  field, `item.values[System.ColumnNumber - 1].amount` when the row has a list in the same order, or
+  `SUM(IF(item.week = Column.week, item.amount, 0))` in the footer of a group.
+- `crossBy="item.week"` prints one column for each value, also of the same list as the rows.
+  `crossSortBy` sorts them.
+- When the columns do not fit, all the rows print with the first ones and then again with the next.
+  `crossRepeat="false"` leaves out the left part there. Scripts count the rows once.
+- In the studio, select the elements of one column and choose **Repeat for each column of…** in their
+  menu. The zone is not used with a table.
+
+## Watermark
+
+A text behind the content of every page, such as COPY or DRAFT:
+
+```xml
+<Settings>
+  <Watermark text="COPY" visibleWhen="Variables.isCopy"/>
+</Settings>
+```
+
+- It goes from corner to corner, as large as fits. `angle`, `fontSize` (points), `color` and
+  `bold="false"` change that. The text and `visibleWhen` can use `System.PageNumber`.
+- Bands and shapes with a background cover it. Each design page has its own.
+- It prints in the PDF and the preview, not in Word and Excel files.
 
 ## Totals at the bottom of the page
 
@@ -608,8 +757,53 @@ gives `d'abril`. `w` and `ww` are the week of the year.
 - `hideZeros` leaves out placeholders that give zero, but not the text around them. Cells of a table
   have it, too.
 
-Barcodes are `code128`, `code39`, `ean13` or `qr`. Code 39 has no lower case: letters are printed and
-read as capitals.
+- `hideRepeated` prints a value only once while it is that of the row above. It prints again at the top
+  of each page and in each group; with rows in columns, not at the top of the page.
+
+Barcodes are `code128`, `gs1128`, `code39`, `ean13`, `qr`, `dataMatrix` or `gs1DataMatrix`. Code 39 has no lower case: letters are
+printed and read as capitals. GS1-128 takes its fields with their number in parentheses,
+`(01)08412345678905(17)271231(10)LOT7`, and adds the check digit of `(00)`, `(01)` and `(02)` when it is
+missing.
+
+A line or a box with `lineStyle="double"` has two lines, each as thick as `strokeWidth`.
+
+## Bold inside a text
+
+```xml
+<Text … markup="true">&lt;b&gt;Ref.:&lt;/b&gt; {{item.code}}</Text>
+```
+
+With `markup`, `<b>`, `<i>`, `<u>` and `<br>` give their format to what is between them, also when they
+come from the data. Any other tag prints as text. Turned texts leave the format out.
+
+## Rows that print several times
+
+```xml
+<Detail dataSet="items" copies="item.packages" height="30mm" columns="3">…</Detail>
+```
+
+- `copies` is an expression. With 0 or no value the row does not print. A band without a data set prints
+  itself as many times.
+- `{{System.CopyNumber}}` of `{{System.CopyCount}}` tells which one it is.
+- Totals count each row once. A band with a table prints once.
+
+## Paper on a roll
+
+`<QudsReport pageWidth="80mm" pageHeight="200mm" endless="true">` prints one page as tall as it needs.
+`pageHeight` is only for the designer, and page breaks do nothing. Word files have pages of the usual kind.
+
+## Pictures from a path
+
+```dart
+final QudsReportEngine engine = QudsReportEngine.fromPackage(
+  qrepBytes,
+  imageLoader: (String path) => readPicture(path),
+);
+```
+
+The engine reads no files. When the source of an image is neither a picture of the report nor data, it
+asks `imageLoader`, once for each path. The path can come from the data: give only pictures, and only from
+places that the user may read.
 
 ## Subreports
 

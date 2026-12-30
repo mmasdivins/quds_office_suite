@@ -2427,8 +2427,11 @@ class RenderReportInspector extends RenderBox
         ReportImageElement() => (ReportToolbarIcon.image, 'Image'),
         ReportTableElement() => (ReportToolbarIcon.table, 'Table'),
         ReportBarcodeElement(:final ReportBarcodeType symbology) =>
-          symbology == ReportBarcodeType.qr
-              ? (ReportToolbarIcon.qr, 'QR code')
+          symbology.isMatrix
+              ? (
+                  ReportToolbarIcon.qr,
+                  symbology == ReportBarcodeType.qr ? 'QR code' : 'Data matrix',
+                )
               : (ReportToolbarIcon.barcode, 'Barcode'),
         ReportShapeElement(:final ReportShapeKind kind) => switch (kind) {
           ReportShapeKind.line => (ReportToolbarIcon.line, 'Line'),

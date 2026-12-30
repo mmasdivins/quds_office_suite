@@ -47,6 +47,7 @@ export 'src/editor_reports/report_layout_painter.dart';
 export 'src/editor_reports/report_query_editor.dart';
 export 'src/editor_reports/report_script_editor.dart'
     hide reportWindowTheme;
+export 'src/editor_reports/report_structure_panel.dart';
 export 'src/editor_reports/report_template_library.dart';
 export 'src/embed/office_theme.dart';
 export 'src/embed/word_notes_pane.dart';

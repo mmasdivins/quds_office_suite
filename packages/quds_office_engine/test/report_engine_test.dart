@@ -3315,7 +3315,7 @@ void main() {
       expect(text.runs, hasLength(2));
       expect(text.runs[1].link, 'https://quds.example');
       final List<String> texts = pageTexts(engine.layout(const <String, Object?>{}).pages.first);
-      expect(texts, containsAll(<String>['Hello', 'world']));
+      expect(texts, containsAll(<String>['Hello ', 'world']));
       final Uint8List pdf = engine.exportToPdfSync(const <String, Object?>{});
       expect(utf8.decode(pdf, allowMalformed: true), contains('https://quds.example'));
       final Uint8List docx = engine.exportToWordSync(const <String, Object?>{});

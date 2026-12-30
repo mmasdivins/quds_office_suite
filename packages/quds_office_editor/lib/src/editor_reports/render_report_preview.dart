@@ -194,15 +194,49 @@ class RenderReportPreview extends RenderBox {
     markNeedsPaint();
   }
 
+  List<double> _tops = const <double>[];
+  double _widest = 0;
+  ReportDocumentLayout? _measured;
+  double _measuredZoom = 0;
+
+  void _measure(ReportDocumentLayout doc) {
+    if (identical(doc, _measured) && _zoom == _measuredZoom) {
+      return;
+    }
+    _measured = doc;
+    _measuredZoom = _zoom;
+    _widest = 0;
+    var y = 0.0;
+    _tops = <double>[
+      for (final ReportPageLayout p in doc.pages) () {
+        final double top = y;
+        y += doc.heightOf(p) * _zoom + gap;
+        _widest = math.max(_widest, doc.widthOf(p));
+        return top;
+      }(),
+      y,
+    ];
+  }
+
+  /// Scroll offset with page [index] at the top; after the last one, the
+  /// end of the document.
+  double _topOf(int index) {
+    _measure(_layout!);
+    return _tops[index];
+  }
+
   /// Current page (1-based) at the top of the viewport.
   int get currentPage {
     final ReportDocumentLayout? doc = _layout;
     if (doc == null || doc.pages.isEmpty) {
       return 0;
     }
-    final double pitch = doc.pageHeight * _zoom + gap;
-    final int i = ((_scroll.dy + size.height / 3) / pitch).floor();
-    return i.clamp(0, doc.pages.length - 1) + 1;
+    final double y = _scroll.dy + size.height / 3;
+    var i = 0;
+    while (i < doc.pages.length - 1 && _topOf(i + 1) <= y) {
+      i++;
+    }
+    return i + 1;
   }
 
   /// Scrolls so page [number] (1-based) is at the top.
@@ -211,7 +245,10 @@ class RenderReportPreview extends RenderBox {
     if (doc == null) {
       return;
     }
-    _scroll = Offset(_scroll.dx, (number - 1) * (doc.pageHeight * _zoom + gap));
+    _scroll = Offset(
+      _scroll.dx,
+      _topOf((number - 1).clamp(0, doc.pages.length)),
+    );
     _clamp();
     markNeedsPaint();
   }
@@ -243,10 +280,8 @@ class RenderReportPreview extends RenderBox {
     if (doc == null) {
       return Size.zero;
     }
-    return Size(
-      doc.pageWidth * _zoom + 2 * gap,
-      doc.pages.length * (doc.pageHeight * _zoom + gap) + gap,
-    );
+    final double height = _topOf(doc.pages.length) + gap;
+    return Size(_widest * _zoom + 2 * gap, height);
   }
 
   void _clamp() {
@@ -259,11 +294,14 @@ class RenderReportPreview extends RenderBox {
 
   Offset _pageOrigin(int index) {
     final ReportDocumentLayout doc = _layout!;
-    final double pw = doc.pageWidth * _zoom;
-    final double x = pw + 2 * gap < size.width
-        ? (size.width - pw) / 2
-        : gap - _scroll.dx;
-    final double y = gap + index * (doc.pageHeight * _zoom + gap) - _scroll.dy;
+    final double y = gap + _topOf(index) - _scroll.dy;
+    final double pw = doc.widthOf(doc.pages[index]) * _zoom;
+    final double all = _widest * _zoom;
+    final double x =
+        (all - pw) / 2 +
+        (all + 2 * gap < size.width
+            ? (size.width - all) / 2
+            : gap - _scroll.dx);
     return Offset(x, y);
   }
 
@@ -332,8 +370,8 @@ class RenderReportPreview extends RenderBox {
       final Offset p = (local - o) / _zoom;
       if (p.dx < 0 ||
           p.dy < 0 ||
-          p.dx > doc.pageWidth ||
-          p.dy > doc.pageHeight) {
+          p.dx > doc.widthOf(doc.pages[i]) ||
+          p.dy > doc.heightOf(doc.pages[i])) {
         continue;
       }
       final List<ReportPrimitive> prims = doc.pages[i].primitives;
@@ -375,9 +413,9 @@ class RenderReportPreview extends RenderBox {
       canvas.restore();
       return;
     }
-    final double pw = doc.pageWidth * _zoom;
-    final double ph = doc.pageHeight * _zoom;
     for (int i = 0; i < doc.pages.length; i++) {
+      final double pw = doc.widthOf(doc.pages[i]) * _zoom;
+      final double ph = doc.heightOf(doc.pages[i]) * _zoom;
       final Offset o = _pageOrigin(i);
       if (o.dy > size.height || o.dy + ph < 0) {
         continue;

@@ -38,6 +38,7 @@ class ReportBase {
     this.documents = const <String, Uint8List>{},
     this.subreports = const <String, String>{},
     this.fonts = const <String, ReportFontFiles>{},
+    this.base,
   });
 
   /// [package] as the base stored under [report]. Its unnamed elements get
@@ -55,6 +56,7 @@ class ReportBase {
       documents: package.documents,
       subreports: package.subreports,
       fonts: package.fonts,
+      base: package.base,
     );
   }
 
@@ -79,6 +81,10 @@ class ReportBase {
   /// Fonts of the base report.
   final Map<String, ReportFontFiles> fonts;
 
+  /// The base of the base report, or null. Read from a file, it only has its
+  /// [report] and [xml], which is what its scripts need.
+  final ReportBase? base;
+
   /// [xml] parsed. Shared by every copy of the derived template: do not
   /// change it.
   late final ReportTemplate template = QudsReportXmlParser()
@@ -100,7 +106,8 @@ class ReportBase {
   /// [derived], the report that has [band], is needed for them.
   bool inheritsBand(ReportBand band, {ReportTemplate? derived}) {
     if (band.kind != ReportBandKind.child || derived == null) {
-      return template.bandIn(band.kind, band.section) != null;
+      return template.bandIn(band.kind, band.section, level: band.level) !=
+          null;
     }
     final _BandKey key = _keyOf(derived, band);
     return template.bands.any((ReportBand b) => _keyOf(template, b) == key);
@@ -109,6 +116,29 @@ class ReportBase {
   /// Band of the base report that [element] comes from, or null.
   ReportBand? bandOf(ReportElement element) =>
       _elements[element.name?.toLowerCase()]?.$1;
+
+  /// The script [property] (`beforePrint` or `afterPrint`) that [owner], an
+  /// element or band of [derived], has in the base report, or its report
+  /// script when [owner] is null. Empty when it has none there, and null when
+  /// [owner] is not inherited.
+  String? scriptOf(ReportTemplate derived, Object? owner, String property) {
+    final bool before = property == 'beforePrint';
+    switch (owner) {
+      case null:
+        return template.script;
+      case final ReportElement element:
+        final ReportElement? e = _elements[element.name?.toLowerCase()]?.$2;
+        return e == null ? null : (before ? e.beforePrint : e.afterPrint) ?? '';
+      case final ReportBand band:
+        final _BandKey key = _keyOf(derived, band);
+        for (final ReportBand b in template.bands) {
+          if (_keyOf(template, b) == key) {
+            return (before ? b.beforePrint : b.afterPrint) ?? '';
+          }
+        }
+    }
+    return null;
+  }
 
   /// A copy of the base element that [element] of [derived] comes from, in
   /// the coordinates of [derived]; null when it is not inherited.
@@ -208,7 +238,7 @@ class ReportBase {
 /// );
 /// ```
 ///
-/// Elements are matched by name, bands by kind and section, and variables,
+/// Elements are matched by name, bands by kind, section and group, and variables,
 /// colors, tables and columns by name. Each property is compared on its own:
 /// one that was changed in the derived report keeps its value, and any other
 /// has that of the base. The text, the columns and cells, and the series and
@@ -498,14 +528,16 @@ bool _isData(ReportBandKind kind) =>
 
 typedef _Attrs = Map<String, String>;
 
+/// [group]: level of the headers and footers of groups, 0 for the others.
 /// [child]: 0 for a band of its own, 1 for its first child band, and so on.
-typedef _BandKey = ({ReportBandKind kind, int section, int child});
+typedef _BandKey = ({ReportBandKind kind, int section, int group, int child});
 
 _BandKey _keyOf(ReportTemplate t, ReportBand band) {
   final ReportBand host = t.hostOf(band);
   return (
     kind: host.kind,
     section: host.section,
+    group: host.kind == ReportBandKind.detail ? 0 : host.level,
     child: identical(host, band)
         ? 0
         : t
@@ -532,9 +564,10 @@ class _Node {
 
 /// A data table with its columns.
 class _Table {
-  _Table(this.attrs, this.columns);
+  _Table(this.attrs, this.columns, this.parameters);
 
   final _Attrs attrs;
+  final Map<String, _Attrs> parameters;
   final Map<String, _Attrs> columns;
 }
 
@@ -565,13 +598,21 @@ class _Tree {
             if (d.localName == 'Field') {
               out.fields[_name(d)] = _attrs(d);
             } else {
-              out.tables[_name(d)] = _Table(_attrs(d), <String, _Attrs>{
-                for (final XmlElement c in d.childElements) _name(c): _attrs(c),
-              });
+              Map<String, _Attrs> named(bool params) => <String, _Attrs>{
+                for (final XmlElement c in d.childElements)
+                  if ((c.localName == 'Param') == params) _name(c): _attrs(c),
+              };
+              out.tables[_name(d)] = _Table(
+                _attrs(d),
+                named(false),
+                named(true),
+              );
             }
           }
         case 'Script':
           out.script = _text(part).trim();
+        case 'Pages':
+          out.pages.addAll(t.pages);
         case 'Bands':
           // The writer keeps the order of the bands and of their elements.
           final List<XmlElement> written = <XmlElement>[
@@ -587,6 +628,7 @@ class _Tree {
   }
 
   final _Attrs root = <String, String>{};
+  final List<String> pages = <String>[];
   String script = '';
   final Map<String, _Attrs> settings = <String, _Attrs>{};
   final Map<String, _Attrs> variables = <String, _Attrs>{};
@@ -656,6 +698,8 @@ class _Tree {
     <String>{'pageSize', 'pageWidth', 'pageHeight'},
     <String>{'sortBy', 'sortOrder'},
     <String>{'columns', 'columnWidth', 'columnGap'},
+    <String>{'crossDataSet', 'crossBy', 'crossSortBy'},
+    <String>{'crossLeft', 'crossWidth'},
     <String>{'symbology', 'showText'},
   ];
   static const List<Set<String>> _variableGroups = <Set<String>>[
@@ -727,6 +771,7 @@ class _Tree {
       ..addAll(_mergeAttrs(mine.root, old.root, now.root))
       ..['name'] = mine.root['name'] ?? '';
     out.script = _mergeScript(mine.script, old.script, now.script);
+    out.pages.addAll(_mergePages(mine.pages, old.pages, now.pages));
     for (final String part in <String>{
       ...now.settings.keys,
       ...mine.settings.keys,
@@ -762,6 +807,12 @@ class _Tree {
             n.columns,
             entry,
           ),
+          _mergeNamed(
+            m.parameters,
+            o?.parameters ?? const <String, _Attrs>{},
+            n.parameters,
+            entry,
+          ),
         ),
       ),
     );
@@ -792,7 +843,12 @@ class _Tree {
     // The host of a child band that stays, stays too.
     for (final _BandKey k in keys.toList()) {
       if (k.child > 0) {
-        keys.add((kind: k.kind, section: k.section, child: 0));
+        keys.add((
+          kind: k.kind,
+          section: k.section,
+          group: k.group,
+          child: 0,
+        ));
       }
     }
     final List<_BandKey> order = keys.toList()
@@ -808,6 +864,24 @@ class _Tree {
       }
     }
     return out;
+  }
+
+  /// The order is that of the base, unless [mine] changed the pages: then
+  /// those that are new in the base go last.
+  static List<String> _mergePages(
+    List<String> mine,
+    List<String> old,
+    List<String> now,
+  ) {
+    if (mine.join('\n') == old.join('\n')) {
+      return now;
+    }
+    return <String>[
+      for (final String p in mine)
+        if (now.contains(p) || !old.contains(p)) p,
+      for (final String p in now)
+        if (!old.contains(p) && !mine.contains(p)) p,
+    ];
   }
 
   /// Function by function; the rest of the script counts as one piece.
@@ -902,16 +976,7 @@ class _Tree {
   static int _rank(_BandKey k) =>
       k.child +
       1000 *
-          (k.kind.index +
-              switch (k.kind) {
-                ReportBandKind.reportHeader || ReportBandKind.pageHeader => 0,
-                ReportBandKind.groupHeader ||
-                ReportBandKind.detail ||
-                ReportBandKind.groupFooter => 10 + k.section * 10,
-                ReportBandKind.pageFooter ||
-                ReportBandKind.reportSummary ||
-                ReportBandKind.child => 1 << 30,
-              });
+          ReportTemplate.bandOrder(k.kind, section: k.section, level: k.group);
 
   // -------------------------------------------------------------- writing
 
@@ -935,6 +1000,9 @@ class _Tree {
     }
     for (final _Table t in tables.values) {
       _writeOpen(b, 'Table', t.attrs);
+      for (final _Attrs p in t.parameters.values) {
+        empty('Param', p);
+      }
       for (final _Attrs c in t.columns.values) {
         empty('Column', c);
       }
@@ -943,6 +1011,13 @@ class _Tree {
     b.write('</DataSchema>');
     if (script.isNotEmpty) {
       b.write('<Script>${encodeXmlText(script)}</Script>');
+    }
+    if (pages.isNotEmpty) {
+      b.write('<Pages>');
+      for (final String p in pages) {
+        empty('Page', <String, String>{'template': p});
+      }
+      b.write('</Pages>');
     }
     b.write('<Bands>');
     int? section;

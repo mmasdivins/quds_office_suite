@@ -333,6 +333,14 @@ void main() {
       List<String> kinds() => <String>[
         for (final ReportBand b in c.template.bands) b.kind.name,
       ];
+      await tester.scrollUntilVisible(
+        find.text('Child'),
+        60,
+        scrollable: find.descendant(
+          of: find.byType(ReportFieldPanel),
+          matching: find.byType(Scrollable),
+        ),
+      );
       await drag(
         tester,
         tester.getCenter(find.text('Child')),

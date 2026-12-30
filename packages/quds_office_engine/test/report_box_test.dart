@@ -238,6 +238,67 @@ void main() {
     });
   });
 
+  test('number patterns can have optional decimals', () {
+    const ReportFormatter f = ReportFormatter(
+      defaults: ReportFormatDefaults(decimalSeparator: ',', groupSeparator: '.'),
+    );
+    String format(num value, String pattern) =>
+        f.format(ReportNumber(value), pattern);
+    expect(format(939.46, '#,##0.00##'), '939,46');
+    expect(format(1939.4, '#,##0.00##'), '1.939,40');
+    expect(format(0.12345, '#,##0.00##'), '0,1235');
+    expect(format(-5, '#,##0.00##'), '-5,00');
+    expect(format(5, '#,##0.##'), '5');
+    expect(format(5.5, '#,##0.##'), '5,5');
+    expect(format(100, '#,##0'), '100');
+    expect(format(1234.5, '#,##0.00'), '1.234,50');
+    expect(format(7, '000.0#'), '007,0');
+  });
+
+  test('FORMAT takes the number of decimals from the data', () {
+    final ReportDocumentLayout out = print(
+      '<Detail height="6mm" dataSet="Data.lines">'
+      '<Text x="0" y="0" width="90mm" height="5mm">{{FORMAT(item.amount, Data.currency[0].decimals)}}</Text></Detail>',
+      <String, Object?>{
+        'currency': <Map<String, Object?>>[
+          <String, Object?>{'decimals': 2.0},
+        ],
+        'lines': <Map<String, Object?>>[
+          <String, Object?>{'amount': 2574.3},
+          <String, Object?>{'amount': 10000},
+          <String, Object?>{'amount': -0.5},
+        ],
+      },
+    );
+    expect(texts(out), <String>['2,574.30', '10,000.00', '-0.50']);
+    final ReportDocumentLayout whole = print(
+      '<Detail height="6mm"><Text x="0" y="0" width="90mm" height="5mm">{{FORMAT(2574.3, 0)}}</Text></Detail>',
+    );
+    expect(texts(whole), <String>['2,574']);
+  });
+
+  test('the runs of a text keep the spaces between them', () {
+    const String bands =
+        '<Detail height="6mm"><Text x="0" y="0" width="90mm" height="5mm">'
+        '<Run bold="true">Company, S.L.</Run><Run> - Street, 85</Run>'
+        '<Run>\n  end\n</Run></Text></Detail>';
+    final QudsReportEngine engine = QudsReportEngine.fromXml(report(bands));
+    List<String> runs(ReportTemplate t) => <String>[
+      for (final ReportTextRun r
+          in (t.detail!.elements.single as ReportTextElement).runs)
+        r.text,
+    ];
+    expect(runs(engine.template), <String>[
+      'Company, S.L.',
+      ' - Street, 85',
+      'end',
+    ]);
+    expect(
+      runs(QudsReportXmlParser().parse(engine.toXml()).templateOrThrow),
+      runs(engine.template),
+    );
+  });
+
   test('the new properties are saved, and only when they are set', () {
     final ReportTemplate t = QudsReportXmlParser()
         .parse(

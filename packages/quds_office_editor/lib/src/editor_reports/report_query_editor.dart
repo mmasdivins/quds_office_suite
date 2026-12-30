@@ -97,6 +97,8 @@ class _ReportQueryEditorState extends State<ReportQueryEditor> {
   late String _connection = _firstConnection();
   late final FocusNode _focus = FocusNode(onKeyEvent: _onKey);
   final ScrollController _across = ScrollController();
+  /// Table that the query runs for each row of; null to run once.
+  late String? _forEach = _outerTable();
   final Map<String, _Parameter> _parameters = <String, _Parameter>{};
   final Map<String, _Column> _columns = <String, _Column>{};
 
@@ -122,12 +124,31 @@ class _ReportQueryEditorState extends State<ReportQueryEditor> {
     );
   }
 
+  /// The table around the one that is edited.
+  String? _outerTable() {
+    final ReportDataTable? old = _old;
+    final int dot = old?.name.lastIndexOf('.') ?? -1;
+    return dot > 0 &&
+            _c.engine.isRowQuery(old!, data: _c.mockData)
+        ? old.name.substring(0, dot)
+        : null;
+  }
+
   @override
   void initState() {
     super.initState();
+    _old?.parameters.forEach((String name, String expression) {
+      _parameters[name.toLowerCase()] = _Parameter(name)
+        ..type = ReportVariableType.expression
+        ..value.text = expression;
+    });
     _findParameters();
     _sql.addListener(_typed);
-    if (!_isNew && _sql.text.trim().isNotEmpty && _parameters.isEmpty) {
+    if (!_isNew &&
+        _sql.text.trim().isNotEmpty &&
+        _parameters.values.every(
+          (_Parameter p) => p.type == ReportVariableType.expression,
+        )) {
       unawaited(_run());
     }
   }
@@ -157,21 +178,39 @@ class _ReportQueryEditorState extends State<ReportQueryEditor> {
   List<String> _unknown = const <String>[];
 
   void _findParameters() {
-    _unknown = _c.unknownParameters(_sql.text);
+    final Set<String> unknown = <String>{
+      ..._c.unknownParameters(_sql.text, forEach: _forEach),
+    };
+    _unknown = <String>[
+      for (final String p in ReportSql.parameters(_sql.text))
+        // One with an expression stays, to change it.
+        if (unknown.contains(p) ||
+            _parameters[p.toLowerCase()]?.type ==
+                ReportVariableType.expression)
+          p,
+    ];
     for (final String p in _unknown) {
       _parameters.putIfAbsent(p.toLowerCase(), () => _Parameter(p));
     }
   }
 
+  Map<String, String> _expressions() => <String, String>{
+    for (final String p in _unknown)
+      if (_parameters[p.toLowerCase()] case final _Parameter x
+          when x.type == ReportVariableType.expression)
+        p: x.value.text.trim(),
+  };
+
   List<ReportVariable> _variables() => <ReportVariable>[
     for (final String p in _unknown)
-      ReportVariable(
-        name: p,
-        type: _parameters[p.toLowerCase()]!.type,
-        value: _parameters[p.toLowerCase()]!.value.text.trim(),
-        description: _titleOf(p),
-        prompt: true,
-      ),
+      if (_parameters[p.toLowerCase()]!.type != ReportVariableType.expression)
+        ReportVariable(
+          name: p,
+          type: _parameters[p.toLowerCase()]!.type,
+          value: _parameters[p.toLowerCase()]!.value.text.trim(),
+          description: _titleOf(p),
+          prompt: true,
+        ),
   ];
 
   /// `client_name` as a heading.
@@ -210,6 +249,14 @@ class _ReportQueryEditorState extends State<ReportQueryEditor> {
       }
       values[v.name] = v.literal()?.toDart();
     }
+    final Map<String, String> expressions = _expressions();
+    for (final MapEntry<String, String> e in expressions.entries) {
+      if (e.value.isEmpty) {
+        setState(() => _problem = ':${e.key}  ·  Expression is empty');
+        return false;
+      }
+    }
+    final String? forEach = _forEach;
     setState(() {
       _running = true;
       _problem = null;
@@ -217,7 +264,13 @@ class _ReportQueryEditorState extends State<ReportQueryEditor> {
     ReportSqlResult? result;
     String? problem;
     try {
-      result = await _c.tryQuery(sql, connection: _connection, values: values);
+      result = await _c.tryQuery(
+        sql,
+        connection: _connection,
+        values: values,
+        parameters: expressions,
+        forEach: forEach,
+      );
     } on Object catch (e) {
       problem = e is ReportSqlException ? e.message : '$e';
     }
@@ -283,12 +336,14 @@ class _ReportQueryEditorState extends State<ReportQueryEditor> {
       for (final ({String name, ReportDataType type}) c in result.columns)
         _columns[c.name]!,
     ];
+    final String name = _name.text.trim();
     final bool done = _c.saveQuery(
-      _name.text.trim(),
+      _isNew && _forEach != null ? '$_forEach.$name' : name,
       connection: _connection,
       sql: _sql.text,
       result: result,
       variables: _variables(),
+      parameters: _expressions(),
       columns: <ReportDataColumn>[
         for (final _Column c in columns)
           ReportDataColumn(
@@ -354,6 +409,8 @@ class _ReportQueryEditorState extends State<ReportQueryEditor> {
                     ),
                 ],
               ),
+              if (_forEach != null || (_isNew && _c.rowTables.isNotEmpty))
+                _rowsOf(colors),
               const SizedBox(height: 10),
               Expanded(flex: 2, child: _query(colors)),
               if (_unknown.isNotEmpty) _asked(colors),
@@ -368,6 +425,62 @@ class _ReportQueryEditorState extends State<ReportQueryEditor> {
         ),
       ),
     );
+  }
+
+  /// Whether the query runs once, or for each row of a table, and what it can
+  /// take from that row.
+  Widget _rowsOf(ColorScheme colors) => Padding(
+    padding: const EdgeInsets.only(top: 6),
+    child: Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        Text(_t('For each row of')),
+        if (_isNew)
+          DropdownButton<String>(
+            key: const ValueKey<String>('query rows'),
+            value: _forEach ?? '',
+            items: <DropdownMenuItem<String>>[
+              DropdownMenuItem<String>(
+                value: '',
+                child: Text(_t('None: it runs once')),
+              ),
+              for (final String t in _c.rowTables)
+                DropdownMenuItem<String>(value: t, child: Text(t)),
+            ],
+            onChanged: (String? v) => setState(() {
+              _forEach = v!.isEmpty ? null : v;
+              _result = null;
+              _findParameters();
+            }),
+          )
+        else
+          Text(_forEach!, style: _code),
+        if (_forEach != null) ...<Widget>[
+          const SizedBox(width: 8),
+          Text(_t('Its values:'), style: TextStyle(color: colors.outline)),
+          for (final String c in _c.rowParameters(_forEach!).take(24))
+            ActionChip(
+              key: ValueKey<String>('insert $c'),
+              visualDensity: VisualDensity.compact,
+              label: Text(':$c', style: _code.copyWith(fontSize: 12)),
+              onPressed: () => _insert(':$c'),
+            ),
+        ],
+      ],
+    ),
+  );
+
+  void _insert(String text) {
+    final TextSelection at = _sql.selection.isValid
+        ? _sql.selection
+        : TextSelection.collapsed(offset: _sql.text.length);
+    _sql.value = TextEditingValue(
+      text: _sql.text.replaceRange(at.start, at.end, text),
+      selection: TextSelection.collapsed(offset: at.start + text.length),
+    );
+    _focus.requestFocus();
   }
 
   Widget _query(ColorScheme colors) => TextField(
@@ -429,6 +542,7 @@ class _ReportQueryEditorState extends State<ReportQueryEditor> {
             ReportVariableType.text,
             ReportVariableType.number,
             ReportVariableType.date,
+            ReportVariableType.expression,
           ])
             DropdownMenuItem<ReportVariableType>(
               value: t,
@@ -447,7 +561,7 @@ class _ReportQueryEditorState extends State<ReportQueryEditor> {
       ),
       const SizedBox(width: 8),
       SizedBox(
-        width: 130,
+        width: p.type == ReportVariableType.expression ? 260 : 130,
         child: TextField(
           key: ValueKey<String>('parameter $name'),
           controller: p.value,
@@ -455,7 +569,12 @@ class _ReportQueryEditorState extends State<ReportQueryEditor> {
           decoration: InputDecoration(
             isDense: true,
             border: const OutlineInputBorder(),
-            hintText: p.type == ReportVariableType.date ? 'yyyy-mm-dd' : null,
+            hintText: switch (p.type) {
+              ReportVariableType.date => 'yyyy-mm-dd',
+              ReportVariableType.expression =>
+                _forEach == null ? 'Data.order.number' : 'TRIM(item.code)',
+              _ => null,
+            },
           ),
         ),
       ),

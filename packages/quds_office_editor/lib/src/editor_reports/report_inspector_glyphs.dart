@@ -20,6 +20,7 @@ abstract final class ReportInspectorGlyphs {
     'solid',
     'dashed',
     'dotted',
+    'double',
     'bold',
     'italic',
     'underline',
@@ -133,6 +134,9 @@ abstract final class ReportInspectorGlyphs {
         for (double x = 1.5; x < 15.5; x += 3.2) {
           canvas.drawCircle(Offset(l + x, t + 8), 0.95, fill);
         }
+      case 'double':
+        line(1, 6, 15, 6);
+        line(1, 10, 15, 10);
       case 'bold' || 'italic' || 'underline':
         final TextPainter tp = TextPainter(
           text: TextSpan(

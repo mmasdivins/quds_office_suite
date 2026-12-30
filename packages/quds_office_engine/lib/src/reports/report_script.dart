@@ -20,10 +20,15 @@
 /// // "After print" of the detail band
 /// running += item.total;
 /// ```
+///
+/// In a report that inherits from another one, a script replaces that of the
+/// base for the same element, band, or function. `base()` runs the replaced
+/// one ([ReportScriptRuntime.baseFunction]).
 library;
 
 import 'report_expression.dart';
 import 'report_expression_engine.dart';
+import 'report_inheritance.dart';
 import 'report_template.dart';
 import 'report_units.dart';
 import 'report_value.dart';
@@ -57,7 +62,17 @@ class ReportScriptFunction {
   final String source;
 
   final List<_Stmt> _body;
+
+  late final bool _callsBase = _callsBaseIn(_body);
 }
+
+/// Whether [body] calls [ReportScriptRuntime.baseFunction].
+bool _callsBaseIn(List<_Stmt> body) =>
+    ReportScriptCode._expressionsOf(body).any(
+      ((ReportExpr, int) e) => ReportExpression.functions(
+        e.$1,
+      ).any((String f) => f.toLowerCase() == ReportScriptRuntime.baseFunction),
+    );
 
 /// A parsed script.
 class ReportScriptCode {
@@ -76,6 +91,8 @@ class ReportScriptCode {
   final String main;
 
   final List<_Stmt> _body;
+
+  late final bool _callsBase = _callsBaseIn(_body);
 
   /// Every expression in the script, with its line.
   Iterable<(ReportExpr, int)> get expressions sync* {
@@ -356,6 +373,9 @@ class _ScriptParser {
     if (QudsExpressionEngine.isBuiltIn(name) ||
         ReportScriptRuntime.logFunction == name.toUpperCase()) {
       _fail('"$name" is a function of the reports');
+    }
+    if (name.toLowerCase() == ReportScriptRuntime.baseFunction) {
+      _fail('"$name" is a reserved name');
     }
     _newName(name, _i);
     _i += name.length;
@@ -661,10 +681,97 @@ typedef ReportScriptState = ({
 
 enum _Next { go, stop, leave, exit }
 
+/// What [ReportScriptRuntime.baseFunction] runs in the scripts of a report
+/// that inherits: those that they replaced, over all its bases.
+class _Bases {
+  _Bases(this.template, this._parse);
+
+  final ReportTemplate template;
+
+  /// Reads a script; null when it is wrong.
+  final ReportScriptCode? Function(String source, {required bool functions})
+  _parse;
+
+  /// The base first, then the base of the base.
+  late final List<ReportBase> _levels = <ReportBase>[
+    for (ReportBase? b = template.base; b != null; b = b.base) b,
+  ];
+
+  late final List<ReportScriptCode> _reports = <ReportScriptCode>[
+    for (final ReportBase b in _levels)
+      if (_parse(b.template.script, functions: true)
+          case final ReportScriptCode code)
+        code,
+  ];
+
+  /// The functions of [own], the report script, and those it inherits.
+  Map<String, ReportScriptFunction> functions(
+    ReportScriptCode? own,
+  ) => <String, ReportScriptFunction>{
+    for (final ReportScriptCode code in _reports.reversed) ...code.functions,
+    ...?own?.functions,
+  };
+
+  List<ReportScriptFunction> ofFunction(ReportScriptFunction f) =>
+      _replaced(f.source, <ReportScriptFunction>[
+        for (final ReportScriptCode code in _reports)
+          if (code.functions[f.name.toLowerCase()]
+              case final ReportScriptFunction g)
+            g,
+      ]);
+
+  List<ReportScriptFunction> ofReport(ReportScriptCode own) =>
+      _replaced(own.main, <ReportScriptFunction>[
+        for (final ReportScriptCode code in _reports) _piece(code, code.main),
+      ]);
+
+  /// For the script [source] that [owner], a band or an element, has as
+  /// [property].
+  List<ReportScriptFunction> ofEvent(
+    Object owner,
+    String property,
+    String source,
+  ) => _replaced(source, <ReportScriptFunction>[
+    for (final ReportBase b in _levels)
+      if (b.scriptOf(template, owner, property) case final String s)
+        if (_parse(s, functions: false) case final ReportScriptCode code)
+          _piece(code, s),
+  ]);
+
+  static ReportScriptFunction _piece(ReportScriptCode code, String source) =>
+      ReportScriptFunction._(
+        ReportScriptRuntime.baseFunction,
+        const <String>[],
+        code._body,
+        source,
+      );
+
+  /// [above] without the reports that left the script as it was.
+  static List<ReportScriptFunction> _replaced(
+    String own,
+    List<ReportScriptFunction> above,
+  ) {
+    final List<ReportScriptFunction> out = <ReportScriptFunction>[];
+    String last = own.trim();
+    for (final ReportScriptFunction f in above) {
+      final String source = f.source.trim();
+      if (source != last) {
+        out.add(f);
+      }
+      last = source;
+    }
+    return out;
+  }
+}
+
+/// What [ReportScriptRuntime.baseFunction] runs where it is now, and the
+/// parameters of the function that calls it.
+typedef _Level = ({List<ReportScriptFunction> above, List<String> parameters});
+
 /// A mistake in a script that shows without running it.
 class ReportScriptProblem {
   /// ReportScriptProblem API.
-  const ReportScriptProblem(this.path, this.line, this.message);
+  const ReportScriptProblem(this.path, this.line, this.message, {this.owner});
 
   /// Path of the script, as in [ReportScriptRuntime.of].
   final String path;
@@ -674,6 +781,10 @@ class ReportScriptProblem {
 
   /// message API.
   final String message;
+
+  /// The band or element that has the script; null for the report script.
+  /// Several detail bands have the same [path].
+  final Object? owner;
 
   @override
   String toString() => 'Line $line: $message';
@@ -693,6 +804,21 @@ class _ScriptCheck {
   Set<String> _locals = const <String>{};
   String _path = '';
 
+  late final _Bases _bases = _Bases(template, (
+    String source, {
+    required bool functions,
+  }) {
+    try {
+      return ReportScriptCode.parse(source, allowFunctions: functions);
+    } on ReportScriptException {
+      // The check of the base report tells.
+      return null;
+    }
+  });
+
+  /// What `base()` runs in the script that is checked.
+  List<ReportScriptFunction> _above = const <ReportScriptFunction>[];
+
   /// What `this` is. Null in the report script, where a function is called
   /// by other scripts.
   Object? _self;
@@ -701,12 +827,13 @@ class _ScriptCheck {
 
   static const Set<String> _data = <String>{
     'item', 'row', 'record', 'data', 'system', 'variables', 'vars', 'var', //
-    'group', 'parent',
+    'group', 'parent', 'column',
   };
 
   List<ReportScriptProblem> run() {
     final List<(String, ReportScriptCode, Object?, ReportBand?)> scripts =
         <(String, ReportScriptCode, Object?, ReportBand?)>[];
+    _functions = _bases.functions(null);
     for (final (String path, String source, Object? self, ReportBand? band)
         in ReportScriptRuntime.withOwners(template)) {
       try {
@@ -716,11 +843,11 @@ class _ScriptCheck {
         );
         scripts.add((path, code, self, band));
         if (band == null) {
-          _functions = code.functions;
-          _globals = _declared(code._body);
+          _functions = _bases.functions(code);
+          _globals = _declaredWithBase(code._body, _bases.ofReport(code));
         }
       } on ReportScriptException catch (e) {
-        out.add(ReportScriptProblem(path, e.line, e.message));
+        out.add(ReportScriptProblem(path, e.line, e.message, owner: self));
       }
     }
     for (final (
@@ -735,6 +862,13 @@ class _ScriptCheck {
       _band = band;
       _inFunction = false;
       _locals = _declared(code._body);
+      _above = band == null
+          ? _bases.ofReport(code)
+          : _bases.ofEvent(
+              self!,
+              path.substring(path.lastIndexOf('@') + 1),
+              code.main,
+            );
       _body(code._body);
       _inFunction = true;
       for (final ReportScriptFunction f in code.functions.values) {
@@ -742,6 +876,7 @@ class _ScriptCheck {
           for (final String p in f.parameters) p.toLowerCase(),
           ..._declared(f._body),
         };
+        _above = _bases.ofFunction(f);
         _body(f._body);
       }
     }
@@ -775,12 +910,26 @@ class _ScriptCheck {
         s.name.toLowerCase(),
   };
 
+  /// The variables of the report script [body] and, where it calls
+  /// `base()`, those of the scripts [above] it.
+  static Set<String> _declaredWithBase(
+    List<_Stmt> body,
+    List<ReportScriptFunction> above,
+  ) => <String>{
+    ..._declared(body),
+    if (above.isNotEmpty && _callsBaseIn(body))
+      ..._declaredWithBase(above.first._body, above.sublist(1)),
+  };
+
   void _add(int line, String message) {
     if (!out.any(
       (ReportScriptProblem p) =>
-          p.path == _path && p.line == line && p.message == message,
+          p.path == _path &&
+          identical(p.owner, _self) &&
+          p.line == line &&
+          p.message == message,
     )) {
-      out.add(ReportScriptProblem(_path, line, message));
+      out.add(ReportScriptProblem(_path, line, message, owner: _self));
     }
   }
 
@@ -823,15 +972,22 @@ class _ScriptCheck {
         :final String name,
         :final List<ReportExpr> arguments,
       ):
-        final ReportScriptFunction? f = _functions[name.toLowerCase()];
-        if (f == null) {
+        final bool base =
+            name.toLowerCase() == ReportScriptRuntime.baseFunction;
+        final ReportScriptFunction? f = base
+            ? _above.firstOrNull
+            : _functions[name.toLowerCase()];
+        if (base && (f == null || f.source.trim().isEmpty)) {
+          _add(line, ReportScriptRuntime._nothingAbove(template));
+        } else if (f == null) {
           if (name != ReportScriptRuntime.logFunction && !knowsFunction(name)) {
             _add(line, 'Unknown function $name()');
           }
         } else if (arguments.length > f.parameters.length) {
           _add(
             line,
-            '${f.name}() takes ${f.parameters.length} values, '
+            '${base ? name.toLowerCase() : f.name}() takes '
+            '${f.parameters.length} values, '
             'not ${arguments.length}',
           );
         }
@@ -962,13 +1118,45 @@ class ReportScriptRuntime implements ReportNames {
     required this.warnings,
     this.strict = false,
     this.maxSteps = defaultMaxSteps,
+    this.report,
   });
+
+  /// For another design page of a report: the scripts of the report, whose
+  /// functions and variables this page has too.
+  final ReportScriptRuntime? report;
 
   /// Statements and calls that the scripts of a report may run by default.
   static const int defaultMaxSteps = 5000000;
 
   /// `LOG(value)` adds a message to the warnings of the report.
   static const String logFunction = 'LOG';
+
+  /// `base()` runs the script of the base report that this one replaces: that
+  /// of the same element, band, or function. In a function, `base(values)`
+  /// gives its result; without values, it gets those of the function.
+  static const String baseFunction = 'base';
+
+  static String _nothingAbove(ReportTemplate t) => t.base == null
+      ? 'base() is for reports that inherit from another one'
+      : 'The base report has no script here';
+
+  /// The functions that the scripts and texts of [t] can call: those of its
+  /// report script and of its bases.
+  static Iterable<ReportScriptFunction> functionsOf(ReportTemplate t) {
+    ReportScriptCode? parse(String source, {bool functions = true}) {
+      try {
+        return ReportScriptCode.parse(source, allowFunctions: functions);
+      } on ReportScriptException {
+        return null;
+      }
+    }
+
+    return _Bases(
+      t,
+      (String source, {required bool functions}) =>
+          parse(source, functions: functions),
+    ).functions(parse(t.script)).values;
+  }
 
   static const String _mainName = 'Report script';
   static const int _maxDepth = 64;
@@ -992,15 +1180,38 @@ class ReportScriptRuntime implements ReportNames {
   final Map<String, ReportScriptCode?> _parsed = <String, ReportScriptCode?>{};
   final Map<String, ReportScriptFunction> _functions =
       <String, ReportScriptFunction>{};
-  final _Vars _globals = <String, ReportValue>{};
+  late final _Vars _globals = report?._globals ?? <String, ReportValue>{};
   final List<_Vars?> _frames = <_Vars?>[];
   final Set<String> _reported = <String>{};
   int _steps = 0;
   int _at = 0;
   Object? _self;
+  _Level? _level;
+  late final _Bases _bases = _Bases(
+    template,
+    (String source, {required bool functions}) =>
+        _script(source, 'Script of the base report', functions: functions),
+  );
+
+  /// The design of the bands that [before] copied.
+  final Expando<ReportBand> _designs = Expando<ReportBand>();
 
   /// Band that is printing.
   ReportBand? current;
+
+  /// The column of each element that prints once for each column of the data.
+  Expando<ReportColumnInfo>? columns;
+
+  ReportScope _in(ReportElement e, ReportScope scope) {
+    final ReportColumnInfo? column = columns?[e];
+    return column == null ? scope : scope.copyWith(column: column);
+  }
+
+  /// [printing] takes the place of [band], as returned by [before].
+  void replace(ReportBand band, ReportBand printing) {
+    _designs[printing] = _designs[band] ?? band;
+    current = printing;
+  }
   ReportScriptCode? _main;
   ReportScope _scope = ReportScope(
     data: ReportRecord.empty,
@@ -1068,10 +1279,10 @@ class ReportScriptRuntime implements ReportNames {
   void load() {
     if (_has(template.script)) {
       _main = _script(template.script, _mainName, functions: true);
-      _functions.addAll(
-        _main?.functions ?? const <String, ReportScriptFunction>{},
-      );
     }
+    _functions
+      ..addAll(report?._functions ?? const <String, ReportScriptFunction>{})
+      ..addAll(_bases.functions(_main));
   }
 
   /// Runs the report script.
@@ -1080,7 +1291,15 @@ class ReportScriptRuntime implements ReportNames {
     restore(save(scope), scope);
     final ReportScriptCode? script = _main;
     if (script != null) {
-      _run(script, _mainName, scope, null, null, frame: _globals);
+      _run(
+        script,
+        _mainName,
+        scope,
+        null,
+        null,
+        frame: _globals,
+        above: script._callsBase ? _bases.ofReport(script) : null,
+      );
     }
   }
 
@@ -1088,6 +1307,7 @@ class ReportScriptRuntime implements ReportNames {
   /// print: a copy that the scripts can change.
   ReportBand before(ReportBand design, ReportScope scope) {
     final ReportBand band = _scripted(design) ? design.copy() : design;
+    _designs[band] = design;
     current = band;
     _event(band.beforePrint, 'before', band, band, scope);
     return band;
@@ -1097,7 +1317,7 @@ class ReportScriptRuntime implements ReportNames {
   void beforeElements(ReportBand band, ReportScope scope) {
     for (final ReportElement e in band.elements) {
       if (e is! ReportTableElement) {
-        _event(e.beforePrint, 'before', e, band, scope);
+        _event(e.beforePrint, 'before', e, band, _in(e, scope));
       }
     }
   }
@@ -1107,8 +1327,8 @@ class ReportScriptRuntime implements ReportNames {
     for (final ReportElement e in band.elements) {
       if (e is! ReportTableElement &&
           _has(e.afterPrint) &&
-          _shown(e.visibleWhen, scope)) {
-        _event(e.afterPrint, 'after', e, band, scope);
+          _shown(e.visibleWhen, _in(e, scope))) {
+        _event(e.afterPrint, 'after', e, band, _in(e, scope));
       }
     }
     _event(band.afterPrint, 'after', band, band, scope);
@@ -1205,7 +1425,21 @@ class ReportScriptRuntime implements ReportNames {
     final String where = 'Script of $owner ($when print)';
     final ReportScriptCode? script = _script(source!, where, functions: false);
     if (script != null) {
-      _run(script, where, scope, self, band, frame: <String, ReportValue>{});
+      _run(
+        script,
+        where,
+        scope,
+        self,
+        band,
+        frame: <String, ReportValue>{},
+        above: script._callsBase
+            ? _bases.ofEvent(
+                self is ReportBand ? _designs[self] ?? self : self,
+                '${when}Print',
+                source,
+              )
+            : null,
+      );
     }
   }
 
@@ -1240,11 +1474,15 @@ class ReportScriptRuntime implements ReportNames {
     Object? self,
     ReportBand? band, {
     required _Vars frame,
+    List<ReportScriptFunction>? above,
   }) {
     if (_steps > maxSteps) {
       return;
     }
     _scope = scope;
+    _level = above == null
+        ? null
+        : (above: above, parameters: const <String>[]);
     _self = self;
     final ReportBand? outer = current;
     current = band;
@@ -1258,6 +1496,7 @@ class ReportScriptRuntime implements ReportNames {
     } finally {
       _frames.removeLast();
       _self = null;
+      _level = null;
       current = outer;
     }
   }
@@ -1391,28 +1630,85 @@ class ReportScriptRuntime implements ReportNames {
       );
       return ReportNull.instance;
     }
+    if (name.toLowerCase() == baseFunction) {
+      return _callBase(arguments, scope);
+    }
     final ReportScriptFunction? f = _functions[name.toLowerCase()];
-    if (f == null) {
+    return f == null
+        ? null
+        : _invoke(
+            f,
+            arguments,
+            scope,
+            f._callsBase ? _basesOf(f).ofFunction(f) : null,
+          );
+  }
+
+  _Bases _basesOf(ReportScriptFunction f) =>
+      report != null &&
+          identical(report!._functions[f.name.toLowerCase()], f)
+      ? report!._basesOf(f)
+      : _bases;
+
+  ReportValue? _callBase(List<ReportValue> arguments, ReportScope scope) {
+    final _Level? level = _level;
+    final _Vars? frame = _frames.lastOrNull;
+    if (level == null || frame == null) {
       return null;
     }
+    if (level.above.isEmpty) {
+      throw ReportExpressionException(_nothingAbove(template));
+    }
+    final ReportScriptFunction f = level.above.first;
+    return _invoke(
+      f,
+      arguments.isEmpty
+          ? <ReportValue>[
+              for (final String p in level.parameters.take(f.parameters.length))
+                frame[p.toLowerCase()] ?? ReportNull.instance,
+            ]
+          : arguments,
+      scope,
+      level.above.sublist(1),
+      // The report script of the base declares its variables for all scripts.
+      frame: identical(frame, _globals) ? _globals : null,
+      name: baseFunction,
+    );
+  }
+
+  /// Runs [f]. [above] is what `base()` runs in it.
+  ReportValue _invoke(
+    ReportScriptFunction f,
+    List<ReportValue> arguments,
+    ReportScope scope,
+    List<ReportScriptFunction>? above, {
+    _Vars? frame,
+    String? name,
+  }) {
+    final String called = name ?? f.name;
     if (arguments.length > f.parameters.length) {
       throw ReportExpressionException(
-        '${f.name}() takes ${f.parameters.length} values, '
+        '$called() takes ${f.parameters.length} values, '
         'not ${arguments.length}',
       );
     }
     if (_frames.length >= _maxDepth) {
-      throw ReportExpressionException('${f.name}() calls itself too often');
+      throw ReportExpressionException('$called() calls itself too often');
     }
     final int line = _at;
     final ReportScope outer = _scope;
+    final _Level? level = _level;
     _scope = scope;
-    _frames.add(<String, ReportValue>{
-      for (int i = 0; i < f.parameters.length; i++)
-        f.parameters[i].toLowerCase(): i < arguments.length
-            ? arguments[i]
-            : ReportNull.instance,
-    });
+    _level = above == null ? null : (above: above, parameters: f.parameters);
+    _frames.add(
+      frame ??
+          <String, ReportValue>{
+            for (int i = 0; i < f.parameters.length; i++)
+              f.parameters[i].toLowerCase(): i < arguments.length
+                  ? arguments[i]
+                  : ReportNull.instance,
+          },
+    );
     try {
       _result = ReportNull.instance;
       final _Next next = _block(f._body);
@@ -1421,16 +1717,17 @@ class ReportScriptRuntime implements ReportNames {
       return next == _Next.exit ? result : ReportNull.instance;
     } on ReportScriptException catch (e) {
       throw ReportExpressionException(
-        '${e.message} (${f.name}(), line ${e.line})',
+        '${e.message} ($called(), line ${e.line})',
       );
     } on ReportExpressionException catch (e) {
       if (e.message.contains('(), line ')) {
         rethrow;
       }
-      throw ReportExpressionException('${e.message} (${f.name}(), line $_at)');
+      throw ReportExpressionException('${e.message} ($called(), line $_at)');
     } finally {
       _frames.removeLast();
       _scope = outer;
+      _level = level;
       _at = line;
     }
   }
@@ -1443,11 +1740,20 @@ class ReportScriptRuntime implements ReportNames {
     if (key == 'band') {
       return current;
     }
+    // Of the elements that print in each column, the one in this column.
+    final int? column = _scope.column?.index;
+    ReportElement? first;
     for (final ReportElement e
         in current?.elements ?? const <ReportElement>[]) {
       if (e.name?.toLowerCase() == key) {
-        return e;
+        if (column == null || columns?[e]?.index == column) {
+          return e;
+        }
+        first ??= e;
       }
+    }
+    if (first != null) {
+      return first;
     }
     final ReportElement? e = template.elementNamed(name)?.$2;
     if (e != null) {
@@ -1712,6 +2018,7 @@ class ReportScriptRuntime implements ReportNames {
         ),
         'editable' => flag(e.editable, (bool b) => e.editable = b),
         'hidezeros' => flag(e.hideZeros, (bool b) => e.hideZeros = b),
+        'markup' => flag(e.markup, (bool b) => e.markup = b),
         'rotation' => number(
           e.rotation.toDouble(),
           (double d) => e.rotation = reportRotation(d),
@@ -1891,7 +2198,7 @@ class ReportScriptRuntime implements ReportNames {
       'text', 'value', ..._common, 'color', 'background', 'bold', 'italic', //
       'underline', 'fontSize', 'fontFamily', 'format', 'align',
       'verticalAlign', 'borderColor', 'borderWidth', 'editable',
-      'hideZeros', 'rotation',
+      'hideZeros', 'markup', 'rotation',
     ],
     ReportImageElement() || ReportWordElement() => const <String>[
       'source', ..._common, 'background', 'borderColor', 'borderWidth', //

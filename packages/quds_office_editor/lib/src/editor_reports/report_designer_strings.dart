@@ -372,6 +372,19 @@ class ReportDesignerStrings {
   'Ticked when': 'محددة عندما',
   'never': 'أبدًا',
   'Check and run': 'فحص وتشغيل',
+  'Before': 'قبل',
+  'After': 'بعد',
+  'Search bands and elements': 'البحث في الأشرطة والعناصر',
+  'Structure': 'البنية',
+  'The bands and elements of the report, as a tree': 'أشرطة التقرير وعناصره على شكل شجرة',
+  'Inherited from the base report': 'موروث من التقرير الأساسي',
+  'Replaces the script of the base report': 'يحل محل برنامج التقرير الأساسي',
+  'Override': 'تجاوز',
+  'Show that of the base': 'إظهار برنامج الأساس',
+  'Hide that of the base': 'إخفاء برنامج الأساس',
+  'Run the script of the base report': 'تشغيل برنامج التقرير الأساسي',
+  'The base report has no script here': 'ليس للتقرير الأساسي برنامج هنا',
+  'base() is for reports that inherit from another one': 'base() للتقارير التي ترث من تقرير آخر',
   'Only those with a script': 'ذات البرامج النصية فقط',
   'Discard the changes to the scripts?': 'تجاهل تغييرات البرامج النصية؟',
   'Keep editing': 'متابعة التحرير',
@@ -426,6 +439,22 @@ class ReportDesignerStrings {
         'إنشاء الجدول',
     'Put it on the page':
         'ضعه في الصفحة',
+    'For each row of':
+        'لكل صف من',
+    'None: it runs once':
+        'لا شيء: يعمل مرة واحدة',
+    'Its values:':
+        'قيمه:',
+    'A list cannot print inside the rows of a table. Print those rows with texts, and then drag the list from Fields':
+        'لا يمكن طباعة قائمة داخل صفوف جدول. اطبع تلك الصفوف بنصوص ثم اسحب القائمة من الحقول',
+    'Print the rows of "{0}" first, and then drag the list from Fields':
+        'اطبع صفوف "{0}" أولاً ثم اسحب القائمة من الحقول',
+    'Parameter :{0} is not a column of the row, nor a variable of the report':
+        'المعامل :{0} ليس عموداً في الصف ولا متغيراً في التقرير',
+    '"{0}" has no rows to run the query for':
+        'لا توجد في "{0}" صفوف لتشغيل الاستعلام لها',
+    'The query would run more than {0} times':
+        'سيعمل الاستعلام أكثر من {0} مرة',
     'Name of the table':
         'اسم الجدول',
     'The query has changed: run it again to see its rows.':
@@ -652,6 +681,36 @@ class ReportDesignerStrings {
     'Print at bottom': 'الطباعة أسفل الصفحة',
     'Column gap': 'المسافة بين الأعمدة',
     'Fill first': 'التعبئة أولًا',
+    'Columns from data':
+        'أعمدة من البيانات',
+    'Columns from':
+        'الأعمدة من',
+    'Zone start':
+        'بداية المنطقة',
+    'Zone width':
+        'عرض المنطقة',
+    'One for each':
+        'عمود لكل قيمة',
+    'Sort columns by':
+        'ترتيب الأعمدة حسب',
+    'Repeat left part':
+        'تكرار الجزء الأول',
+    'Repeat for each column of…':
+        'التكرار لكل عمود من…',
+    'One column for each row of':
+        'عمود لكل صف من',
+    'The columns of the data are not used with a table. Use texts instead':
+        'لا تُستخدم أعمدة البيانات مع جدول. استخدم نصوصًا بدلًا من ذلك',
+    'The columns of the data need the width of the zone that repeats':
+        'تحتاج أعمدة البيانات إلى عرض المنطقة المتكررة',
+    'The zone that repeats does not fit between the margins':
+        'المنطقة المتكررة لا تتسع بين الهوامش',
+    'The columns of the data do not fit between the margins':
+        'أعمدة البيانات لا تتسع بين الهوامش',
+    'The rows print one below the other when the columns come from the data':
+        'تُطبع الصفوف بعضها تحت بعض عندما تأتي الأعمدة من البيانات',
+    'Add a detail band first':
+        'أضف شريط تفاصيل أولًا',
     'across': 'عرضيًا',
     'down': 'إلى الأسفل',
     'Report header': 'رأس التقرير',
@@ -800,6 +859,30 @@ class ReportDesignerStrings {
     'Can shrink': 'ينكمش',
     'Stretch to band': 'تمديد إلى ارتفاع الشريط',
     'Hide zeros': 'إخفاء الأصفار',
+    'Format tags': 'وسوم التنسيق',
+    'Hide repeated': 'إخفاء المكرر',
+    'Print times': 'عدد مرات الطباعة',
+    'Another page or subreport has that name': 'صفحة أو تقرير فرعي آخر له هذا الاسم',
+    'A page name has letters without accents, digits, - and _': 'يتكون اسم الصفحة من حروف بلا علامات وأرقام و - و _',
+    'Add page': 'إضافة صفحة',
+    'Page options': 'خيارات الصفحة',
+    'Duplicate page': 'تكرار الصفحة',
+    'Move page before': 'نقل الصفحة إلى الأمام',
+    'Move page after': 'نقل الصفحة إلى الخلف',
+    'Delete page': 'حذف الصفحة',
+    'Name, size and when it prints': 'الاسم والحجم ومتى تطبع',
+    'Restart page numbers': 'إعادة ترقيم الصفحات',
+    'This page cannot be read': 'لا يمكن قراءة هذه الصفحة',
+    'Add group inside': 'إضافة مجموعة داخلية',
+    'Add titles or group above': 'إضافة عناوين أو مجموعة أعلى',
+    'Group number': 'رقم المجموعة',
+    'This list has too many groups': 'هذه القائمة بها مجموعات كثيرة جدًا',
+    'The groups of the base report cannot be changed': 'لا يمكن تغيير مجموعات التقرير الأساسي',
+    'Endless paper': 'ورق متصل',
+    'Watermark': 'علامة مائية',
+    'Data matrix': 'رمز Data Matrix',
+    'Gs1 data matrix': 'رمز GS1 Data Matrix',
+    'once': 'مرة واحدة',
     'Border left': 'الإطار الأيسر',
     'Border top': 'الإطار العلوي',
     'Border right': 'الإطار الأيمن',
@@ -901,6 +984,7 @@ class ReportDesignerStrings {
     'Solid': 'متصل',
     'Dashed': 'متقطع',
     'Dotted': 'منقط',
+    'Double': 'مزدوج',
     'Rounded rectangle': 'مستطيل بزوايا دائرية',
     'Bar': 'أعمدة',
     'Column chart': 'أعمدة',
@@ -1043,9 +1127,9 @@ class ReportDesignerStrings {
         'صورة. استورد PNG أو JPEG فتُحفظ داخل التقرير.',
     'One row for every record. Bind each column to a field.':
         'صف لكل سجل. اربط كل عمود بحقل.',
-    'A Code 128, Code 39 or EAN-13 barcode from a number or a field.':
-        'باركود Code 128, Code 39, EAN-13 من رقم أو من حقل.',
-    'A square code for a link, a reference, or a field.':
+    'A Code 128, GS1-128, Code 39 or EAN-13 barcode from a number or a field.':
+        'باركود Code 128, GS1-128, Code 39, EAN-13 من رقم أو من حقل.',
+    'A QR code or Data Matrix for a link, a reference, or a field.':
         'رمز مربّع لرابط أو مرجع أو حقل.',
     'A straight rule for separators and underlines.':
         'خط مستقيم للفواصل والتسطير.',

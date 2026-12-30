@@ -41,8 +41,6 @@ class Code128Encoder {
         modules.add(pattern.codeUnitAt(i) == 0x31);
       }
     }
-    modules.add(true);
-    modules.add(true);
     return modules;
   }
 
@@ -291,5 +289,164 @@ class Ean13Encoder {
       sum += d * (i.isEven ? 1 : 3);
     }
     return '${(10 - sum % 10) % 10}';
+  }
+}
+
+/// Encodes GS1-128: a Code 128 whose data are fields with a number in
+/// parentheses, as in `(01)08412345678905(10)LOT7`.
+class Gs1128Encoder {
+  /// Gs1128Encoder API.
+  const Gs1128Encoder();
+
+  /// Digits of the fields that always have the same length, by the first two
+  /// of their number. After any other field, a mark tells that it ended.
+  static const Map<String, int> _fixed = <String, int>{
+    '00': 18, '01': 14, '02': 14, '03': 14, '04': 16, '20': 2, '41': 13, //
+    '11': 6, '12': 6, '13': 6, '14': 6, '15': 6, '16': 6, '17': 6, '18': 6,
+    '19': 6, '31': 6, '32': 6, '33': 6, '34': 6, '35': 6, '36': 6,
+  };
+
+  /// Ends a field in the data that a reader gives.
+  static const String separator = '\x1D';
+
+  static final RegExp _field = RegExp(r'\((\d{2,4})\)([^(]*)');
+
+  /// [data] with the check digit of its codes `(00)`, `(01)` and `(02)` when
+  /// that is the only digit missing.
+  static String normalize(String data) => data.trim().replaceAllMapped(_field, (
+    Match m,
+  ) {
+    final String value = m[2]!.trim();
+    final int? length = const <String, int>{
+      '00': 18,
+      '01': 14,
+      '02': 14,
+    }[m[1]];
+    return '(${m[1]})$value'
+        '${length != null && value.length == length - 1 && _digits(value) ? checkDigit(value) : ''}';
+  });
+
+  /// GS1 check digit of [digits].
+  static int checkDigit(String digits) {
+    var sum = 0;
+    for (int i = 0; i < digits.length; i++) {
+      final int d = digits.codeUnitAt(digits.length - 1 - i) - 48;
+      sum += i.isEven ? d * 3 : d;
+    }
+    return (10 - sum % 10) % 10;
+  }
+
+  static bool _digits(String s) => RegExp(r'^\d+$').hasMatch(s);
+
+  /// What the code holds after its first mark, with [separator] where a field
+  /// of variable length ends. Data without parentheses are taken as they are.
+  static String content(String data) {
+    final String all = normalize(data);
+    if (!all.startsWith('(')) {
+      return all;
+    }
+    final StringBuffer out = StringBuffer();
+    var at = 0;
+    var open = false;
+    for (final RegExpMatch m in _field.allMatches(all)) {
+      if (m.start != at) {
+        break;
+      }
+      at = m.end;
+      final String id = m[1]!;
+      final String value = m[2]!;
+      final int? length = _fixed[id.substring(0, 2)];
+      if (value.isEmpty) {
+        throw ArgumentError.value(data, 'data', 'Field ($id) is empty');
+      }
+      if (length != null && (value.length != length || !_digits(value))) {
+        throw ArgumentError.value(
+          data,
+          'data',
+          'Field ($id) needs $length digits',
+        );
+      }
+      if (open) {
+        out.write(separator);
+      }
+      out.write('$id$value');
+      open = length == null;
+    }
+    if (at != all.length) {
+      throw ArgumentError.value(
+        data,
+        'data',
+        'GS1 codes need fields such as (01)08412345678905',
+      );
+    }
+    return out.toString();
+  }
+
+  /// Values of the symbols of [data], from the start to the last character.
+  static List<int> values(String data) {
+    const int toC = 99;
+    const int toB = 100;
+    const int mark = 102;
+    final String s = content(data);
+    int run(int from) {
+      var n = 0;
+      while (from + n < s.length &&
+          s.codeUnitAt(from + n) >= 48 &&
+          s.codeUnitAt(from + n) <= 57) {
+        n++;
+      }
+      return n;
+    }
+
+    var pairs = run(0) >= 4;
+    final List<int> out = <int>[if (pairs) 105 else 104, mark];
+    var i = 0;
+    while (i < s.length) {
+      if (s[i] == separator) {
+        out.add(mark);
+        i++;
+        continue;
+      }
+      final int digits = run(i);
+      if (pairs) {
+        if (digits >= 2) {
+          out.add(int.parse(s.substring(i, i + 2)));
+          i += 2;
+        } else {
+          out.add(toB);
+          pairs = false;
+        }
+        continue;
+      }
+      // Two digits in one symbol, where that is shorter.
+      if (digits.isEven && (digits >= 6 || digits >= 4 && i + digits == s.length)) {
+        out.add(toC);
+        pairs = true;
+        continue;
+      }
+      final int unit = s.codeUnitAt(i);
+      if (unit < 32 || unit > 126) {
+        throw ArgumentError.value(data, 'data', 'GS1-128 has no "${s[i]}"');
+      }
+      out.add(unit - 32);
+      i++;
+    }
+    return out;
+  }
+
+  /// Modules with quiet zones, as [Code128Encoder.encodeWithQuietZone].
+  List<bool> encode(String data, {int quiet = 10}) {
+    final List<int> codes = values(data);
+    var checksum = codes[0];
+    for (int i = 1; i < codes.length; i++) {
+      checksum += codes[i] * i;
+    }
+    return <bool>[
+      for (int i = 0; i < quiet; i++) false,
+      for (final int code in <int>[...codes, checksum % 103, 106])
+        for (final int unit in Code128Encoder._patterns[code].codeUnits)
+          unit == 0x31,
+      for (int i = 0; i < quiet; i++) false,
+    ];
   }
 }

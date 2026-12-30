@@ -4,6 +4,51 @@ All notable changes to `quds_office_engine` are documented here.
 
 ## Unreleased
 
+- Data Matrix barcodes (`dataMatrix`, `gs1DataMatrix`, `DataMatrixEncoder`): square, ECC 200, in the
+  smallest size from 10 to 132 modules. The GS1 one takes the same fields as `gs1128`.
+- `ReportTemplate.watermark`: a text behind the content of each page, from corner to corner unless it
+  has an `angle` or a `fontSize`. `visibleWhen` tells on which pages it prints.
+- A list can have columns that come from the data (`ReportBand.crossDataSet`, `crossLeft`,
+  `crossWidth`): what its bands have in that zone prints once for each row of the list of columns,
+  which expressions and scripts call `Column`. `crossBy` prints one column for each value and
+  `crossSortBy` sorts them. What is after the zone goes to the right of the last column, and the columns
+  that do not fit go to more pages, with the left part again unless `crossRepeat` is false.
+- Excel files of a report without tables have a column where each text starts when six equal ones are
+  not enough. Before, texts that shared a column replaced each other.
+- The query of a list inside the rows of another table (`orders.lines`) runs for each of those rows,
+  which can come from the host or from a query, over any number of levels. `:name` takes a column of
+  the row or of the rows around it. Rows with the same values run it once, and a
+  `ReportSqlBatchConnector` gets up to 200 queries at a time.
+- `ReportDataTable.parameters` (`<Param name="lot" value="TRIM(item.lot)"/>`) gives a parameter of a
+  query the value of an expression, also from the rows of another query.
+- The types and calculated columns of a table also apply to lists inside of rows, where `Parent` is
+  the row around them.
+- A list can have groups inside of groups (`ReportBand.level` on group headers and footers), each with
+  its totals, and `Group.Outer` is the group around the current one. A group header without `groupBy`
+  prints once above all of them, such as column titles.
+- A report can have several design pages (`ReportTemplate.pages`), each with its size, orientation,
+  margins and bands. `visibleWhen` tells which ones print and `resetPageNumbers` numbers one from 1.
+  They share the data, variables, colors and script functions. `ReportPageLayout` has the size of its
+  page, Word files get a section for each design page, and Excel files a sheet.
+- A report text with `markup` gives the format of `<b>`, `<i>`, `<u>` and `<br>` to what is between
+  them, also when they come from the data.
+- Texts with runs are laid out as one paragraph: they wrap between words, keep line breaks, and follow
+  the alignment, vertical alignment and direction of the text.
+- `copies` on a detail band prints each row, or a band without data, as many times as an expression
+  gives. `System.CopyNumber` and `System.CopyCount` tell which one it is.
+- `hideRepeated` on a text prints a value once while it is the same as in the row above, and again at
+  the start of each page and group.
+- Reports for paper on a roll (`endless`): one page as tall as what it prints.
+- GS1-128 barcodes (`gs1128`, `Gs1128Encoder`), with the check digit of `(00)`, `(01)` and `(02)`.
+- Double lines (`lineStyle="double"`).
+- `QudsReportEngine.imageLoader` reads the pictures that a report names by their path.
+- **Fixed:** the last bar of Code 128 barcodes was twice as wide as it should be.
+- A script of a report that inherits can run the one it replaces with `base()`: that of the same
+  element or band, the report script, or, with its result, a function. It works over any number of
+  levels. Functions of the base that a report script leaves out are still there.
+- Number patterns take optional decimals (`#,##0.00##` prints from 2 to 4), and the runs of a
+  report text keep the spaces between them.
+- `FORMAT(value, 2)` takes the number of decimals, which can come from the data.
 - Report texts and barcodes can be turned (`rotation`: 90 reads upwards, 180, or 270 downwards) in
   the preview, PDF files and pictures. Text turned by a quarter wraps at the height of its box and is
   left out of Word files; Excel files have it straight.

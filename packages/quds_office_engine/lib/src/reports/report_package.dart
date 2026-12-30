@@ -312,7 +312,22 @@ class ReportPackage {
       documents: inherited('documents', documents),
       subreports: inherited('subreports', subreports),
       fonts: inherited('fonts', fonts),
+      base: _above(info?['bases'], 0),
     );
+  }
+
+  /// The bases of the base report, from [from] on in [list].
+  static ReportBase? _above(Object? list, int from) {
+    if (list is! List<Object?> || from >= list.length) {
+      return null;
+    }
+    if (list[from] case {
+      'report': final String report,
+      'layout': final String xml,
+    } when QudsReportXmlParser().parse(xml).readable) {
+      return ReportBase(report: report, xml: xml, base: _above(list, from + 1));
+    }
+    throw const ReportPackageException('$baseEntry is damaged');
   }
 
   /// Layout entry name.
@@ -561,6 +576,11 @@ class ReportPackage {
               'documents': ReportBase.unchanged(documents, parent.documents),
               'subreports': ReportBase.unchanged(subreports, parent.subreports),
               'fonts': ReportBase.unchanged(fonts, parent.fonts),
+              if (parent.base != null)
+                'bases': <Object?>[
+                  for (ReportBase? b = parent.base; b != null; b = b.base)
+                    <String, Object?>{'report': b.report, 'layout': b.xml},
+                ],
             }),
           ),
         )

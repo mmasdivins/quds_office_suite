@@ -62,8 +62,11 @@ void main() {
     await open(tester);
     expect(slot('Script'), findsOneWidget);
     expect(slot('Bands/Detail@afterPrint'), findsOneWidget);
+    // What has no script yet is there too, unless asked otherwise.
+    expect(slot(_line), findsOneWidget);
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
     expect(slot(_line), findsNothing);
-
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
     await tester.tap(slot(_line));
@@ -147,6 +150,106 @@ void main() {
     expect(c.template.script, 'var running = 0;');
   });
 
+  testWidgets('finds an element by its name, its text, or its band', (
+    WidgetTester tester,
+  ) async {
+    await open(tester);
+    const String box = 'Bands/Detail/Shape "box"[1]@afterPrint';
+    Future<void> search(String text) async {
+      await tester.enterText(find.byKey(const ValueKey<String>('find')), text);
+      await tester.pump();
+    }
+
+    await search('item.total');
+    expect(slot(_line), findsOneWidget);
+    expect(slot(box), findsNothing);
+    await search('BOX');
+    expect(slot(_line), findsNothing);
+    expect(slot(box), findsOneWidget);
+    await search('detail');
+    expect(slot(_line), findsOneWidget);
+    expect(slot(box), findsOneWidget);
+    await search('');
+    // A band can be closed.
+    await tester.tap(find.byIcon(Icons.expand_more).first);
+    await tester.pump();
+    expect(slot(_line), findsNothing);
+    expect(slot('Bands/Detail@beforePrint'), findsOneWidget);
+  });
+
+  testWidgets('bands of the same kind have scripts of their own', (
+    WidgetTester tester,
+  ) async {
+    c.loadXml('''
+<QudsReport name="R"><Bands>
+  <Section><Detail height="10mm" beforePrint="LOG(1);"/></Section>
+  <Section><Detail dataSet="items" height="10mm" beforePrint="this.colr = 1;"/></Section>
+</Bands></QudsReport>''');
+    await open(tester);
+    final String second = ReportScriptSlot.of(
+      c.template,
+    ).where((ReportScriptSlot s) => s.property == 'beforePrint').last.key;
+    // The mistake opens the band that has it.
+    await tester.tap(find.text('"this" has no property "colr"'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(code()).controller!.text, 'this.colr = 1;');
+    await tester.enterText(code(), 'LOG(2);');
+    await tester.tap(slot('Bands/Detail@beforePrint'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(code()).controller!.text, 'LOG(1);');
+    await tester.tap(slot(second));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(c.template.bands.map((ReportBand b) => b.beforePrint), <String>[
+      'LOG(1);',
+      'LOG(2);',
+    ]);
+  });
+
+  testWidgets('a script of the base is replaced, and can call it', (
+    WidgetTester tester,
+  ) async {
+    c
+      ..select(line().id)
+      ..setProperty('beforePrint', 'this.bold = true;');
+    c.loadDerived(c.toPackage(), report: 'base');
+    c.select(line().id);
+    await open(tester);
+    expect(find.text('Inherited from the base report'), findsOneWidget);
+    await tester.tap(find.text('Override'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.widget<TextField>(code()).controller!.text, 'base();\n');
+    expect(find.text('Replaces the script of the base report'), findsOneWidget);
+    final Finder above = find.byKey(const ValueKey<String>('base script'));
+    expect(
+      find.descendant(
+        of: above,
+        matching: find.textContaining('this.bold = true;', findRichText: true),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('No mistakes'), findsOneWidget);
+    await tester.tap(find.text('Hide that of the base'));
+    await tester.pump();
+    expect(above, findsNothing);
+
+    await tester.tap(find.text('Reset to base'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Inherited from the base report'), findsOneWidget);
+    await tester.tap(find.text('Override'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(line().beforePrint, 'base();\n');
+
+    // Nothing to replace where the base has no script.
+    await open(tester);
+    await tester.tap(slot('Bands/Detail/Shape "box"[1]@beforePrint'));
+    await tester.pumpAndSettle();
+    expect(find.text('Override'), findsNothing);
+  });
+
   test('the check knows the functions and names of the scripts', () {
     final ReportTemplate draft = c.template.copy();
     final ReportScriptSlot of = ReportScriptSlot.of(
@@ -198,6 +301,8 @@ void main() {
         'Line 1: f() takes 1 values, not 2',
         'Line 1: "x" is not declared; write "var x = …"',
         '"this" has no property "colr"',
+        'The base report has no script here',
+        'base() is for reports that inherit from another one',
       ]) {
         expect(s.diagnostic(text), isNot(text));
         expect(s.diagnostic(text), isNot(contains('Unknown')));

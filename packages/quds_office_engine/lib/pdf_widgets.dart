@@ -26,6 +26,7 @@ export 'src/pdf/widgets/pw_box.dart';
 export 'src/pdf/widgets/pw_chrome.dart';
 export 'src/pdf/widgets/pw_content.dart';
 export 'src/pdf/widgets/pw_core.dart';
+export 'src/pdf/widgets/pw_data_matrix.dart';
 export 'src/pdf/widgets/pw_flutter.dart';
 export 'src/pdf/widgets/pw_layout.dart';
 export 'src/pdf/widgets/pw_media.dart';

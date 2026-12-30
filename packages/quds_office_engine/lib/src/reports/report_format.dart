@@ -82,6 +82,7 @@ class ReportFormatDefaults {
 /// | `words:USD` | English words |
 /// | `upper`, `lower`, `trim` | text case |
 /// | `#,##0.00`, `0.0` | custom numeric pattern |
+/// | `#,##0.00##` | from 2 to 4 decimals, the ones the number has |
 class ReportFormatter {
   /// ReportFormatter API.
   const ReportFormatter({this.defaults = const ReportFormatDefaults()});
@@ -462,11 +463,25 @@ class ReportFormatter {
     final num n = percent ? value * 100 : value;
     final String core = pattern.replaceAll('%', '').trim();
     final int dot = core.indexOf('.');
-    final int decimals = dot < 0 ? 0 : core.length - dot - 1;
+    final String fraction = dot < 0 ? '' : core.substring(dot + 1);
+    final int decimals = fraction.length;
+    // `#` after the point is a decimal that prints only when it has a value.
+    final int fixedDecimals = fraction.lastIndexOf('0') + 1;
     final bool group = core.contains(',');
     final String intSpec = dot < 0 ? core : core.substring(0, dot);
     final int minInt = '0'.allMatches(intSpec).length;
     String body = formatNumber(n, decimals: decimals, group: group);
+    if (fixedDecimals < decimals) {
+      final int from = body.length - decimals;
+      int end = body.length;
+      while (end > from + fixedDecimals && body[end - 1] == '0') {
+        end--;
+      }
+      body = body.substring(
+        0,
+        end == from ? from - defaults.decimalSeparator.length : end,
+      );
+    }
     if (minInt > 1) {
       final bool neg = body.startsWith('-');
       String digits = neg ? body.substring(1) : body;

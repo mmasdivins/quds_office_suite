@@ -91,6 +91,7 @@ class QudsReportEngine {
     Map<String, ReportFunction>? functions,
     Map<String, Object?>? variables,
     this.strict = false,
+    this.imageLoader,
     this.diagnostics = const <ReportDiagnostic>[],
     Map<String, ReportFontFiles>? embeddedFonts,
     ReportData? data,
@@ -116,6 +117,7 @@ class QudsReportEngine {
     Map<String, ReportFunction>? functions,
     Map<String, Object?>? variables,
     bool strict = false,
+    Uint8List? Function(String path)? imageLoader,
   }) {
     final ReportParseResult parsed = QudsReportXmlParser().parse(xml);
     return QudsReportEngine(
@@ -129,6 +131,7 @@ class QudsReportEngine {
       functions: functions,
       variables: variables,
       strict: strict,
+      imageLoader: imageLoader,
       diagnostics: parsed.diagnostics,
     );
   }
@@ -152,6 +155,7 @@ class QudsReportEngine {
     Map<String, ReportFunction>? functions,
     Map<String, Object?>? variables,
     bool strict = false,
+    Uint8List? Function(String path)? imageLoader,
     ReportBaseResolver? baseResolver,
   }) {
     final ReportPackage saved = ReportPackage.decode(bytes);
@@ -174,6 +178,7 @@ class QudsReportEngine {
       functions: functions,
       variables: variables,
       strict: strict,
+      imageLoader: imageLoader,
       diagnostics: <ReportDiagnostic>[
         ...resolution.diagnostics,
         ...parsed.diagnostics,
@@ -218,6 +223,14 @@ class QudsReportEngine {
   /// Throw on expression errors instead of printing `#ERR`.
   final bool strict;
 
+  /// Reads the picture that a source names when it is neither in [images]
+  /// nor in the data: a path such as `C:/drawings/12.png`. Without it, or
+  /// when it gives null, the picture is left out with a warning.
+  ///
+  /// The path can come from the template or the data, so give only pictures,
+  /// and only from where the user may read them.
+  Uint8List? Function(String path)? imageLoader;
+
   /// Parser warnings from [QudsReportEngine.fromXml].
   final List<ReportDiagnostic> diagnostics;
 
@@ -252,17 +265,48 @@ class QudsReportEngine {
   ).encode();
 
   /// Static checks: every placeholder parses and calls known functions.
-  List<ReportDiagnostic> validate() {
+  List<ReportDiagnostic> validate() => <ReportDiagnostic>[
+    ..._validate(template),
+    for (final String name in template.pages) ..._validatePage(name),
+  ];
+
+  /// The path of what is wrong in another design page is `Pages/<name>`.
+  List<ReportDiagnostic> _validatePage(String name) {
+    final ReportTemplate? page = template.pageTemplate(name);
+    if (page == null) {
+      return <ReportDiagnostic>[
+        ReportDiagnostic(
+          ReportDiagnosticSeverity.error,
+          'Pages/$name',
+          'Page "$name" is missing or has errors',
+        ),
+      ];
+    }
+    final bool shared = page.script.trim().isEmpty;
+    if (shared) {
+      page.script = template.script;
+    }
+    return <ReportDiagnostic>[
+      for (final ReportDiagnostic d in _validate(page))
+        // The report itself already tells what is wrong in its script.
+        if (!shared || d.path != 'Script')
+          ReportDiagnostic(
+            d.severity,
+            'Pages/$name',
+            'Page "$name", ${d.path}: ${d.summary}',
+          ),
+    ];
+  }
+
+  List<ReportDiagnostic> _validate(ReportTemplate template) {
     final QudsExpressionEngine engine = expressions;
     final List<ReportDiagnostic> out = <ReportDiagnostic>[];
-    final Set<String> declared = <String>{};
-    if (template.script.trim().isNotEmpty) {
-      try {
-        declared.addAll(ReportScriptCode.parse(template.script).functions.keys);
-      } on ReportScriptException {
-        // The check below reports it.
-      }
-    }
+    final Set<String> declared = <String>{
+      for (final ReportScriptFunction f in ReportScriptRuntime.functionsOf(
+        template,
+      ))
+        f.name.toLowerCase(),
+    };
     for (final ReportScriptProblem p in ReportScriptRuntime.check(
       template,
       knowsFunction: engine.knowsFunction,
@@ -342,6 +386,17 @@ class QudsReportEngine {
           }
       }
     }
+    check(
+      'Settings/Page@visibleWhen',
+      template.visibleWhen,
+      expression: true,
+    );
+    check('Settings/Watermark', template.watermark?.text);
+    check(
+      'Settings/Watermark@visibleWhen',
+      template.watermark?.visibleWhen,
+      expression: true,
+    );
     for (final ReportBand b in template.bands) {
       final String bp = 'Bands/${b.kind.xmlName}';
       if (b.kind == ReportBandKind.detail && b.level > 0) {
@@ -369,11 +424,18 @@ class QudsReportEngine {
       check('$bp@groupBy', b.groupBy, expression: true);
       check('$bp@filter', b.filter, expression: true);
       check('$bp@visibleWhen', b.visibleWhen, expression: true);
-      final String? sortBy = b.sortBy;
-      if (sortBy != null) {
-        for (final ({String source, bool? descending}) key
-            in ReportExpression.sortKeys(sortBy)) {
-          check('$bp@sortBy', key.source, expression: true);
+      check('$bp@copies', b.copies, expression: true);
+      check('$bp@crossDataSet', b.crossDataSet, expression: true);
+      check('$bp@crossBy', b.crossBy, expression: true);
+      for (final (String name, String? sortBy) in <(String, String?)>[
+        ('sortBy', b.sortBy),
+        ('crossSortBy', b.crossSortBy),
+      ]) {
+        if (sortBy != null) {
+          for (final ({String source, bool? descending}) key
+              in ReportExpression.sortKeys(sortBy)) {
+            check('$bp@$name', key.source, expression: true);
+          }
         }
       }
       for (int i = 0; i < b.elements.length; i++) {
@@ -446,6 +508,7 @@ class QudsReportEngine {
           e.key: ReportValue.from(e.value),
       },
       strict: strict,
+      imageLoader: imageLoader,
     );
   }
 
@@ -479,8 +542,15 @@ class QudsReportEngine {
   /// ```
   ///
   /// `:name` in a query takes the value of the report variable `name`, or of
-  /// the single value `Data.name`. Set [variables] first: what scripts change
+  /// the single value `Data.name`, or else of the expression for it in
+  /// [ReportDataTable.parameters]. Set [variables] first: what scripts change
   /// comes too late. A table without connection uses the only one there is.
+  ///
+  /// The query of `orders.lines` runs for each row of `orders`, which can come
+  /// from [data] or from a query, and puts its rows in the `lines` of that row.
+  /// `:name` is then first a column of the row, and of the rows around it. Rows
+  /// with the same values run it once, and a [ReportSqlBatchConnector] gets
+  /// many at a time.
   ///
   /// Throws a [ReportSqlException] with the name of the table when a query
   /// fails, or when it has more than [maxRows] rows, because a report that
@@ -498,33 +568,50 @@ class QudsReportEngine {
     if (!template.dataSchema.tables.any((ReportDataTable t) => t.isQuery)) {
       return out.values;
     }
-    final Map<String, Object?> host = (ReportData(
-      this.data.toMap(),
-    )..merge(out.values)).values;
-    final ReportScope scope = _generator(
-      expressions,
-      clock?.call() ?? DateTime.now(),
-    ).baseScope(_record(host));
-    for (final ReportDataTable table in template.dataSchema.tables) {
-      if (!table.isQuery) {
-        continue;
-      }
+    ReportScope? scope;
+    for (final ReportDataTable table in _queriesInOrder()) {
       try {
-        final ReportSqlResult result = await runQuery(
-          table,
-          connectors,
-          scope: scope,
-          maxRows: maxRows,
-        );
-        if (result.truncated) {
+        final ReportScope values = scope ??= _queryScope(out.values);
+        final bool truncated;
+        final int count;
+        if (_isRowQuery(table, values.data)) {
+          final List<String> path = _path(table.name);
+          _ownList(out.values, path.first);
+          final List<_ListRow> parents = _listRows(out.values, table, values);
+          final ReportRowQueryResult result = await _runForRows(
+            table,
+            connectors,
+            parents,
+            maxRows: maxRows,
+          );
+          for (int i = 0; i < parents.length; i++) {
+            final Map<String, Object?> into = parents[i].into;
+            // Rows with the same values must not share what goes into them.
+            into[_nameIn(into, path.last)] = <Map<String, Object?>>[
+              for (final Map<String, Object?> r in result.byRow[i])
+                Map<String, Object?>.of(r),
+            ];
+          }
+          truncated = result.all.truncated;
+          count = result.all.rows.length;
+        } else {
+          final ReportSqlResult result = await _run(
+            table,
+            connectors,
+            values,
+            maxRows,
+          );
+          out.setTable(table.name, result.rows);
+          truncated = result.truncated;
+          count = result.rows.length;
+        }
+        if (truncated) {
           if (onTruncated == null) {
-            throw ReportSqlException(
-              'The query has more than ${result.rows.length} rows',
-            );
+            throw ReportSqlException('The query has more than $count rows');
           }
           onTruncated(table.name);
         }
-        out.setTable(table.name, result.rows);
+        scope = null;
       } on ReportSqlException catch (e) {
         throw ReportSqlException('${table.name}: ${e.message}');
       }
@@ -532,7 +619,17 @@ class QudsReportEngine {
     return out.values;
   }
 
-  /// Runs the query of [table] alone. See [loadQueries].
+  /// Most times that the query of a list inside another one runs, without
+  /// counting the rows that have the same values.
+  static const int maxRowQueryRuns = 5000;
+
+  /// Most rows of a query that runs for each row, all runs together.
+  static const int maxRowQueryRows = 100000;
+
+  static const int _batch = 200;
+
+  /// Runs the query of [table] alone. See [loadQueries]. One that runs for
+  /// each row of a list gives the rows of all of them.
   Future<ReportSqlResult> runQuery(
     ReportDataTable table,
     Map<String, ReportSqlConnector> connectors, {
@@ -540,6 +637,286 @@ class QudsReportEngine {
     Map<String, Object?>? data,
     int? maxRows,
   }) async {
+    final ReportScope values = scope ?? _queryScope(data);
+    if (scope == null && _isRowQuery(table, values.data)) {
+      return (await runRowQuery(
+        table,
+        connectors,
+        data: data,
+        maxRows: maxRows,
+      )).all;
+    }
+    return _run(table, connectors, values, maxRows);
+  }
+
+  /// Whether the query of [table] runs for each row of a list: a table that
+  /// is declared, or one of [data].
+  bool isRowQuery(ReportDataTable table, {Map<String, Object?>? data}) =>
+      _isRowQuery(table, _record(_hostData(data)));
+
+  /// Runs the query of [table] for each row of the list that it is in, or
+  /// for the first [maxParents]. See [loadQueries].
+  Future<ReportRowQueryResult> runRowQuery(
+    ReportDataTable table,
+    Map<String, ReportSqlConnector> connectors, {
+    Map<String, Object?>? data,
+    int? maxRows,
+    int? maxParents,
+  }) {
+    final Map<String, Object?> all = _hostData(data);
+    final ReportScope scope = _queryScope(data);
+    final List<_ListRow> rows = _listRows(all, table, scope);
+    if (rows.isEmpty) {
+      final List<String> path = _path(table.name);
+      throw ReportSqlException(
+        '"${path.take(path.length - 1).join('.')}" has no rows to run the '
+        'query for',
+      );
+    }
+    return _runForRows(
+      table,
+      connectors,
+      maxParents == null ? rows : rows.take(maxParents).toList(),
+      maxRows: maxRows,
+    );
+  }
+
+  Map<String, Object?> _hostData(Map<String, Object?>? data) =>
+      (ReportData(this.data.toMap())
+            ..merge(data ?? const <String, Object?>{}))
+          .values;
+
+  ReportScope _queryScope(Map<String, Object?>? data) => _generator(
+    expressions,
+    clock?.call() ?? DateTime.now(),
+  ).baseScope(_record(_hostData(data)));
+
+  /// The query tables, each one after those that it takes its values from.
+  List<ReportDataTable> _queriesInOrder() {
+    final List<ReportDataTable> left = <ReportDataTable>[
+      for (final ReportDataTable t in template.dataSchema.tables)
+        if (t.isQuery) t,
+    ];
+    bool uses(ReportDataTable t, ReportDataTable other) {
+      final String name = _path(other.name).join('.').toLowerCase();
+      return '${_path(t.name).join('.').toLowerCase()}.'.startsWith('$name.') ||
+          t.parameters.values.any(
+            (String x) => RegExp(
+              '\\bdata\\s*\\.\\s*${RegExp.escape(name)}\\b',
+              caseSensitive: false,
+            ).hasMatch(x),
+          );
+    }
+
+    final List<ReportDataTable> out = <ReportDataTable>[];
+    while (left.isNotEmpty) {
+      final int next = left.indexWhere(
+        (ReportDataTable t) => !left.any(
+          (ReportDataTable o) => !identical(o, t) && uses(t, o),
+        ),
+      );
+      // Two that need each other run as they are written.
+      out.add(left.removeAt(next < 0 ? 0 : next));
+    }
+    return out;
+  }
+
+  bool _isRowQuery(ReportDataTable table, ReportRecord data) {
+    if (template.dataSchema.parentOf(table.name) != null) {
+      return true;
+    }
+    final List<String> path = _path(table.name);
+    ReportValue? at = data;
+    for (final String s in path.take(path.length - 1)) {
+      if (at is! ReportRecord) {
+        break;
+      }
+      at = at.field(s);
+    }
+    return at is ReportList;
+  }
+
+  static String _nameIn(Map<String, Object?> map, String name) {
+    final String lower = name.toLowerCase();
+    return map.keys.firstWhere(
+      (String k) => k.toLowerCase() == lower,
+      orElse: () => name,
+    );
+  }
+
+  /// Copies [name] of the host data into [out], to put lists into its rows.
+  void _ownList(Map<String, Object?> out, String name) {
+    final String key = _nameIn(out, name);
+    if (out.containsKey(key)) {
+      return;
+    }
+    final Map<String, Object?> host = this.data.values;
+    final String own = _nameIn(host, name);
+    if (host.containsKey(own)) {
+      out[own] = ReportData.copyValue(host[own]);
+    }
+  }
+
+  /// The rows of the list that [table] is in, over any number of levels, each
+  /// with the scope that its query takes its values from.
+  List<_ListRow> _listRows(
+    Map<String, Object?> data,
+    ReportDataTable table,
+    ReportScope scope,
+  ) {
+    final List<String> path = _path(table.name);
+    final QudsExpressionEngine engine = expressions;
+    final List<_ListRow> out = <_ListRow>[];
+    void walk(Object? at, int depth, ReportScope scope) {
+      if (at is List<Object?>) {
+        final String name = path.take(depth).join('.');
+        final ReportDataTable? list = template.dataSchema.table(name);
+        final List<(ReportDataColumn, ReportExpression?)> calculated =
+            list == null
+            ? const <(ReportDataColumn, ReportExpression?)>[]
+            : _calculated(list);
+        for (int i = 0; i < at.length; i++) {
+          ReportValue row = ReportValue.from(at[i]);
+          if (list != null) {
+            row = _row(
+              row,
+              i,
+              list,
+              calculated,
+              engine,
+              scope.row == null ? scope : scope.copyWith(parent: scope),
+            );
+          }
+          walk(
+            at[i],
+            depth,
+            ReportScope(
+              data: scope.data,
+              variables: scope.variables,
+              system: scope.system,
+              row: row,
+              rowIndex: i,
+              datasetPath: name,
+              parent: scope.row == null ? null : scope,
+            ),
+          );
+        }
+      } else if (at is Map<String, Object?>) {
+        if (depth == path.length - 1) {
+          out.add((into: at, scope: scope));
+        } else {
+          walk(at[_nameIn(at, path[depth])], depth + 1, scope);
+        }
+      }
+    }
+
+    walk(data, 0, scope);
+    return out;
+  }
+
+  Future<ReportRowQueryResult> _runForRows(
+    ReportDataTable table,
+    Map<String, ReportSqlConnector> connectors,
+    List<_ListRow> rows, {
+    int? maxRows,
+  }) async {
+    final ReportSqlConnector connector = _connector(table, connectors);
+    final int most = maxRows ?? maxRowQueryRows;
+    // Many rows ask for the same: the product of each line, for one.
+    final Map<String, int> known = <String, int>{};
+    final List<ReportSqlQuery> queries = <ReportSqlQuery>[];
+    final List<int> runOf = <int>[];
+    for (final _ListRow row in rows) {
+      final ReportSqlQuery q = _bind(table, row.scope, maxRows);
+      final String key = <Object?>[
+        q.sql,
+        for (final MapEntry<String, Object?> e in q.parameters.entries)
+          '${e.key}:${e.value.runtimeType}:${'${e.value}'.length}:${e.value}',
+      ].join('|');
+      runOf.add(
+        known.putIfAbsent(key, () {
+          queries.add(q);
+          return queries.length - 1;
+        }),
+      );
+      if (queries.length > maxRowQueryRuns) {
+        throw const ReportSqlException(
+          'The query would run more than $maxRowQueryRuns times',
+        );
+      }
+    }
+    final List<ReportSqlResult> results = <ReportSqlResult>[];
+    var read = 0;
+    var truncated = false;
+    if (connector is ReportSqlBatchConnector) {
+      for (int i = 0; i < queries.length && read <= most; i += _batch) {
+        final List<ReportSqlQuery> some = queries.skip(i).take(_batch).toList();
+        final List<ReportSqlResult> got = await connector.runAll(some);
+        if (got.length != some.length) {
+          throw const ReportSqlException('The connection left out a result');
+        }
+        results.addAll(got);
+        for (final ReportSqlResult r in got) {
+          read += r.rows.length;
+        }
+      }
+    } else {
+      for (int i = 0; i < queries.length && read <= most; i++) {
+        results.add(await connector.run(queries[i]));
+        read += results.last.rows.length;
+      }
+    }
+    if (results.isNotEmpty) {
+      _checkColumns(results.first);
+    }
+    final List<List<Map<String, Object?>>> byRow =
+        <List<Map<String, Object?>>>[];
+    final List<Map<String, Object?>> all = <Map<String, Object?>>[];
+    for (final int run in runOf) {
+      final ReportSqlResult? r = run < results.length ? results[run] : null;
+      List<Map<String, Object?>> found =
+          r?.rows ?? const <Map<String, Object?>>[];
+      if (r == null || r.truncated) {
+        truncated = true;
+      }
+      if (all.length + found.length > most) {
+        truncated = true;
+        found = found.take(most - all.length).toList();
+      }
+      byRow.add(found);
+      all.addAll(found);
+    }
+    return ReportRowQueryResult(
+      all: ReportSqlResult(
+        columns: results.isEmpty
+            ? const <({String name, ReportDataType type})>[]
+            : results.first.columns,
+        rows: all,
+        truncated: truncated,
+      ),
+      byRow: byRow,
+      runs: results.length,
+    );
+  }
+
+  Future<ReportSqlResult> _run(
+    ReportDataTable table,
+    Map<String, ReportSqlConnector> connectors,
+    ReportScope values,
+    int? maxRows,
+  ) async {
+    final ReportSqlConnector connector = _connector(table, connectors);
+    final ReportSqlResult result = await connector.run(
+      _bind(table, values, maxRows),
+    );
+    _checkColumns(result);
+    return result;
+  }
+
+  static ReportSqlConnector _connector(
+    ReportDataTable table,
+    Map<String, ReportSqlConnector> connectors,
+  ) {
     final String? problem = ReportSql.check(table.sql);
     if (problem != null) {
       throw ReportSqlException(problem);
@@ -559,24 +936,46 @@ class QudsReportEngine {
             : 'Unknown connection "${table.connection}"',
       );
     }
-    final ReportScope values =
-        scope ??
-        _generator(
-          expressions,
-          clock?.call() ?? DateTime.now(),
-        ).baseScope(_record(data ?? const <String, Object?>{}));
-    final ReportSqlResult result = await connector.run(
-      ReportSql.bind(table.sql, (String name) {
-        final ReportValue? value =
-            values.variables.field(name) ?? values.data.field(name);
-        if (value == null || value is ReportRecord) {
-          throw ReportSqlException(
-            'Parameter :$name is not a variable of the report',
-          );
+    return connector;
+  }
+
+  ReportSqlQuery _bind(ReportDataTable table, ReportScope scope, int? maxRows) {
+    Object? valueOf(String name) {
+      if (table.parameter(name) case final String source) {
+        try {
+          return expressions
+              .evaluate(ReportExpression.parse(source), scope)
+              .toDart();
+        } on ReportExpressionException catch (e) {
+          throw ReportSqlException('Parameter :$name: $e');
         }
-        return value.toDart();
-      }, maxRows: maxRows),
-    );
+      }
+      // The row, and then the rows around it.
+      for (ReportScope? s = scope; s != null; s = s.parent) {
+        if (s.row case final ReportRecord row) {
+          final ReportValue? v = row.field(name);
+          if (v != null && v is! ReportRecord && v is! ReportList) {
+            return v.toDart();
+          }
+        }
+      }
+      final ReportValue? value =
+          scope.variables.field(name) ?? scope.data.field(name);
+      if (value == null || value is ReportRecord) {
+        throw ReportSqlException(
+          scope.row == null
+              ? 'Parameter :$name is not a variable of the report'
+              : 'Parameter :$name is not a column of the row, nor a variable '
+                    'of the report',
+        );
+      }
+      return value.toDart();
+    }
+
+    return ReportSql.bind(table.sql, valueOf, maxRows: maxRows);
+  }
+
+  static void _checkColumns(ReportSqlResult result) {
     final Set<String> names = <String>{};
     for (final ({String name, ReportDataType type}) c in result.columns) {
       if (!ReportData.isValidName(c.name)) {
@@ -588,7 +987,6 @@ class QudsReportEngine {
         throw ReportSqlException('Column "${c.name}" is there twice');
       }
     }
-    return result;
   }
 
   ReportRecord _prepare(
@@ -624,32 +1022,101 @@ class QudsReportEngine {
     }
     for (final ReportDataTable table in schema.tables) {
       final List<(ReportDataColumn, ReportExpression?)> calculated =
-          <(ReportDataColumn, ReportExpression?)>[];
-      for (final ReportDataColumn c in table.columns) {
-        if (!c.isCalculated) {
-          continue;
-        }
-        try {
-          calculated.add((c, ReportExpression.parse(c.expression!)));
-        } on ReportExpressionException {
-          if (strict) {
-            rethrow;
-          }
-          calculated.add((c, null));
-        }
-      }
-      final ReportScope base = generator.baseScope(out);
-      out = _updateAt(out, _path(table.name), (ReportValue value) {
-        if (value is! ReportList) {
-          return value;
-        }
-        return ReportList(<ReportValue>[
-          for (int i = 0; i < value.items.length; i++)
-            _row(value.items[i], i, table, calculated, engine, base),
-        ]);
-      });
+          _calculated(table);
+      out =
+          _updateRows(out, _path(table.name), generator.baseScope(out), (
+                ReportValue value,
+                ReportScope scope,
+              ) {
+                if (value is! ReportList) {
+                  return value;
+                }
+                return ReportList(<ReportValue>[
+                  for (int i = 0; i < value.items.length; i++)
+                    _row(
+                      value.items[i],
+                      i,
+                      table,
+                      calculated,
+                      engine,
+                      scope,
+                    ),
+                ]);
+              })
+              as ReportRecord;
     }
     return out;
+  }
+
+  List<(ReportDataColumn, ReportExpression?)> _calculated(
+    ReportDataTable table,
+  ) {
+    final List<(ReportDataColumn, ReportExpression?)> out =
+        <(ReportDataColumn, ReportExpression?)>[];
+    for (final ReportDataColumn c in table.columns) {
+      if (!c.isCalculated) {
+        continue;
+      }
+      try {
+        out.add((c, ReportExpression.parse(c.expression!)));
+      } on ReportExpressionException {
+        if (strict) {
+          rethrow;
+        }
+        out.add((c, null));
+      }
+    }
+    return out;
+  }
+
+  /// [value] with what is at [path] replaced by [update], in every row of the
+  /// lists on the way. The scope has those rows as its parents.
+  static ReportValue _updateRows(
+    ReportValue value,
+    List<String> path,
+    ReportScope scope,
+    ReportValue Function(ReportValue value, ReportScope scope) update,
+  ) {
+    if (path.isEmpty) {
+      return update(value, scope);
+    }
+    if (value is ReportRecord) {
+      final String? key = _key(value.fields, path.first);
+      if (key == null) {
+        return value;
+      }
+      final ReportValue current = value.fields[key]!;
+      final ReportValue next = _updateRows(
+        current,
+        path.sublist(1),
+        scope,
+        update,
+      );
+      return identical(next, current)
+          ? value
+          : ReportRecord(<String, ReportValue>{...value.fields, key: next});
+    }
+    if (value is ReportList) {
+      var changed = false;
+      final List<ReportValue> items = <ReportValue>[
+        for (int i = 0; i < value.items.length; i++)
+          () {
+            final ReportValue row = value.items[i];
+            final ReportValue next = _updateRows(
+              row,
+              path,
+              scope.copyWith(
+                parent: scope.copyWith(row: row, rowIndex: i),
+              ),
+              update,
+            );
+            changed = changed || !identical(next, row);
+            return next;
+          }(),
+      ];
+      return changed ? ReportList(items) : value;
+    }
+    return value;
   }
 
   ReportValue _row(
@@ -768,6 +1235,7 @@ class QudsReportEngine {
       fonts: result.fonts,
       flow: result.flow,
       printed: result.printed,
+      parts: result.parts,
       warnings: <String>[
         'No font registered: only WinAnsi Latin text is drawn (Helvetica)',
         ...result.warnings,
@@ -954,3 +1422,6 @@ class QudsReportEngine {
     _named<ReportElement>(name).$2.visibleWhen = visible ? null : 'false';
   }
 }
+
+/// A row of a list, with the scope of what it holds.
+typedef _ListRow = ({Map<String, Object?> into, ReportScope scope});

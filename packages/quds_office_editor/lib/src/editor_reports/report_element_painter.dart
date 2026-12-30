@@ -4,8 +4,6 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/painting.dart';
-import 'package:quds_office_engine/pdf_widgets.dart'
-    show QrEncoder;
 import 'package:quds_office_engine/quds_office_engine.dart';
 
 import 'report_design_layout.dart';
@@ -159,7 +157,7 @@ class ReportElementPainter {
     final TextStyle style = color == null ? base : base.copyWith(color: color);
     final bool rtl = isRtl(t, e.direction, text);
     final String key =
-        '${plain ? 1 : 0}|$width|${e.align.index}|$rtl|${e.wordWrap}|'
+        '${plain ? 1 : 0}|$width|${e.align.index}|$rtl|${e.wordWrap}|${e.markup}|'
         '${style.fontFamily}|${style.fontSize}|${style.fontWeight}|'
         '${style.fontStyle}|${style.decoration}|${style.color}|'
         '${style.height}|$text';
@@ -169,7 +167,9 @@ class ReportElementPainter {
     }
     _trim();
     final TextPainter tp = TextPainter(
-      text: plain ? TextSpan(text: text, style: style) : _spans(text, style),
+      text: plain
+          ? TextSpan(text: text, style: style)
+          : _spans(text, style, markup: e.markup),
       textAlign: _align(e.align),
       textDirection: rtl ? TextDirection.rtl : TextDirection.ltr,
     );
@@ -183,7 +183,24 @@ class ReportElementPainter {
     return tp;
   }
 
-  static TextSpan _spans(String text, TextStyle style) {
+  static TextSpan _spans(String text, TextStyle style, {bool markup = false}) {
+    final List<ReportMarkupPiece>? pieces = markup ? reportMarkup(text) : null;
+    if (pieces != null) {
+      return TextSpan(
+        style: style,
+        children: <InlineSpan>[
+          for (final ReportMarkupPiece p in pieces)
+            _spans(
+              p.text,
+              TextStyle(
+                fontWeight: p.bold ? FontWeight.bold : null,
+                fontStyle: p.italic ? FontStyle.italic : null,
+                decoration: p.underline ? TextDecoration.underline : null,
+              ),
+            ),
+        ],
+      );
+    }
     final List<InlineSpan> children = <InlineSpan>[];
     var at = 0;
     for (final RegExpMatch m in _binding.allMatches(text)) {
@@ -772,14 +789,18 @@ class ReportElementPainter {
     final Paint ink = Paint()
       ..color = Color(t.resolveColor(e.color, ReportColor.black).argb);
     final String data = e.data;
-    if (e.symbology == ReportBarcodeType.qr) {
-      final List<List<bool>>? m = _qr.putIfAbsent(data, () {
+    if (e.symbology.isMatrix) {
+      final List<List<bool>>? m = _qr.putIfAbsent('${e.symbology.name} $data', () {
         if (data.isEmpty) {
           return null;
         }
         try {
-          return const QrEncoder().encode(
-            String.fromCharCodes(utf8.encode(data)),
+          return encodeReportMatrix(
+            e.symbology,
+            e.symbology == ReportBarcodeType.gs1DataMatrix &&
+                    data.contains('{{')
+                ? '(01)08412345678905'
+                : data,
           );
         } on Object {
           return null;
@@ -791,7 +812,7 @@ class ReportElementPainter {
       }
       final int n = m.length;
       final double side = r.width < r.height ? r.width : r.height;
-      final double cell = side / (n + 8);
+      final double cell = side / (n + 2 * e.symbology.quietZone);
       final double ox = r.left + (r.width - cell * n) / 2;
       final double oy = r.top + (r.height - cell * n) / 2;
       for (int y = 0; y < n; y++) {
@@ -824,6 +845,8 @@ class ReportElementPainter {
               ? data
               : e.symbology == ReportBarcodeType.ean13
               ? '123456789012'
+              : e.symbology == ReportBarcodeType.gs1128
+              ? '(01)08412345678905'
               : '12345678',
         );
       } on Object {
@@ -887,9 +910,21 @@ class ReportElementPainter {
     final double sw = e.strokeWidth;
     if (e.kind == ReportShapeKind.line) {
       final (Offset a, Offset b) = layout.lineEnds(r, e);
-      final Path path = Path()
-        ..moveTo(a.dx, a.dy)
-        ..lineTo(b.dx, b.dy);
+      final Path path = Path();
+      if (e.lineStyle == ReportLineStyle.double && (b - a).distance > 0) {
+        // As the generator does it.
+        final Offset along = (b - a) / (b - a).distance * sw;
+        final Offset off = Offset(-along.dy, along.dx);
+        for (final Offset o in <Offset>[-off, off]) {
+          path
+            ..moveTo(a.dx + o.dx, a.dy + o.dy)
+            ..lineTo(b.dx + o.dx, b.dy + o.dy);
+        }
+      } else {
+        path
+          ..moveTo(a.dx, a.dy)
+          ..lineTo(b.dx, b.dy);
+      }
       canvas.drawPath(
         ReportLayoutPainter.dashPath(path, e.lineStyle, sw > 0 ? sw : 0.5),
         ReportLayoutPainter.strokePaint(
@@ -900,18 +935,29 @@ class ReportElementPainter {
       );
       return;
     }
-    final Path path = Path();
-    switch (e.kind) {
-      case ReportShapeKind.ellipse:
-        path.addOval(r);
-      case ReportShapeKind.roundedRectangle:
-        final double radius = e.cornerRadius > 0 ? e.cornerRadius : 4;
-        path.addRRect(RRect.fromRectAndRadius(r, Radius.circular(radius)));
-      case ReportShapeKind.rectangle:
-        path.addRect(r);
-      case ReportShapeKind.line:
-        break;
+    Path outline(double inset) {
+      final Rect box = r.deflate(inset);
+      final Path path = Path();
+      switch (e.kind) {
+        case ReportShapeKind.ellipse:
+          path.addOval(box);
+        case ReportShapeKind.roundedRectangle:
+          final double radius = e.cornerRadius > 0 ? e.cornerRadius : 4;
+          path.addRRect(
+            RRect.fromRectAndRadius(
+              box,
+              Radius.circular(math.max(0, radius - inset)),
+            ),
+          );
+        case ReportShapeKind.rectangle:
+          path.addRect(box);
+        case ReportShapeKind.line:
+          break;
+      }
+      return path;
     }
+
+    final Path path = outline(0);
     final ReportColor fill = t.resolveColor(e.fill, ReportColor.transparent);
     if (fill.alpha > 0) {
       canvas.drawPath(path, Paint()..color = Color(fill.argb));
@@ -921,6 +967,12 @@ class ReportElementPainter {
         ReportLayoutPainter.dashPath(path, e.lineStyle, sw),
         ReportLayoutPainter.strokePaint(stroke, sw, e.lineStyle),
       );
+      if (e.lineStyle == ReportLineStyle.double && r.shortestSide > 4 * sw) {
+        canvas.drawPath(
+          outline(2 * sw),
+          ReportLayoutPainter.strokePaint(stroke, sw, e.lineStyle),
+        );
+      }
     } else {
       _guideOutline(canvas, r);
     }

@@ -23,13 +23,32 @@ class ReportXlsxWriter {
   /// ReportXlsxWriter API.
   const ReportXlsxWriter();
 
-  /// Serializes [layout] as a single-sheet workbook.
+  /// Serializes [layout] as a workbook with one sheet, or one for each
+  /// design page of the report.
   Uint8List write(ReportDocumentLayout layout) {
-    final ReportTemplate t = layout.template;
     final XlsxWorkbookBuilder book = XlsxWorkbookBuilder();
-    final XlsxSheetBuilder sheet = book.addSheet(
-      t.name.isEmpty ? 'Report' : t.name,
-    );
+    final Set<String> names = <String>{};
+    for (final ReportDocumentLayout l in layout.sections) {
+      final String own = l.template.name.trim();
+      final String name = own.isEmpty ? 'Report' : own;
+      final String short = name.length > 27 ? name.substring(0, 27) : name;
+      var free = name;
+      // Excel wants another name for each sheet, of 31 characters at most.
+      for (int i = 2; !names.add(free.toLowerCase()); i++) {
+        free = '$short $i';
+      }
+      _write(book, l, free);
+    }
+    return book.build();
+  }
+
+  void _write(
+    XlsxWorkbookBuilder book,
+    ReportDocumentLayout layout,
+    String name,
+  ) {
+    final ReportTemplate t = layout.template;
+    final XlsxSheetBuilder sheet = book.addSheet(name);
     sheet.rightToLeft = t.isRtl;
     final _Columns columns = _Columns.of(layout);
     for (int c = 0; c < columns.count; c++) {
@@ -54,7 +73,6 @@ class ReportXlsxWriter {
       }
       previous = entry;
     }
-    return book.build();
   }
 
   static String? _bandPlainText(ReportTemplate t, ReportBandKind kind) {
@@ -87,6 +105,8 @@ class _Columns {
   _Columns(this.lefts, this.widths, {required this.rtl});
 
   /// Columns under the first detail table, or six equal content columns.
+  /// When two texts of a row would share one of those six, the columns start
+  /// where the texts do.
   factory _Columns.of(ReportDocumentLayout layout) {
     final ReportTemplate t = layout.template;
     for (final ReportFlowEntry e in layout.flow) {
@@ -109,7 +129,7 @@ class _Columns {
     }
     const int n = 6;
     final double w = t.contentWidth / n;
-    return _Columns(
+    final _Columns equal = _Columns(
       <double>[
         for (int i = 0; i < n; i++)
           t.isRtl
@@ -118,6 +138,72 @@ class _Columns {
       ],
       List<double>.filled(n, w),
       rtl: t.isRtl,
+    );
+    final List<List<ReportFlowText>> rows = <List<ReportFlowText>>[
+      for (final ReportFlowEntry e in layout.flow)
+        if (e is ReportFlowBand)
+          for (final List<ReportFlowText> r in _rows(e))
+            if (r.length > 1) r,
+    ];
+    final bool shared = rows.any(
+      (List<ReportFlowText> r) =>
+          r.map((ReportFlowText i) => equal.span(i.rect).$1).toSet().length <
+          r.length,
+    );
+    return shared ? _fromTexts(rows, rtl: t.isRtl) : equal;
+  }
+
+  /// The texts of [band] by the row that they are in.
+  static List<List<ReportFlowText>> _rows(ReportFlowBand band) {
+    final List<ReportFlowText> texts = <ReportFlowText>[
+      for (final ReportFlowItem i in band.items)
+        if (i is ReportFlowText && i.text.trim().isNotEmpty) i,
+    ]..sort(
+      (ReportFlowText a, ReportFlowText b) =>
+          a.rect.top.compareTo(b.rect.top),
+    );
+    final List<List<ReportFlowText>> out = <List<ReportFlowText>>[];
+    for (final ReportFlowText i in texts) {
+      if (out.isEmpty ||
+          (i.rect.top - out.last.first.rect.top).abs() > _Writer.sameRow) {
+        out.add(<ReportFlowText>[]);
+      }
+      out.last.add(i);
+    }
+    return out;
+  }
+
+  /// A column from where each text of [rows] starts to the next one.
+  static _Columns _fromTexts(
+    List<List<ReportFlowText>> rows, {
+    required bool rtl,
+  }) {
+    // Texts that nearly start together are in the same column.
+    const double near = 3;
+    final List<double> starts = <double>[
+      for (final List<ReportFlowText> r in rows)
+        for (final ReportFlowText i in r) rtl ? -i.rect.right : i.rect.left,
+    ]..sort();
+    final double end = rows
+        .expand((List<ReportFlowText> r) => r)
+        .map((ReportFlowText i) => rtl ? -i.rect.left : i.rect.right)
+        .reduce((double a, double b) => a > b ? a : b);
+    final List<double> edges = <double>[];
+    for (final double s in starts) {
+      if (edges.isEmpty || s > edges.last + near) {
+        edges.add(s);
+      }
+    }
+    edges.add(end > edges.last ? end : edges.last + near);
+    return _Columns(
+      <double>[
+        for (int i = 0; i + 1 < edges.length; i++)
+          rtl ? -edges[i + 1] : edges[i],
+      ],
+      <double>[
+        for (int i = 0; i + 1 < edges.length; i++) edges[i + 1] - edges[i],
+      ],
+      rtl: rtl,
     );
   }
 
@@ -182,6 +268,9 @@ class _Writer {
   final ReportTemplate t;
   int row = 0;
 
+  /// Texts with less than this between their tops are in the same row.
+  static const double sameRow = 3;
+
   void band(ReportFlowBand entry) {
     final List<ReportFlowItem> items =
         <ReportFlowItem>[
@@ -230,7 +319,7 @@ class _Writer {
       final double top = first.rect.top;
       while (i < items.length) {
         final ReportFlowItem item = items[i];
-        if (item is! ReportFlowText || (item.rect.top - top).abs() > 3) {
+        if (item is! ReportFlowText || (item.rect.top - top).abs() > sameRow) {
           break;
         }
         cluster.add(item);
@@ -262,6 +351,12 @@ class _Writer {
       }
       if (cluster.length == 1) {
         to = columns.count - 1;
+      } else if (k + 1 < cluster.length) {
+        // It does not take the place of the next one.
+        final int next = columns.span(cluster[k + 1].rect).$1;
+        if (next > from && to >= next) {
+          to = next - 1;
+        }
       }
       for (int c = from + 1; c <= to; c++) {
         if (used[c]) {

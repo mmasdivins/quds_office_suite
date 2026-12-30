@@ -27,6 +27,8 @@ const Map<String, String> reportDesignerGerman = <String, String>{
   'Bands of the base report cannot be moved': 'Bänder des Basisberichts lassen sich nicht verschieben',
   'This band does not repeat "{0}", so only one value prints': 'Dieses Band wiederholt „{0}“ nicht, daher wird nur ein Wert gedruckt',
   'This table repeats "{0}", not "{1}"': 'Diese Tabelle wiederholt „{0}“, nicht „{1}“',
+  'Structure': 'Struktur',
+  'The bands and elements of the report, as a tree': 'Die Bänder und Elemente des Berichts als Baum',
   'Scripts': 'Skripte',
   'Edit scripts': 'Skripte bearbeiten',
   'See, write, and check the scripts of the report': 'Die Skripte des Berichts sehen, schreiben und prüfen',
@@ -39,6 +41,17 @@ const Map<String, String> reportDesignerGerman = <String, String>{
   'Ticked when': 'Angekreuzt, wenn',
   'never': 'nie',
   'Check and run': 'Prüfen und ausführen',
+  'Before': 'Vorher',
+  'After': 'Nachher',
+  'Search bands and elements': 'Bänder und Elemente suchen',
+  'Inherited from the base report': 'Vom Basisbericht geerbt',
+  'Replaces the script of the base report': 'Ersetzt das Skript des Basisberichts',
+  'Override': 'Überschreiben',
+  'Show that of the base': 'Das der Basis zeigen',
+  'Hide that of the base': 'Das der Basis ausblenden',
+  'Run the script of the base report': 'Das Skript des Basisberichts ausführen',
+  'The base report has no script here': 'Der Basisbericht hat hier kein Skript',
+  'base() is for reports that inherit from another one': 'base() ist für Berichte, die von einem anderen erben',
   'Only those with a script': 'Nur die mit Skript',
   'Discard the changes to the scripts?': 'Änderungen an den Skripten verwerfen?',
   'Keep editing': 'Weiter bearbeiten',
@@ -198,6 +211,36 @@ const Map<String, String> reportDesignerGerman = <String, String>{
   'Print at bottom': 'Am Seitenende drucken',
   'Column gap': 'Spaltenabstand',
   'Fill first': 'Zuerst füllen',
+  'Columns from data':
+      'Spalten aus Daten',
+  'Columns from':
+      'Spalten aus',
+  'Zone start':
+      'Beginn der Zone',
+  'Zone width':
+      'Breite der Zone',
+  'One for each':
+      'Eine für jeden Wert',
+  'Sort columns by':
+      'Spalten sortieren nach',
+  'Repeat left part':
+      'Linken Teil wiederholen',
+  'Repeat for each column of…':
+      'Für jede Spalte wiederholen aus …',
+  'One column for each row of':
+      'Eine Spalte für jede Zeile von',
+  'The columns of the data are not used with a table. Use texts instead':
+      'Die Spalten aus den Daten gelten nicht mit einer Tabelle. Verwenden Sie stattdessen Texte',
+  'The columns of the data need the width of the zone that repeats':
+      'Die Spalten aus den Daten brauchen die Breite der Zone, die sich wiederholt',
+  'The zone that repeats does not fit between the margins':
+      'Die Zone, die sich wiederholt, passt nicht zwischen die Ränder',
+  'The columns of the data do not fit between the margins':
+      'Die Spalten aus den Daten passen nicht zwischen die Ränder',
+  'The rows print one below the other when the columns come from the data':
+      'Die Zeilen werden untereinander gedruckt, wenn die Spalten aus den Daten kommen',
+  'Add a detail band first':
+      'Fügen Sie zuerst ein Detailband hinzu',
   'across': 'quer',
   'down': 'nach unten',
   'Report header': 'Berichtskopf',
@@ -344,6 +387,30 @@ const Map<String, String> reportDesignerGerman = <String, String>{
   'Can shrink': 'Kann schrumpfen',
   'Stretch to band': 'An Bandhöhe anpassen',
   'Hide zeros': 'Nullen ausblenden',
+  'Format tags': 'Formatmarken',
+  'Hide repeated': 'Wiederholtes ausblenden',
+  'Print times': 'Anzahl Drucke',
+  'Another page or subreport has that name': 'Eine andere Seite oder ein Unterbericht hat diesen Namen',
+  'A page name has letters without accents, digits, - and _': 'Ein Seitenname besteht aus Buchstaben ohne Akzente, Ziffern, - und _',
+  'Add page': 'Seite hinzufügen',
+  'Page options': 'Seitenoptionen',
+  'Duplicate page': 'Seite duplizieren',
+  'Move page before': 'Seite nach vorne',
+  'Move page after': 'Seite nach hinten',
+  'Delete page': 'Seite löschen',
+  'Name, size and when it prints': 'Name, Größe und wann sie gedruckt wird',
+  'Restart page numbers': 'Seitenzahlen neu beginnen',
+  'This page cannot be read': 'Diese Seite kann nicht gelesen werden',
+  'Add group inside': 'Gruppe innerhalb hinzufügen',
+  'Add titles or group above': 'Titel oder Gruppe darüber hinzufügen',
+  'Group number': 'Gruppennummer',
+  'This list has too many groups': 'Diese Liste hat zu viele Gruppen',
+  'The groups of the base report cannot be changed': 'Die Gruppen des Basisberichts können nicht geändert werden',
+  'Endless paper': 'Endlospapier',
+  'Watermark': 'Wasserzeichen',
+  'Data matrix': 'Data Matrix',
+  'Gs1 data matrix': 'GS1 Data Matrix',
+  'once': 'einmal',
   'Border left': 'Rahmen links',
   'Border top': 'Rahmen oben',
   'Border right': 'Rahmen rechts',
@@ -443,6 +510,7 @@ const Map<String, String> reportDesignerGerman = <String, String>{
   'Solid': 'Durchgezogen',
   'Dashed': 'Gestrichelt',
   'Dotted': 'Gepunktet',
+  'Double': 'Doppelt',
   'Rounded rectangle': 'Rechteck mit runden Ecken',
   'Bar': 'Säulen',
   'Column chart': 'Säulen',
@@ -584,9 +652,9 @@ const Map<String, String> reportDesignerGerman = <String, String>{
       'Ein Bild. Importieren Sie PNG oder JPEG; es wird im Bericht gespeichert.',
   'One row for every record. Bind each column to a field.':
       'Eine Zeile je Datensatz. Verbinden Sie jede Spalte mit einem Feld.',
-  'A Code 128, Code 39 or EAN-13 barcode from a number or a field.':
-      'Ein Barcode (Code 128, Code 39, EAN-13) aus einer Zahl oder einem Feld.',
-  'A square code for a link, a reference, or a field.':
+  'A Code 128, GS1-128, Code 39 or EAN-13 barcode from a number or a field.':
+      'Ein Barcode (Code 128, GS1-128, Code 39, EAN-13) aus einer Zahl oder einem Feld.',
+  'A QR code or Data Matrix for a link, a reference, or a field.':
       'Ein quadratischer Code für einen Link, ein Zeichen oder ein Feld.',
   'A straight rule for separators and underlines.':
       'Eine gerade Linie zum Trennen und Unterstreichen.',
@@ -1005,6 +1073,22 @@ const Map<String, String> reportDesignerGerman = <String, String>{
       'Tabelle erstellen',
   'Put it on the page':
       'Auf die Seite setzen',
+  'For each row of':
+      'Für jede Zeile von',
+  'None: it runs once':
+      'Keine: wird einmal ausgeführt',
+  'Its values:':
+      'Ihre Werte:',
+  'A list cannot print inside the rows of a table. Print those rows with texts, and then drag the list from Fields':
+      'Eine Liste kann nicht in den Zeilen einer Tabelle gedruckt werden. Drucken Sie diese Zeilen mit Texten und ziehen Sie die Liste dann aus „Felder“',
+  'Print the rows of "{0}" first, and then drag the list from Fields':
+      'Drucken Sie zuerst die Zeilen von „{0}“ und ziehen Sie die Liste dann aus „Felder“',
+  'Parameter :{0} is not a column of the row, nor a variable of the report':
+      'Parameter :{0} ist weder eine Spalte der Zeile noch eine Variable des Berichts',
+  '"{0}" has no rows to run the query for':
+      '„{0}“ hat keine Zeilen, für die die Abfrage laufen könnte',
+  'The query would run more than {0} times':
+      'Die Abfrage würde mehr als {0} Mal laufen',
   'Name of the table':
       'Name der Tabelle',
   'The query has changed: run it again to see its rows.':

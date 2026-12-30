@@ -7,6 +7,13 @@ packages together.
 
 ## Unreleased
 
+- Data Matrix barcodes, also with GS1 fields, and a watermark behind the page.
+- Columns that come from the data (`crossDataSet`, `crossBy`, `crossSortBy`, `crossLeft`,
+  `crossWidth`, `crossRepeat`, `Column`).
+- Queries that run for each row of a list (`orders.lines`), parameters with an expression (`<Param>`)
+  and `ReportSqlBatchConnector`.
+- Groups inside of groups (`<GroupHeader level="1">`, `Group.Outer`), and several design pages
+  (`<Pages>`, `visibleWhen`, `resetPageNumbers`).
 - Reports can inherit from a base report (`ReportInheritance`, `baseResolver`).
 - Reports can have scripts that run while they print (`ReportTemplate.script`, `beforePrint` and
   `afterPrint`).
@@ -20,6 +27,9 @@ packages together.
 - Totals at the bottom of the page (`printAtBottom`).
 - Turned texts and barcodes (`rotation`), texts that leave their band (`overhang`), dates in Catalan,
   Spanish, French and German, and the week of the year (`WEEK`, `WEEKYEAR`).
+- Tags inside a text (`markup`), rows that print several times (`copies`), values that do not repeat
+  (`hideRepeated`), paper on a roll (`endless`), GS1-128 barcodes, double lines and pictures from a
+  path (`imageLoader`).
 - Rows in columns (`columns`), child bands (`<Child>`) and RTF in Word documents.
 - `validate()` also finds wrong properties, elements and variables in the scripts.
 

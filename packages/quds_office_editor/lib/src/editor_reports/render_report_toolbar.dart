@@ -87,6 +87,9 @@ enum ReportToolbarIcon {
   /// A list with an arrow out of it (fields to drag).
   fields,
 
+  /// A tree (bands and elements of the report).
+  structure,
+
   /// Braces with an x (template variables).
   variables,
 
@@ -805,6 +808,13 @@ class RenderReportToolbar extends RenderBox implements MouseTrackerAnnotation {
         line(8, 11, 14, 5);
         line(10, 5, 14, 5);
         line(14, 5, 14, 9);
+      case ReportToolbarIcon.structure:
+        canvas.drawRect(Rect.fromLTWH(l + 1.5, t + 1.5, 5, 3), stroke);
+        line(3.5, 4.5, 3.5, 12.5);
+        line(3.5, 7.5, 8, 7.5);
+        line(3.5, 12.5, 8, 12.5);
+        canvas.drawRect(Rect.fromLTWH(l + 8, t + 6, 6.5, 3), stroke);
+        canvas.drawRect(Rect.fromLTWH(l + 8, t + 11, 6.5, 3), stroke);
       case ReportToolbarIcon.variables:
         canvas.drawPath(
           Path()

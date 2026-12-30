@@ -325,6 +325,9 @@ class _Bindings {
 
   /// Row paths of the band that is read, from its own to the outermost.
   List<String?> _rows = const <String?>[null];
+
+  /// List that gives the columns of the band that is read.
+  String? _columns;
   ReportBand? _band;
 
   static final RegExp _inRow = RegExp(
@@ -351,6 +354,13 @@ class _Bindings {
   void _add(String path) {
     final List<String> parts = path.split('.');
     final bool own = _rowNames.contains(parts.first.toLowerCase());
+    final String? columns = _columns;
+    if (columns != null && parts.first.toLowerCase() == 'column') {
+      if (parts.length > 1) {
+        (nested[columns] ?? rowFields).add(parts[1]);
+      }
+      return;
+    }
     var up = 0;
     while (!own &&
         up < parts.length &&
@@ -429,6 +439,15 @@ class _Bindings {
     return out;
   }
 
+  String? _columnsOf(ReportBand band) {
+    final ReportBand? cross = _t.crossOf(band);
+    if (cross == null) {
+      return null;
+    }
+    final String set = cross.crossDataSet!.trim();
+    return _stripData(_t.rowPath(cross, dataSet: set) ?? set);
+  }
+
   void _collect() {
     for (final ReportBand band in _t.bands) {
       if (band.kind != ReportBandKind.detail) {
@@ -444,8 +463,18 @@ class _Bindings {
       }
     }
     for (final ReportBand band in _t.bands) {
+      final String? columns = _columnsOf(band);
+      // Its own fields, unless they are those of the rows of the report.
+      if (columns != null && datasets.add(columns)) {
+        nested.putIfAbsent(columns, () => <String>{});
+      }
+    }
+    _text(_t.watermark?.text ?? '');
+    _expr(_t.watermark?.visibleWhen);
+    for (final ReportBand band in _t.bands) {
       _band = band;
       _rows = _rowsOf(band);
+      _columns = _columnsOf(band);
       _expr(band.groupBy, groupKey: true);
       _expr(band.filter);
       _expr(band.visibleWhen);
@@ -511,6 +540,22 @@ class _Bindings {
             }
         }
       }
+    }
+    for (final String name in _t.pages) {
+      final ReportTemplate? page = _t.pageTemplate(name);
+      if (page == null || !_open.add(name)) {
+        continue;
+      }
+      final _Bindings own = _Bindings._(page, _open).._collect();
+      _open.remove(name);
+      scalars.addAll(own.scalars);
+      rowFields.addAll(own.rowFields);
+      groupFields.addAll(own.groupFields);
+      datasets.addAll(own.datasets);
+      own.nested.forEach(
+        (String set, Set<String> fields) =>
+            nested.putIfAbsent(set, () => <String>{}).addAll(fields),
+      );
     }
     if (datasets.isEmpty && rowFields.isNotEmpty) {
       datasets.add('items');

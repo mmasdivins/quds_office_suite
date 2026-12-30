@@ -23,6 +23,8 @@ class ReportSystemInfo {
     this.totalPages = 1,
     this.userName = '',
     this.reportName = '',
+    this.copyNumber = 1,
+    this.copyCount = 1,
   });
 
   /// Generation timestamp.
@@ -40,14 +42,27 @@ class ReportSystemInfo {
   /// `System.ReportName`.
   final String reportName;
 
+  /// Which one of the times that a row prints ([ReportBand.copies]), from 1.
+  final int copyNumber;
+
+  /// How many times the row prints.
+  final int copyCount;
+
   /// copyWith API.
-  ReportSystemInfo copyWith({int? pageNumber, int? totalPages}) {
+  ReportSystemInfo copyWith({
+    int? pageNumber,
+    int? totalPages,
+    int? copyNumber,
+    int? copyCount,
+  }) {
     return ReportSystemInfo(
       now: now,
       pageNumber: pageNumber ?? this.pageNumber,
       totalPages: totalPages ?? this.totalPages,
       userName: userName,
       reportName: reportName,
+      copyNumber: copyNumber ?? this.copyNumber,
+      copyCount: copyCount ?? this.copyCount,
     );
   }
 }
@@ -59,7 +74,11 @@ class ReportGroupInfo {
     required this.key,
     required this.rows,
     required this.index,
+    this.outer,
   });
+
+  /// The group that this one is inside of, if any (`Group.Outer`).
+  final ReportGroupInfo? outer;
 
   /// Group key value.
   final ReportValue key;
@@ -69,6 +88,26 @@ class ReportGroupInfo {
 
   /// 0-based group ordinal.
   final int index;
+}
+
+/// Column that is printing, of those that come from the data. See
+/// [ReportBand.crossDataSet].
+class ReportColumnInfo {
+  /// ReportColumnInfo API.
+  const ReportColumnInfo({
+    required this.row,
+    required this.index,
+    required this.count,
+  });
+
+  /// Row of the list of columns (`Column.*`).
+  final ReportValue row;
+
+  /// 0-based index among all the columns.
+  final int index;
+
+  /// How many columns there are.
+  final int count;
 }
 
 /// Names that the scripts of a report add to its expressions. Every method
@@ -91,8 +130,9 @@ abstract interface class ReportNames {
 /// Everything an expression can see.
 ///
 /// Name resolution for a bare identifier: reserved roots (`System`,
-/// `Variables`, `Data`, `Group`, `item`/`row`, and `Parent` in a list that
-/// prints inside another), then the current row's
+/// `Variables`, `Data`, `Group`, `item`/`row`, `Parent` in a list that
+/// prints inside another, and `Column` in a column that comes from the
+/// data), then the current row's
 /// fields, then root data fields, then variables.
 class ReportScope {
   /// ReportScope API.
@@ -108,6 +148,7 @@ class ReportScope {
     this.datasetPath,
     this.overrideDataset = false,
     this.parent,
+    this.column,
   });
 
   /// Names that scripts add.
@@ -145,6 +186,13 @@ class ReportScope {
   /// [ReportBand.level].
   final ReportScope? parent;
 
+  /// Column that prints, if any. A list or a subreport inside sees that of
+  /// what it prints in: see [currentColumn].
+  final ReportColumnInfo? column;
+
+  /// What `Column` stands for.
+  ReportColumnInfo? get currentColumn => column ?? parent?.currentColumn;
+
   /// copyWith API.
   ReportScope copyWith({
     ReportSystemInfo? system,
@@ -155,6 +203,7 @@ class ReportScope {
     String? datasetPath,
     bool? overrideDataset,
     ReportScope? parent,
+    ReportColumnInfo? column,
     bool clearRow = false,
     bool clearGroup = false,
   }) {
@@ -170,6 +219,7 @@ class ReportScope {
       datasetPath: datasetPath ?? this.datasetPath,
       overrideDataset: overrideDataset ?? this.overrideDataset,
       parent: parent ?? this.parent,
+      column: column ?? this.column,
     );
   }
 }
@@ -829,7 +879,7 @@ class QudsExpressionEngine {
       case 'data':
         return scope.data;
       case 'group':
-        return _groupRecord(scope);
+        return _groupRecord(scope.group);
     }
     if (_isRowName(n)) {
       return scope.row ?? ReportNull.instance;
@@ -837,6 +887,12 @@ class QudsExpressionEngine {
     final ReportScope? parent = scope.parent;
     if (parent != null && n == 'parent') {
       return parent.row ?? parent.data;
+    }
+    if (n == 'column') {
+      final ReportColumnInfo? column = scope.currentColumn;
+      if (column != null) {
+        return column.row;
+      }
     }
     final ReportValue? row = scope.row;
     if (row is ReportRecord) {
@@ -869,12 +925,15 @@ class QudsExpressionEngine {
       'RowNumber': ReportNumber(scope.rowIndex + 1),
       'RowIndex': ReportNumber(scope.rowIndex),
       'RowCount': ReportNumber(scope.aggregateRows?.length ?? 0),
+      'CopyNumber': ReportNumber(s.copyNumber),
+      'CopyCount': ReportNumber(s.copyCount),
+      'ColumnNumber': ReportNumber((scope.currentColumn?.index ?? -1) + 1),
+      'ColumnCount': ReportNumber(scope.currentColumn?.count ?? 0),
       'GroupNumber': ReportNumber((scope.group?.index ?? -1) + 1),
     });
   }
 
-  ReportValue _groupRecord(ReportScope scope) {
-    final ReportGroupInfo? g = scope.group;
+  ReportValue _groupRecord(ReportGroupInfo? g) {
     if (g == null) {
       return ReportNull.instance;
     }
@@ -884,6 +943,7 @@ class QudsExpressionEngine {
       'Index': ReportNumber(g.index),
       'Number': ReportNumber(g.index + 1),
       'Rows': ReportList(g.rows),
+      if (g.outer != null) 'Outer': _groupRecord(g.outer),
     });
   }
 
@@ -1111,7 +1171,8 @@ class QudsExpressionEngine {
         return true;
       }
       if (_isReservedRoot(id) ||
-          scope.parent != null && id.toLowerCase() == 'parent') {
+          scope.parent != null && id.toLowerCase() == 'parent' ||
+          id.toLowerCase() == 'column' && scope.currentColumn != null) {
         continue;
       }
       if (scope.data.field(id) == null && scope.variables.field(id) == null) {
@@ -1459,7 +1520,16 @@ class QudsExpressionEngine {
         );
       case 'FORMAT':
         _arity(name, a, 2);
-        return ReportText(formatter.format(a[0], _text(a[1])));
+        final ReportValue spec = a[1];
+        // A number is how many decimals to print, such as those of a currency.
+        return ReportText(
+          formatter.format(
+            a[0],
+            spec is ReportNumber
+                ? 'n${spec.value.round().clamp(0, 12)}'
+                : _text(spec),
+          ),
+        );
     }
     throw ReportExpressionException('Unknown function $name()');
   }
