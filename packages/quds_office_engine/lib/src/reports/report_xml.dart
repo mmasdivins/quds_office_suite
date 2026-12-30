@@ -7,6 +7,8 @@ import 'report_data.dart';
 import 'report_diagnostic_target.dart';
 import 'report_expression.dart';
 import 'report_format.dart';
+import 'report_script.dart';
+import 'report_sql.dart';
 import 'report_template.dart';
 import 'report_units.dart';
 
@@ -421,6 +423,13 @@ class QudsReportXmlParser {
           _readVariables(child);
         case 'DataSchema' || 'Data':
           _readDataSchema(child);
+        case 'Script':
+          t.script =
+              _script(<String>[
+                for (final XmlNode n in child.children)
+                  if (n is XmlText) n.text else if (n is XmlCdata) n.text,
+              ].join(), 'Script', functions: true) ??
+              '';
         case 'Bands':
           sawBands = true;
           _readBands(child);
@@ -540,7 +549,15 @@ class QudsReportXmlParser {
               'thousands',
             ]),
             arabicDigits: _bool(s, const <String>['arabicDigits'], path),
+            language: _attr(s, const <String>['language']),
           );
+          if (!ReportFormatter.languages.containsKey(f.language)) {
+            _warn(
+              path,
+              'Unknown language "${f.language}" for dates: use '
+              '${ReportFormatter.languages.keys.join(', ')}',
+            );
+          }
           t.formats = f;
         case 'Page':
           _readPage(s, path);
@@ -652,7 +669,15 @@ class QudsReportXmlParser {
           final ReportDataTable table = ReportDataTable(
             name: name,
             description: _attr(child, const <String>['description']) ?? '',
+            connection: _attr(child, const <String>['connection'])?.trim() ?? '',
+            sql: _attr(child, const <String>['sql'])?.trim() ?? '',
           );
+          if (table.isQuery) {
+            final String? problem = ReportSql.check(table.sql);
+            if (problem != null) {
+              _error('$path[$name]@sql', problem);
+            }
+          }
           for (final XmlElement c in child.childElements) {
             final String cp = '$path[$name]/${c.localName}';
             if (c.localName != 'Column' && c.localName != 'Field') {
@@ -745,7 +770,9 @@ class QudsReportXmlParser {
       if (kind == null ||
           (kind != ReportBandKind.groupHeader &&
               kind != ReportBandKind.detail &&
-              kind != ReportBandKind.groupFooter)) {
+              kind != ReportBandKind.groupFooter &&
+              (kind != ReportBandKind.child ||
+                  b == section.childElements.first))) {
         _warn('$path/${b.localName}', 'Ignored outside a data section');
         continue;
       }
@@ -771,13 +798,59 @@ class QudsReportXmlParser {
         kind == ReportBandKind.groupHeader ||
         kind == ReportBandKind.detail ||
         kind == ReportBandKind.groupFooter;
-    if (_template.bandIn(kind, data ? section : 0) != null) {
-      _error(path, 'Duplicate ${kind.xmlName} band');
-      return null;
+    final int number;
+    if (kind == ReportBandKind.child) {
+      if (_template.bands.isEmpty) {
+        _error(path, 'A child band goes after the band it prints below');
+        return null;
+      }
+      number = _template.bands.where((ReportBand b) => b.kind == kind).length;
+    } else {
+      number = data ? section : 0;
+      if (_template.bandIn(kind, number) != null) {
+        _error(path, 'Duplicate ${kind.xmlName} band');
+        return null;
+      }
     }
-    final ReportBand band = ReportBand(kind: kind, section: data ? section : 0);
+    final ReportBand band = ReportBand(kind: kind, section: number);
     band.height = _len(b, const <String>['height'], path) ?? 0;
     band.dataSet = _attr(b, const <String>['dataSet', 'dataSource', 'source']);
+    if (kind == ReportBandKind.detail) {
+      final String? level = _attr(b, const <String>['level']);
+      final int? n = level == null ? 0 : int.tryParse(level.trim());
+      if (n == null || n < 0) {
+        _error('$path@level', 'Level must be a whole number');
+      } else {
+        band.level = n;
+      }
+      final double columns = _num(b, const <String>['columns'], path) ?? 1;
+      if (columns < 1 || columns > 50 || columns != columns.roundToDouble()) {
+        _error('$path@columns', 'Columns must be a whole number from 1 to 50');
+      } else {
+        band.columns = columns.round();
+      }
+      final double? width = _len(b, const <String>['columnWidth'], path);
+      if (width != null && width <= 0) {
+        _error('$path@columnWidth', 'Column width must be more than 0');
+      } else {
+        band.columnWidth = width;
+      }
+      final double gap = _len(b, const <String>['columnGap'], path) ?? 0;
+      band.columnGap = gap < 0 ? 0 : gap;
+      final String? order = _attr(b, const <String>['columnOrder']);
+      switch (order?.trim().toLowerCase()) {
+        case null || 'across':
+          break;
+        case 'down':
+          band.columnOrder = ReportColumnOrder.down;
+        default:
+          _warn('$path@columnOrder', 'Unknown order "$order"');
+      }
+    }
+    band.printChildWhenHidden =
+        _bool(b, const <String>['printChildWhenHidden'], path) ?? false;
+    band.printAtBottom =
+        _bool(b, const <String>['printAtBottom'], path) ?? false;
     band.rowHeight = _len(b, const <String>['rowHeight'], path);
     band.groupBy = _expr(
       _attr(b, const <String>['groupBy', 'group']),
@@ -821,6 +894,15 @@ class QudsReportXmlParser {
       _attr(b, const <String>['visibleWhen', 'visible', 'printWhen']),
       '$path@visibleWhen',
     );
+    band
+      ..beforePrint = _script(
+        _attr(b, const <String>['beforePrint']),
+        '$path@beforePrint',
+      )
+      ..afterPrint = _script(
+        _attr(b, const <String>['afterPrint']),
+        '$path@afterPrint',
+      );
     var index = 0;
     for (final XmlElement child in b.childElements) {
       final ReportElement? el = _readElement(
@@ -859,6 +941,20 @@ class QudsReportXmlParser {
       _error(path, e.toString());
     }
     return s;
+  }
+
+  String? _script(String? raw, String path, {bool functions = false}) {
+    if (raw == null || raw.trim().isEmpty) {
+      return null;
+    }
+    final ReportScriptException? problem = ReportScriptCode.check(
+      raw,
+      allowFunctions: functions,
+    );
+    if (problem != null) {
+      _error(path, '$problem');
+    }
+    return raw.trim();
   }
 
   String? _sortSpec(String? raw, String path) {
@@ -927,6 +1023,8 @@ class QudsReportXmlParser {
         type = 'Crosstab';
       case 'Subreport':
         type = 'Subreport';
+      case 'WordDocument':
+        type = 'WordDocument';
       case 'Line':
       case 'Rectangle':
       case 'Ellipse':
@@ -954,6 +1052,7 @@ class QudsReportXmlParser {
       'chart' => _readChart(e, p),
       'crosstab' => _readCrosstab(e, p),
       'subreport' => _readSubreport(e, p),
+      'worddocument' || 'word' => _readWord(e, p),
       _ => null,
     };
     if (el == null) {
@@ -965,6 +1064,15 @@ class QudsReportXmlParser {
       _attr(e, const <String>['visibleWhen', 'visible', 'printWhen']),
       '$p@visibleWhen',
     );
+    el
+      ..beforePrint = _script(
+        _attr(e, const <String>['beforePrint']),
+        '$p@beforePrint',
+      )
+      ..afterPrint = _script(
+        _attr(e, const <String>['afterPrint']),
+        '$p@afterPrint',
+      );
     const Set<String> common = <String>{
       'type',
       'name',
@@ -976,6 +1084,8 @@ class QudsReportXmlParser {
       'visiblewhen',
       'visible',
       'printwhen',
+      'beforeprint',
+      'afterprint',
       'x1',
       'y1',
       'x2',
@@ -1016,15 +1126,21 @@ class QudsReportXmlParser {
       'dir',
       'cangrow',
       'canshrink',
+      'stretch',
       'wordwrap',
       'wrap',
       'format',
+      'hidezeros',
       'padding',
       'bordercolor',
       'borderwidth',
       'border',
+      'bordersides',
       'linespacing',
       'lineheight',
+      'editable',
+      'rotation',
+      'overhang',
     },
     ReportImageElement() => const <String>{
       'src',
@@ -1035,6 +1151,7 @@ class QudsReportXmlParser {
       'bordercolor',
       'borderwidth',
       'border',
+      'bordersides',
       'background',
       'backcolor',
     },
@@ -1051,6 +1168,7 @@ class QudsReportXmlParser {
       'background',
       'backcolor',
       'fontsize',
+      'rotation',
     },
     ReportShapeElement() => const <String>{
       'kind',
@@ -1067,6 +1185,9 @@ class QudsReportXmlParser {
       'radius',
       'linestyle',
       'dash',
+      'stretch',
+      'editable',
+      'checkedwhen',
     },
     ReportTableElement() => const <String>{
       'showgrid',
@@ -1172,6 +1293,18 @@ class QudsReportXmlParser {
       'fontsize',
       'headerbold',
     },
+    ReportWordElement() => const <String>{
+      'src',
+      'source',
+      'cangrow',
+      'canshrink',
+      'padding',
+      'bordercolor',
+      'borderwidth',
+      'border',
+      'background',
+      'backcolor',
+    },
     ReportSubreportElement() => const <String>{
       'template',
       'report',
@@ -1261,8 +1394,10 @@ class QudsReportXmlParser {
         ReportTextDirection.auto;
     t.canGrow = _bool(e, const <String>['canGrow'], path) ?? true;
     t.canShrink = _bool(e, const <String>['canShrink'], path) ?? false;
+    t.stretch = _bool(e, const <String>['stretch'], path) ?? false;
     t.wordWrap = _bool(e, const <String>['wordWrap', 'wrap'], path) ?? true;
     t.format = _attr(e, const <String>['format']);
+    t.hideZeros = _bool(e, const <String>['hideZeros'], path) ?? false;
     t.padding =
         _len(e, const <String>['padding'], path, unit: ReportUnit.pt) ?? 0;
     t.borderColor = _color(e, const <String>['borderColor'], path);
@@ -1274,8 +1409,15 @@ class QudsReportXmlParser {
           unit: ReportUnit.pt,
         ) ??
         (t.borderColor != null ? 0.5 : 0);
+    _readSides(t.borderSides, e, path);
     t.lineSpacing =
         _num(e, const <String>['lineSpacing', 'lineHeight'], path) ?? 1.0;
+    t.editable = _bool(e, const <String>['editable'], path) ?? false;
+    t.rotation = _rotation(e, path);
+    t.overhang = _bool(e, const <String>['overhang'], path) ?? false;
+    if (t.editable && t.rotation != 0) {
+      _warn(path, 'A turned text cannot be filled in; it prints as text');
+    }
     final double size = t.style.fontSize ?? _template.defaultFontSize;
     if (t.height <= 0) {
       t.height = size * 1.45 + t.padding * 2;
@@ -1313,11 +1455,73 @@ class QudsReportXmlParser {
           unit: ReportUnit.pt,
         ) ??
         (img.borderColor != null ? 0.5 : 0);
+    _readSides(img.borderSides, e, path);
     img.background = _color(e, const <String>['background', 'backColor'], path);
     if (img.width <= 0 || img.height <= 0) {
       _error(path, 'Image needs width and height');
     }
     return img;
+  }
+
+  int _rotation(XmlElement e, String path) {
+    final double degrees = _num(e, const <String>['rotation'], path) ?? 0;
+    final int turn = reportRotation(degrees);
+    if (turn != degrees % 360) {
+      _warn(path, 'Rotation can be 0, 90, 180 or 270; using $turn');
+    }
+    return turn;
+  }
+
+  /// `borderSides="left bottom"`, `all` or `none`.
+  void _readSides(Set<ReportBorderSide> sides, XmlElement e, String path) {
+    final String? raw = _attr(e, const <String>['borderSides']);
+    if (raw == null || raw.trim().toLowerCase() == 'all') {
+      return;
+    }
+    sides.clear();
+    for (final String name in raw.trim().split(RegExp(r'[\s,]+'))) {
+      final ReportBorderSide? side = reportEnumByName(
+        ReportBorderSide.values,
+        name,
+      );
+      if (side != null) {
+        sides.add(side);
+      } else if (name.isNotEmpty && name.toLowerCase() != 'none') {
+        _warn(path, 'Unknown border side "$name"');
+      }
+    }
+  }
+
+  ReportWordElement _readWord(XmlElement e, String path) {
+    final ReportWordElement w = ReportWordElement();
+    _readBox(w, e, path);
+    w.source = _attr(e, const <String>['src', 'source']) ?? _content(e);
+    if (w.source.isEmpty) {
+      _warn(path, 'Word document has no source');
+    }
+    _checkTemplate(w.source, path);
+    w
+      ..canGrow = _bool(e, const <String>['canGrow'], path) ?? true
+      ..canShrink = _bool(e, const <String>['canShrink'], path) ?? false
+      ..stretch = _bool(e, const <String>['stretch'], path) ?? false
+      ..padding =
+          _len(e, const <String>['padding'], path, unit: ReportUnit.pt) ?? 0
+      ..borderColor = _color(e, const <String>['borderColor'], path)
+      ..background = _color(e, const <String>['background', 'backColor'], path);
+    w.borderWidth =
+        _len(
+          e,
+          const <String>['borderWidth', 'border'],
+          path,
+          unit: ReportUnit.pt,
+        ) ??
+        (w.borderColor != null ? 0.5 : 0);
+    _readSides(w.borderSides, e, path);
+    if (w.width <= 0) {
+      w.width = _template.remainingWidth(w.x).clamp(10, _template.pageWidth);
+      _warn(path, 'No width; using the remaining line width');
+    }
+    return w;
   }
 
   ReportBarcodeElement _readBarcode(
@@ -1341,6 +1545,7 @@ class QudsReportXmlParser {
             'qr-code': ReportBarcodeType.qr,
             'ean-13': ReportBarcodeType.ean13,
             'ean13': ReportBarcodeType.ean13,
+            'code-39': ReportBarcodeType.code39,
           },
         ) ??
         (forceQr && e.localName == 'QrCode'
@@ -1352,6 +1557,7 @@ class QudsReportXmlParser {
     bc.color = _color(e, const <String>['color', 'foreColor'], path);
     bc.background = _color(e, const <String>['background', 'backColor'], path);
     bc.fontSize = _num(e, const <String>['fontSize'], path) ?? 8;
+    bc.rotation = _rotation(e, path);
     if (bc.width <= 0 || bc.height <= 0) {
       _error(path, 'Barcode needs width and height');
     }
@@ -1435,6 +1641,12 @@ class QudsReportXmlParser {
           unit: ReportUnit.pt,
         ) ??
         (kind == ReportShapeKind.roundedRectangle ? 6 : 0);
+    s.stretch = _bool(e, const <String>['stretch'], path) ?? false;
+    s.editable = _bool(e, const <String>['editable'], path) ?? false;
+    s.checkedWhen = _expr(
+      _attr(e, const <String>['checkedWhen']),
+      '$path@checkedWhen',
+    );
     return s;
   }
 
@@ -1846,6 +2058,7 @@ class QudsReportXmlParser {
           field: field,
           text: field == null ? content : null,
           format: _attr(c, const <String>['format']),
+          hideZeros: _bool(c, const <String>['hideZeros'], cp) ?? false,
           bold: _bool(c, const <String>['bold'], cp),
           italic: _bool(c, const <String>['italic'], cp),
           color: _color(c, const <String>['color', 'foreColor'], cp),
@@ -1904,7 +2117,8 @@ class QudsReportXmlParser {
       ReportBandKind.pageHeader,
       ReportBandKind.pageFooter,
     ]) {
-      fixedBands += t.band(k)?.designHeight ?? 0;
+      final ReportBand? b = t.band(k);
+      fixedBands += b == null ? 0 : t.fullHeight(b);
     }
     final double body = t.pageHeight - t.margins.top - t.margins.bottom;
     if (fixedBands >= body) {
@@ -1913,10 +2127,36 @@ class QudsReportXmlParser {
     for (final ReportBand b in t.bands) {
       final String bp = 'Bands/${b.kind.xmlName}';
       color(b.background, bp);
+      final bool columns = t.usesColumns(b);
+      if (b.columns > 1 && !columns) {
+        _warn(
+          '$bp@columns',
+          (b.dataSet ?? '').trim().isEmpty
+              ? 'Columns need a data set'
+              : 'Columns are not used with a table or a list inside',
+        );
+      } else if (columns &&
+          (t.columnWidthOf(b) + b.columnGap) * b.columns - b.columnGap >
+              t.contentWidth + 0.5) {
+        _warn('$bp@columns', 'The columns do not fit between the margins');
+      }
+      if (b.printAtBottom && !t.printsAtBottom(b)) {
+        _warn(
+          '$bp@printAtBottom',
+          b.kind == ReportBandKind.detail
+              ? 'A band with a table, columns or a list inside does not go to '
+                    'the bottom of the page'
+              : 'This band does not go to the bottom of the page',
+        );
+      }
+      final ReportBand host = t.hostOf(b);
+      final double? columnEdge = t.usesColumns(host)
+          ? t.columnWidthOf(host)
+          : null;
       if (b.dataSet != null && b.kind != ReportBandKind.detail) {
         _warn(bp, 'dataSet is only used on the Detail band');
       }
-      if (b.designHeight > body &&
+      if (t.fullHeight(b) > body &&
           b.kind != ReportBandKind.reportHeader &&
           b.kind != ReportBandKind.reportSummary) {
         _warn(bp, 'Band is taller than the printable page height');
@@ -1925,18 +2165,29 @@ class QudsReportXmlParser {
       for (final ReportElement e in b.elements) {
         final String ep = '$bp/${e.displayName}[$i]';
         i++;
-        if (e.y + e.height > b.height + 0.01 && b.height > 0) {
+        if (!e.overhang &&
+            e.y + e.height > b.height + 0.01 &&
+            b.height > 0) {
           _warn(ep, 'Extends below the band height');
         }
         final double left = t.elementLeft(e.x, e.width);
         if (left + e.width > t.pageWidth + 0.5 || left < -0.5) {
           _warn(ep, 'Extends past the page edge');
+        } else if (columnEdge != null &&
+            (t.mirrored
+                    ? t.pageWidth - t.margins.right - left
+                    : left + e.width - t.margins.left) >
+                columnEdge + 0.5) {
+          _warn(ep, 'Extends past the first column, over the next one');
         }
         switch (e) {
           case ReportTextElement():
             color(e.style.color, ep);
             color(e.background, ep);
             color(e.borderColor, ep);
+          case ReportWordElement():
+            color(e.borderColor, ep);
+            color(e.background, ep);
           case ReportImageElement():
             color(e.borderColor, ep);
             color(e.background, ep);
@@ -2058,6 +2309,7 @@ class QudsReportXmlWriter {
       if (f.groupSeparator != d.groupSeparator)
         'groupSeparator': f.groupSeparator,
       if (f.arabicDigits) 'arabicDigits': 'true',
+      if (f.language != d.language) 'language': f.language,
     };
     if (fmt.isNotEmpty) {
       b.write('$indent$indent<Formats${_attrs(fmt)}/>\n');
@@ -2087,6 +2339,8 @@ class QudsReportXmlWriter {
         final String ta = _attrs(<String, String>{
           'name': table.name,
           if (table.description.isNotEmpty) 'description': table.description,
+          if (table.connection.isNotEmpty) 'connection': table.connection,
+          if (table.isQuery) 'sql': table.sql,
         });
         if (table.columns.isEmpty) {
           b.write('$p2<Table$ta/>\n');
@@ -2103,20 +2357,32 @@ class QudsReportXmlWriter {
       b.write('$indent</DataSchema>\n');
     }
 
+    if (t.script.trim().isNotEmpty) {
+      final String script = t.script.trim();
+      b.write(
+        script.contains(']]>')
+            ? '$indent<Script>${encodeXmlText(script)}</Script>\n'
+            : '$indent<Script><![CDATA[\n$script\n]]></Script>\n',
+      );
+    }
+
     b.write('$indent<Bands>\n');
-    final bool wrapped = t.bands.any((ReportBand band) => band.section > 0);
+    final bool wrapped = t.bands.any(
+      (ReportBand b) => b.section > 0 && b.kind != ReportBandKind.child,
+    );
     int? openSection;
     for (final ReportBand band in t.bands) {
+      final ReportBand host = t.hostOf(band);
       final bool data =
-          band.kind == ReportBandKind.groupHeader ||
-          band.kind == ReportBandKind.detail ||
-          band.kind == ReportBandKind.groupFooter;
-      if (wrapped && data && openSection != band.section) {
+          host.kind == ReportBandKind.groupHeader ||
+          host.kind == ReportBandKind.detail ||
+          host.kind == ReportBandKind.groupFooter;
+      if (wrapped && data && openSection != host.section) {
         if (openSection != null) {
           b.write('$indent$indent</Section>\n');
         }
-        openSection = band.section;
-        final ReportBand? detail = t.bandIn(ReportBandKind.detail, band.section);
+        openSection = host.section;
+        final ReportBand? detail = t.bandIn(ReportBandKind.detail, host.section);
         b.write(
           '$indent$indent<Section${_attrs(<String, String>{if (detail?.dataSet != null) 'dataSet': detail!.dataSet!})}>\n',
         );
@@ -2131,6 +2397,12 @@ class QudsReportXmlWriter {
       final Map<String, String> ba = <String, String>{
         if (band.kind == ReportBandKind.detail && band.dataSet != null)
           'dataSet': band.dataSet!,
+        if (band.kind == ReportBandKind.detail && band.level > 0)
+          'level': '${band.level}',
+        if (band.columns > 1) 'columns': '${band.columns}',
+        if (band.columnWidth != null) 'columnWidth': len(band.columnWidth!),
+        if (band.columnGap > 0) 'columnGap': len(band.columnGap),
+        if (band.columnOrder == ReportColumnOrder.down) 'columnOrder': 'down',
         'height': len(band.height),
         if (band.rowHeight != null) 'rowHeight': len(band.rowHeight!),
         if (band.groupBy != null) 'groupBy': band.groupBy!,
@@ -2145,6 +2417,10 @@ class QudsReportXmlWriter {
         if (band.repeatOnEveryPage) 'repeatOnEveryPage': 'true',
         if (band.background != null) 'background': band.background!,
         if (band.visibleWhen != null) 'visibleWhen': band.visibleWhen!,
+        if (band.printChildWhenHidden) 'printChildWhenHidden': 'true',
+        if (band.printAtBottom) 'printAtBottom': 'true',
+        if (band.beforePrint != null) 'beforePrint': band.beforePrint!,
+        if (band.afterPrint != null) 'afterPrint': band.afterPrint!,
         ...band.extraAttributes,
       };
       if (band.elements.isEmpty) {
@@ -2183,6 +2459,8 @@ class QudsReportXmlWriter {
     };
     final Map<String, String> tail = <String, String>{
       if (e.visibleWhen != null) 'visibleWhen': e.visibleWhen!,
+      if (e.beforePrint != null) 'beforePrint': e.beforePrint!,
+      if (e.afterPrint != null) 'afterPrint': e.afterPrint!,
       ...e.extraAttributes,
     };
     String align(ReportTextAlign a) => a.name;
@@ -2217,12 +2495,18 @@ class QudsReportXmlWriter {
             'direction': e.direction.name,
           if (!e.canGrow) 'canGrow': 'false',
           if (e.canShrink) 'canShrink': 'true',
+          if (e.stretch) 'stretch': 'true',
           if (!e.wordWrap) 'wordWrap': 'false',
           if (e.format != null) 'format': e.format!,
+          if (e.hideZeros) 'hideZeros': 'true',
           if (e.padding != 0) 'padding': '${pt(e.padding)}pt',
           if (e.borderColor != null) 'borderColor': e.borderColor!,
           if (e.borderWidth != 0) 'borderWidth': '${pt(e.borderWidth)}pt',
+          ..._sides(e.borderSides),
           if (e.lineSpacing != 1.0) 'lineSpacing': pt(e.lineSpacing),
+          if (e.editable) 'editable': 'true',
+          if (e.rotation != 0) 'rotation': '${e.rotation}',
+          if (e.overhang) 'overhang': 'true',
           ...tail,
         };
         if (e.runs.isNotEmpty) {
@@ -2243,11 +2527,15 @@ class QudsReportXmlWriter {
         }
       case ReportImageElement():
         b.write(
-          '$pad<Element${_attrs(<String, String>{'type': 'Image', ...common, ...box(), 'src': e.source, if (e.fit != ReportImageFit.contain) 'fit': e.fit.name, if (e.borderColor != null) 'borderColor': e.borderColor!, if (e.borderWidth != 0) 'borderWidth': '${pt(e.borderWidth)}pt', if (e.background != null) 'background': e.background!, ...tail})}/>\n',
+          '$pad<Element${_attrs(<String, String>{'type': 'Image', ...common, ...box(), 'src': e.source, if (e.fit != ReportImageFit.contain) 'fit': e.fit.name, if (e.borderColor != null) 'borderColor': e.borderColor!, if (e.borderWidth != 0) 'borderWidth': '${pt(e.borderWidth)}pt', ..._sides(e.borderSides), if (e.background != null) 'background': e.background!, ...tail})}/>\n',
+        );
+      case ReportWordElement():
+        b.write(
+          '$pad<Element${_attrs(<String, String>{'type': 'WordDocument', ...common, ...box(), 'src': e.source, if (!e.canGrow) 'canGrow': 'false', if (e.canShrink) 'canShrink': 'true', if (e.stretch) 'stretch': 'true', if (e.padding != 0) 'padding': '${pt(e.padding)}pt', if (e.borderColor != null) 'borderColor': e.borderColor!, if (e.borderWidth != 0) 'borderWidth': '${pt(e.borderWidth)}pt', ..._sides(e.borderSides), if (e.background != null) 'background': e.background!, ...tail})}/>\n',
         );
       case ReportBarcodeElement():
         b.write(
-          '$pad<Element${_attrs(<String, String>{'type': 'Barcode', ...common, ...box(), 'symbology': e.symbology.name, 'value': e.data, if (e.showText != (e.symbology != ReportBarcodeType.qr)) 'showText': '${e.showText}', if (e.color != null) 'color': e.color!, if (e.background != null) 'background': e.background!, if (e.fontSize != 8) 'fontSize': pt(e.fontSize), ...tail})}/>\n',
+          '$pad<Element${_attrs(<String, String>{'type': 'Barcode', ...common, ...box(), 'symbology': e.symbology.name, 'value': e.data, if (e.showText != (e.symbology != ReportBarcodeType.qr)) 'showText': '${e.showText}', if (e.color != null) 'color': e.color!, if (e.background != null) 'background': e.background!, if (e.fontSize != 8) 'fontSize': pt(e.fontSize), if (e.rotation != 0) 'rotation': '${e.rotation}', ...tail})}/>\n',
         );
       case ReportShapeElement():
         final Map<String, String> geometry = e.kind == ReportShapeKind.line
@@ -2264,7 +2552,7 @@ class QudsReportXmlWriter {
             ReportShapeKind.rectangle => 'Rectangle',
             ReportShapeKind.roundedRectangle => 'RoundedRectangle',
             ReportShapeKind.ellipse => 'Ellipse',
-          }, ...common, ...geometry, 'strokeWidth': pt(e.strokeWidth), if (e.strokeColor != null) 'color': e.strokeColor!, if (e.fill != null) 'fill': e.fill!, if (e.cornerRadius != 0 && e.kind == ReportShapeKind.roundedRectangle) 'cornerRadius': '${pt(e.cornerRadius)}pt', if (e.lineStyle != ReportLineStyle.solid) 'lineStyle': e.lineStyle.name, ...tail})}/>\n',
+          }, ...common, ...geometry, 'strokeWidth': pt(e.strokeWidth), if (e.strokeColor != null) 'color': e.strokeColor!, if (e.fill != null) 'fill': e.fill!, if (e.cornerRadius != 0 && e.kind == ReportShapeKind.roundedRectangle) 'cornerRadius': '${pt(e.cornerRadius)}pt', if (e.lineStyle != ReportLineStyle.solid) 'lineStyle': e.lineStyle.name, if (e.stretch) 'stretch': 'true', if (e.editable) 'editable': 'true', if (e.checkedWhen != null) 'checkedWhen': e.checkedWhen!, ...tail})}/>\n',
         );
       case ReportTableElement():
         final Map<String, String> a = <String, String>{
@@ -2309,7 +2597,7 @@ class QudsReportXmlWriter {
           b.write('$p2<$tag>\n');
           for (final ReportTableCell c in list) {
             b.write(
-              '$p3<Cell${_attrs(<String, String>{if (c.field != null) 'field': c.field!, if (c.field == null) 'text': c.text ?? '', if (c.format != null) 'format': c.format!, if (c.bold != null) 'bold': '${c.bold}', if (c.italic != null) 'italic': '${c.italic}', if (c.color != null) 'color': c.color!, if (c.background != null) 'background': c.background!, if (c.align != null) 'align': align(c.align!)})}/>\n',
+              '$p3<Cell${_attrs(<String, String>{if (c.field != null) 'field': c.field!, if (c.field == null) 'text': c.text ?? '', if (c.format != null) 'format': c.format!, if (c.hideZeros) 'hideZeros': 'true', if (c.bold != null) 'bold': '${c.bold}', if (c.italic != null) 'italic': '${c.italic}', if (c.color != null) 'color': c.color!, if (c.background != null) 'background': c.background!, if (c.align != null) 'align': align(c.align!)})}/>\n',
             );
           }
           b.write('$p2</$tag>\n');
@@ -2408,10 +2696,25 @@ class QudsReportXmlWriter {
     }
   }
 
+  static Map<String, String> _sides(Set<ReportBorderSide> sides) =>
+      <String, String>{
+        if (sides.length < ReportBorderSide.values.length)
+          'borderSides': sides.isEmpty
+              ? 'none'
+              : <String>[
+                  for (final ReportBorderSide s in ReportBorderSide.values)
+                    if (sides.contains(s)) s.name,
+                ].join(' '),
+      };
+
   static String _attrs(Map<String, String> attrs) {
     final StringBuffer b = StringBuffer();
     for (final MapEntry<String, String> e in attrs.entries) {
-      b.write(' ${e.key}="${encodeXmlAttribute(e.value)}"');
+      // Other XML tools read a plain line break as a space.
+      final String value = encodeXmlAttribute(
+        e.value,
+      ).replaceAll('\n', '&#10;');
+      b.write(' ${e.key}="$value"');
     }
     return b.toString();
   }

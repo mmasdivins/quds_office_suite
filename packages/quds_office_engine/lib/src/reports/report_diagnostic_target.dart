@@ -1,3 +1,4 @@
+import 'report_inheritance.dart';
 import 'report_template.dart';
 import 'report_xml.dart';
 
@@ -17,6 +18,9 @@ enum ReportDiagnosticPlace {
 
   /// A column of a data schema table, or a field.
   dataColumn,
+
+  /// The report script.
+  script,
 
   /// The band list as a whole.
   bands,
@@ -131,6 +135,9 @@ class ReportDiagnosticTarget {
       return const ReportDiagnosticTarget(
         place: ReportDiagnosticPlace.variable,
       );
+    }
+    if (p == 'Script') {
+      return const ReportDiagnosticTarget(place: ReportDiagnosticPlace.script);
     }
     if (p.startsWith('DataSchema')) {
       return _data(p.split('/').skip(1).toList());
@@ -273,6 +280,16 @@ class ReportDiagnosticTarget {
         m.startsWith('Empty document') ||
         m.startsWith('Root element')) {
       return ReportDiagnosticKind.file;
+    }
+    if (path == ReportInheritance.path) {
+      return ReportDiagnosticKind.missing;
+    }
+    if (m.startsWith('Line ') &&
+        (path == 'Script' ||
+            path.endsWith('@beforePrint') ||
+            path.endsWith('@afterPrint')) &&
+        !has('Unknown function')) {
+      return ReportDiagnosticKind.expression;
     }
     if (has('Unknown function')) {
       return ReportDiagnosticKind.unknownFunction;

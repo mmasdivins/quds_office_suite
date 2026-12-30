@@ -40,8 +40,13 @@ export 'src/editor_reports/report_bundled_fonts.dart';
 export 'src/editor_reports/report_design_layout.dart';
 export 'src/editor_reports/report_designer_controller.dart';
 export 'src/editor_reports/report_designer_strings.dart';
+export 'src/editor_reports/report_drag_item.dart';
 export 'src/editor_reports/report_element_painter.dart';
+export 'src/editor_reports/report_field_panel.dart';
 export 'src/editor_reports/report_layout_painter.dart';
+export 'src/editor_reports/report_query_editor.dart';
+export 'src/editor_reports/report_script_editor.dart'
+    hide reportWindowTheme;
 export 'src/editor_reports/report_template_library.dart';
 export 'src/embed/office_theme.dart';
 export 'src/embed/word_notes_pane.dart';

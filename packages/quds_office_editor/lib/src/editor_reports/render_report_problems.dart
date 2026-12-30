@@ -245,6 +245,8 @@ class RenderReportProblems extends RenderBox implements MouseTrackerAnnotation {
         if (name != null) {
           parts.add(_s.t(name));
         }
+      case ReportDiagnosticPlace.script:
+        parts.add(_s.t('Report script'));
       case ReportDiagnosticPlace.bands:
         parts.add(_s.t('Bands'));
       case ReportDiagnosticPlace.file:
@@ -263,6 +265,7 @@ class RenderReportProblems extends RenderBox implements MouseTrackerAnnotation {
       ReportElementType.chart => 'Chart',
       ReportElementType.crosstab => 'Crosstab',
       ReportElementType.subreport => 'Subreport',
+      ReportElementType.word => 'Word document',
     });
     final String? name = e.name;
     return name == null || name.isEmpty ? kind : '$kind "$name"';
@@ -270,6 +273,8 @@ class RenderReportProblems extends RenderBox implements MouseTrackerAnnotation {
 
   static String _attributeLabel(String attribute) => switch (attribute) {
     'visibleWhen' => 'Visible when',
+    'beforePrint' => 'Before print',
+    'afterPrint' => 'After print',
     'dataSet' => 'Data set',
     'groupBy' => 'Group by',
     'filter' => 'Filter',

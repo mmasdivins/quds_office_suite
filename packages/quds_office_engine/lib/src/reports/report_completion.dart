@@ -3,6 +3,7 @@ library;
 
 import 'arabic_tafqeet.dart';
 import 'report_data.dart';
+import 'report_script.dart';
 import 'report_template.dart';
 import 'report_units.dart';
 
@@ -194,9 +195,17 @@ class ReportCompleter {
     ReportFunctionInfo('YEAR', 'date', 'Year of a date'),
     ReportFunctionInfo('MONTH', 'date', 'Month of a date'),
     ReportFunctionInfo('DAY', 'date', 'Day of a date'),
+    ReportFunctionInfo('WEEK', 'date', 'Week of the year (ISO 8601)'),
+    ReportFunctionInfo('WEEKYEAR', 'date', 'Year that the week belongs to'),
     ReportFunctionInfo('NUMBER', 'value', 'Convert to a number'),
     ReportFunctionInfo('TEXT', 'value', 'Convert to text'),
   ];
+
+  /// Fields of `System` with what they are.
+  static List<(String, String)> get systemFields => _system;
+
+  /// Fields of `Group` with what they are.
+  static List<(String, String)> get groupFields => _group;
 
   static const List<(String, String)> _system = <(String, String)>[
     ('PageNumber', 'Current page'),
@@ -240,6 +249,10 @@ class ReportCompleter {
     ('date:dd/MM/yyyy', '10/10/2026'),
     ('date:yyyy-MM-dd', '2026-10-10'),
     ('date:dd MMM yyyy', '10 Oct 2026'),
+    ('date:d MMMM yyyy', '10 October 2026'),
+    ('date:ww', 'Week of the year'),
+    ("dateCa:d 'de' MMMM 'de' yyyy", "10 d'octubre de 2026"),
+    ("dateEs:d 'de' MMMM 'de' yyyy", '10 de octubre de 2026'),
     ('dateAr:d MMMM yyyy', '10 أكتوبر 2026'),
     ('time', 'Default time'),
     ('datetime', 'Date and time'),
@@ -280,6 +293,36 @@ class ReportCompleter {
       return _format(text, caret, scan.pipe + 1);
     }
     return _identifier(text, caret, from, force);
+  }
+
+  /// Suggestions at [caret] in the script [text], which belongs to [self]:
+  /// an element, a band, or null for the report script.
+  ReportCompletionResult? completeScript(
+    String text,
+    int caret, {
+    Object? self,
+    bool force = false,
+  }) {
+    if (caret < 0 || caret > text.length) {
+      return null;
+    }
+    // The space keeps a comment that ends at the caret apart from a word.
+    final String code = ReportScriptCode.withoutComments(
+      '${text.substring(0, caret)} ',
+    ).substring(0, caret);
+    if (caret > 0 && code[caret - 1] != text[caret - 1]) {
+      return null;
+    }
+    if (_Scan.run(code, 0, caret).quote >= 0) {
+      return null;
+    }
+    return _identifier(
+      code,
+      caret,
+      0,
+      force,
+      script: (self: self, text: ReportScriptCode.withoutComments(text)),
+    );
   }
 
   /// Format-spec suggestions for a field holding only a spec (`n2`).
@@ -382,8 +425,9 @@ class ReportCompleter {
     String text,
     int caret,
     int from,
-    bool force,
-  ) {
+    bool force, {
+    ({Object? self, String text})? script,
+  }) {
     var i = caret;
     while (i > from) {
       final int c = text.codeUnitAt(i - 1);
@@ -418,8 +462,15 @@ class ReportCompleter {
     }
     final int start = caret - prefix.length;
     final List<ReportCompletionItem> items = parents.isEmpty
-        ? _roots()
-        : _children(parents);
+        ? <ReportCompletionItem>[
+            if (script != null) ..._scriptRoots(script.self, script.text),
+            ..._roots(),
+          ]
+        : <ReportCompletionItem>[
+            if (script != null && parents.length == 1)
+              ..._properties(script.self, parents.single),
+            ..._children(parents),
+          ];
     final ReportCompletionResult? r = _result(start, caret, prefix, items);
     if (r != null &&
         r.items.length == 1 &&
@@ -430,17 +481,118 @@ class ReportCompleter {
     return r;
   }
 
+  // -------------------------------------------------------------- scripts
+
+  static const List<String> _statements = <String>[
+    'var', 'if', 'else', 'for', 'foreach', 'while', 'break', 'continue', //
+    'return',
+  ];
+
+  static final RegExp _declared = RegExp(
+    r'\b(?:var|let)\s+([\w\u00C0-\uFFFF]+)',
+  );
+
+  /// Names that only scripts know.
+  List<ReportCompletionItem> _scriptRoots(Object? self, String text) {
+    ReportCompletionItem root(String name, String detail) =>
+        ReportCompletionItem(
+          label: name,
+          insert: name,
+          kind: ReportCompletionKind.root,
+          detail: detail,
+        );
+    return <ReportCompletionItem>[
+      if (self != null) root('this', 'What prints now'),
+      if (band != null) root('band', band!.kind.xmlName),
+      for (final String s in <String>[
+        text,
+        if (self != null) ReportScriptCode.withoutComments(template.script),
+      ])
+        for (final RegExpMatch m in _declared.allMatches(s))
+          ReportCompletionItem(
+            label: m[1]!,
+            insert: m[1]!,
+            kind: ReportCompletionKind.variable,
+            detail: 'Script variable',
+          ),
+      for (final (ReportBand b, ReportElement e) in template.allElements)
+        if (e.name case final String name when name.isNotEmpty)
+          root(name, b.kind.xmlName),
+      const ReportCompletionItem(
+        label: 'LOG(value)',
+        insert: 'LOG()',
+        kind: ReportCompletionKind.function,
+        detail: 'Add a message to the warnings',
+        caretBack: 1,
+      ),
+      for (final String s in <String>[
+        ..._statements,
+        if (self == null) 'function',
+      ])
+        ReportCompletionItem(
+          label: s,
+          insert: s,
+          kind: ReportCompletionKind.keyword,
+        ),
+    ];
+  }
+
+  List<ReportCompletionItem> _properties(Object? self, String name) {
+    final Object? object = switch (name.toLowerCase()) {
+      'this' => self,
+      'band' => band,
+      _ =>
+        template.elementNamed(name)?.$2 ??
+            switch (ReportBandKind.fromXml(name)) {
+              final ReportBandKind kind => template.band(kind),
+              null => null,
+            },
+    };
+    return <ReportCompletionItem>[
+      for (final String p in ReportScriptRuntime.propertiesOf(object))
+        ReportCompletionItem(
+          label: p,
+          insert: p,
+          kind: ReportCompletionKind.field,
+          detail: 'Property',
+        ),
+    ];
+  }
+
+  /// Functions of the report script.
+  List<ReportCompletionItem> _scriptFunctions() {
+    if (template.script.trim().isEmpty) {
+      return const <ReportCompletionItem>[];
+    }
+    try {
+      return <ReportCompletionItem>[
+        for (final ReportScriptFunction f in ReportScriptCode.parse(
+          template.script,
+        ).functions.values)
+          ReportCompletionItem(
+            label: '${f.name}(${f.parameters.join(', ')})',
+            insert: '${f.name}()',
+            kind: ReportCompletionKind.function,
+            detail: 'Report script',
+            caretBack: f.parameters.isEmpty ? 0 : 1,
+          ),
+      ];
+    } on ReportScriptException {
+      return const <ReportCompletionItem>[];
+    }
+  }
+
   // ---------------------------------------------------------------- items
 
   String? get _rowDataset {
+    final ReportBand? b = band;
     final String? bound = rowSource?.trim();
     if (bound != null && bound.isNotEmpty) {
-      return bound;
+      return b == null ? bound : template.rowPath(b, dataSet: bound) ?? bound;
     }
-    final ReportBand? b = band;
-    final String? own = b?.dataSet;
-    if (own != null && own.trim().isNotEmpty) {
-      return own.trim();
+    final String? own = b == null ? null : template.rowPath(b);
+    if (own != null) {
+      return own;
     }
     for (final ReportBand d in template.bands) {
       if (d.kind == ReportBandKind.detail &&
@@ -452,11 +604,39 @@ class ReportCompleter {
     return null;
   }
 
+  /// Paths of the lists that [band] prints inside, the nearest first.
+  List<String> get _outer {
+    final ReportBand? b = _host;
+    final List<String> out = <String>[];
+    if (b == null ||
+        b.kind != ReportBandKind.detail &&
+            b.kind != ReportBandKind.groupHeader &&
+            b.kind != ReportBandKind.groupFooter) {
+      return out;
+    }
+    for (
+      int? p = template.parentSection(b.section);
+      p != null;
+      p = template.parentSection(p)
+    ) {
+      out.add(
+        template.rowPath(template.bandIn(ReportBandKind.detail, p)!) ?? '',
+      );
+    }
+    return out;
+  }
+
+  /// The band whose data [band] prints: a child band has that of its host.
+  ReportBand? get _host => switch (band) {
+    final ReportBand b => template.hostOf(b),
+    null => null,
+  };
+
   bool get _inGroup {
-    final ReportBandKind? k = band?.kind;
+    final ReportBandKind? k = _host?.kind;
     return k == ReportBandKind.groupHeader ||
         k == ReportBandKind.groupFooter ||
-        (k == ReportBandKind.detail && band?.groupBy != null);
+        (k == ReportBandKind.detail && _host?.groupBy != null);
   }
 
   List<ReportCompletionItem> _roots() {
@@ -483,6 +663,13 @@ class ReportCompleter {
           insert: 'item',
           kind: ReportCompletionKind.root,
           detail: 'Current row of $rows',
+        ),
+      if (!rowFieldsOnly && _outer.isNotEmpty)
+        ReportCompletionItem(
+          label: 'Parent',
+          insert: 'Parent',
+          kind: ReportCompletionKind.root,
+          detail: 'Row of ${_outer.first} it prints under',
         ),
       const ReportCompletionItem(
         label: 'Data',
@@ -530,6 +717,7 @@ class ReportCompleter {
           detail: 'Host function',
           caretBack: 1,
         ),
+      if (!rowFieldsOnly) ..._scriptFunctions(),
       for (final String k in const <String>['true', 'false', 'null'])
         ReportCompletionItem(
           label: k,
@@ -667,6 +855,30 @@ class ReportCompleter {
         return _variablesUnder(rest);
       case 'data':
         return _withColumns(_fieldsOf(_walk(data, rest)), rest.join('.'));
+    }
+    final List<String> outer = _outer;
+    if (root == 'parent' && outer.isNotEmpty) {
+      var up = 1;
+      while (up < parents.length &&
+          up < outer.length &&
+          parents[up].toLowerCase() == 'parent') {
+        up++;
+      }
+      final List<String> path = parents.sublist(up);
+      final String list = outer[up - 1];
+      return <ReportCompletionItem>[
+        ..._withColumns(
+          _fieldsOf(_walk(_firstRow(_resolve(list)), path)),
+          path.isEmpty ? list : null,
+        ),
+        if (path.isEmpty && up < outer.length)
+          ReportCompletionItem(
+            label: 'Parent',
+            insert: 'Parent',
+            kind: ReportCompletionKind.root,
+            detail: 'Row of ${outer[up]} it prints under',
+          ),
+      ];
     }
     if (_rowNames.contains(root)) {
       return _withColumns(

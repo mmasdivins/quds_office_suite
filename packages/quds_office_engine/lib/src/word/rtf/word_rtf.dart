@@ -11,18 +11,27 @@ final _rtfHeader = RegExp(r'^\{\\rtf1(?=[\\{}\s])');
 ///
 /// [preserveTables] imports supported table rows as Word table blocks.
 /// Other table layouts fall back to text and cell separators.
-List<WmlBlock> readWordRtf(String source, {bool preserveTables = false}) {
+/// [listText] keeps the bullets and numbers that are written as text.
+List<WmlBlock> readWordRtf(
+  String source, {
+  bool preserveTables = false,
+  bool listText = false,
+}) {
   if (source.length > wordRtfInputLimit || !_rtfHeader.hasMatch(source)) {
     return [];
   }
   if (preserveTables) {
     try {
-      return _WordRtf(source, preserveTables: true).read();
+      return _WordRtf(
+        source,
+        preserveTables: true,
+        listText: listText,
+      ).read();
     } on _UnsupportedRtfTable {
       // Retry with the original text-only table handling.
     }
   }
-  return _WordRtf(source).read();
+  return _WordRtf(source, listText: listText).read();
 }
 
 class _RtfState {
@@ -51,7 +60,11 @@ class _RtfState {
 }
 
 class _WordRtf {
-  _WordRtf(this.source, {this.preserveTables = false}) {
+  _WordRtf(
+    this.source, {
+    this.preserveTables = false,
+    this.listText = false,
+  }) {
     final fonts = _destination('fonttbl');
     final colors = _destination('colortbl');
     for (final font in _fontEntry.allMatches(fonts ?? '')) {
@@ -146,6 +159,7 @@ class _WordRtf {
 
   final String source;
   final bool preserveTables;
+  final bool listText;
   _RtfTableRow? _tableRow;
   _RtfTableDefinition? _previousRowDefinition;
   WmlTable? _table;
@@ -227,6 +241,12 @@ class _WordRtf {
       return;
     }
     _openInheritedTableRow();
+    // The bullet of the Symbol font, which other fonts do not have there.
+    if (listText &&
+        (code == 0xf0b7 || code == 0xb7 && _state.run.asciiFont == 'Symbol')) {
+      _text.writeCharCode(0x2022);
+      return;
+    }
     _text.writeCharCode(
       !unicode && code >= 0x80 && code <= 0x9f
           ? _windows1252[code - 0x80]
@@ -305,7 +325,10 @@ class _WordRtf {
       );
       return;
     }
-    if (_ignored.contains(word)) _state.skip = true;
+    if (_ignored.contains(word) &&
+        !(listText && (word == 'pntext' || word == 'listtext'))) {
+      _state.skip = true;
+    }
     if (_state.skip) return;
     if (preserveTables && _readTableControl(word, value)) return;
     switch (word) {
@@ -413,6 +436,30 @@ class _WordRtf {
         _state.paragraph.rightToLeft = true;
       case 'ltrpar':
         _state.paragraph.rightToLeft = false;
+      case 'li' || 'ri' || 'fi' when value != null:
+        final double points = value.clamp(-31680, 31680) / 20;
+        final WmlIndent old = _state.paragraph.indent;
+        _state.paragraph
+          ..explicitIndent = true
+          ..indent = WmlIndent(
+            left: word == 'li' ? points : old.left,
+            right: word == 'ri' ? points : old.right,
+            firstLine: word == 'fi' ? (points < 0 ? 0 : points) : old.firstLine,
+            hanging: word == 'fi' ? (points < 0 ? -points : 0) : old.hanging,
+          );
+      case 'sb' when value != null:
+        _state.paragraph
+          ..spacingBefore = value.clamp(0, 31680) / 20
+          ..explicitSpacingBefore = true;
+      case 'sa' when value != null:
+        _state.paragraph
+          ..spacingAfter = value.clamp(0, 31680) / 20
+          ..explicitSpacingAfter = true;
+      case 'sl' when value != null:
+        _lineSpacing = value;
+        _applyLineSpacing(multiple: false);
+      case 'slmult':
+        _applyLineSpacing(multiple: value == 1);
       case 'ql' || 'qr' || 'qc' || 'qj':
         _state.paragraph.justification = switch (word) {
           'qr' => WmlJustification.right,
@@ -422,6 +469,25 @@ class _WordRtf {
         };
         _state.paragraph.explicitJustification = true;
     }
+  }
+
+  var _lineSpacing = 0;
+
+  /// [_lineSpacing] is in lines of 240 when [multiple], or else in twips:
+  /// exactly that when negative, and at least that when positive.
+  void _applyLineSpacing({required bool multiple}) {
+    final int value = _lineSpacing.clamp(-31680, 31680);
+    if (value == 0) {
+      return;
+    }
+    _state.paragraph
+      ..explicitLineSpacing = true
+      ..lineSpacingRule = multiple
+          ? WmlLineSpacingRule.auto
+          : value < 0
+          ? WmlLineSpacingRule.exact
+          : WmlLineSpacingRule.atLeast
+      ..lineSpacing = multiple ? value.abs() / 240 : value.abs() / 20;
   }
 
   String? _color(int? index) =>

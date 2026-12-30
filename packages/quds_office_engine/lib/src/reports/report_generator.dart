@@ -14,10 +14,12 @@ import 'report_expression_engine.dart';
 import 'report_fonts.dart';
 import 'report_layout.dart';
 import 'report_png.dart';
+import 'report_script.dart';
 import 'report_shape.dart';
 import 'report_template.dart';
 import 'report_units.dart';
 import 'report_value.dart';
+import 'report_word_content.dart';
 import 'report_xml.dart';
 
 /// Lays out a [ReportTemplate] against data.
@@ -38,12 +40,14 @@ class ReportGenerator {
     required this.shaper,
     Map<String, Uint8List>? images,
     Map<String, Uint8List>? shapes,
+    Map<String, Uint8List>? documents,
     DateTime? now,
     this.userName = '',
     Map<String, ReportValue>? variableOverrides,
     this.strict = false,
   }) : images = images ?? <String, Uint8List>{},
        shapes = shapes ?? <String, Uint8List>{},
+       documents = documents ?? <String, Uint8List>{},
        now = now ?? DateTime.now(),
        variableOverrides = variableOverrides ?? <String, ReportValue>{};
 
@@ -62,6 +66,9 @@ class ReportGenerator {
   /// Embedded shape layers (`shape="districts"`), encoded shape bytes.
   final Map<String, Uint8List> shapes;
 
+  /// Embedded Word documents (`src="terms"`).
+  final Map<String, Uint8List> documents;
+
   /// `System.CurrentDate` / `CurrentTime`.
   final DateTime now;
 
@@ -73,6 +80,14 @@ class ReportGenerator {
 
   /// Throw on expression errors instead of printing `#ERR`.
   final bool strict;
+
+  /// Of a subreport: what the element that prints it sees. The report is
+  /// then laid out as one strip without pages, as tall as it needs, with its
+  /// page header at the top and its page footer at the end.
+  ReportScope? _host;
+
+  /// The subreports that this one is inside of, and itself.
+  Set<String> _within = const <String>{};
 
   static const double _eps = 0.01;
 
@@ -92,13 +107,14 @@ class ReportGenerator {
       }
     }
     return ReportDocumentLayout(
-      template: template,
+      template: flow.t,
       pageWidth: template.pageWidth,
       pageHeight: template.pageHeight,
       pages: flow.pages,
       warnings: List<String>.unmodifiable(flow.warnings),
       fonts: shaper.fonts,
       flow: List<ReportFlowEntry>.unmodifiable(flow.entries),
+      printed: flow.script == null ? null : flow.printed,
     );
   }
 
@@ -108,6 +124,7 @@ class ReportGenerator {
     ReportRecord data, {
     int totalPages = 1,
     List<String>? warnings,
+    ReportNames? names,
   }) {
     final ReportSystemInfo system = ReportSystemInfo(
       now: now,
@@ -120,6 +137,7 @@ class ReportGenerator {
         ? null
         : _variableRows(
             ReportScope(
+              names: names,
               data: data,
               variables: ReportRecord.empty,
               system: system,
@@ -150,6 +168,7 @@ class ReportGenerator {
         continue;
       }
       final ReportScope partial = ReportScope(
+        names: names,
         data: data,
         variables: nestVariables(vars),
         system: system,
@@ -171,6 +190,7 @@ class ReportGenerator {
       vars.putIfAbsent(e.key, () => e.value);
     }
     return ReportScope(
+      names: names,
       data: data,
       variables: nestVariables(vars),
       system: system,
@@ -227,6 +247,29 @@ class ReportGenerator {
     };
   }
 
+  bool _documentUsesPaging(String source) {
+    final Uint8List? docx = documents[source.trim()];
+    if (docx == null) {
+      return false;
+    }
+    try {
+      return ReportWordContent.placeholders(docx).any((String s) {
+        try {
+          return ReportTemplateText.parse(s).usesPaging;
+        } on ReportExpressionException {
+          return false;
+        }
+      });
+    } on ReportWordException {
+      return false;
+    }
+  }
+
+  static final RegExp _pagingNames = RegExp(
+    r'\bSystem\s*\.\s*(?:PageNumber|TotalPages|PageCount)\b',
+    caseSensitive: false,
+  );
+
   bool _templateUsesPaging() {
     bool uses(String? s) {
       if (s == null || !s.contains('{{')) {
@@ -239,12 +282,29 @@ class ReportGenerator {
       }
     }
 
+    for (final (String path, String source) in ReportScriptRuntime.of(
+      template,
+    )) {
+      try {
+        if (ReportScriptCode.parse(
+          source,
+          allowFunctions: path == 'Script',
+        ).usesPaging) {
+          return true;
+        }
+      } on ReportScriptException {
+        // Running it reports the problem.
+      }
+    }
     for (final ReportBand b in template.bands) {
       for (final ReportElement e in b.elements) {
         final bool hit = switch (e) {
           ReportTextElement(:final String text) => uses(text),
           ReportBarcodeElement(:final String data) => uses(data),
           ReportImageElement(:final String source) => uses(source),
+          // Those written inside a document are found by printing it.
+          ReportWordElement(:final String source) =>
+            uses(source) || _documentUsesPaging(source),
           ReportTableElement(
             :final List<ReportTableColumn> columns,
             :final List<ReportTableCell> cells,
@@ -263,7 +323,10 @@ class ReportGenerator {
                 series.any((ReportChartSeries s) => uses(s.name)) ||
                 points.any((ReportChartPoint p) => uses(p.label)),
           ReportCrosstabElement() => false,
-          ReportSubreportElement() => false,
+          ReportSubreportElement(:final String templateName) =>
+            _pagingNames.hasMatch(
+              template.subreports[templateName.trim()] ?? '',
+            ),
         };
         if (hit) {
           return true;
@@ -281,7 +344,21 @@ class _Box {
     this.height, {
     this.flow = const <ReportFlowItem>[],
     this.entry,
+    this.breaks = const <double>[],
+    this.whole = false,
+    this.resize,
   });
+
+  /// The same element with another height, for `stretch`. Nothing is
+  /// evaluated again.
+  final _Box Function(double height)? resize;
+
+  /// Moves to the next page before it is cut at one of [breaks].
+  final bool whole;
+
+  /// Where the box is best cut when it does not fit on a page, from top to
+  /// bottom: between the bands of a subreport.
+  final List<double> breaks;
 
   final List<ReportPrimitive> primitives;
   final double height;
@@ -293,6 +370,16 @@ class _Box {
   final ReportFlowEntry? entry;
 
   bool get isEmpty => primitives.isEmpty;
+}
+
+/// Stands for a band that does not print but whose child bands do.
+class _HiddenBand extends ReportBand {
+  _HiddenBand(ReportBand design)
+    : super(
+        kind: design.kind,
+        section: design.section,
+        printAtBottom: design.printAtBottom,
+      );
 }
 
 /// Sort key: expression plus direction.
@@ -332,13 +419,37 @@ class _Flow {
   double _limit = 0;
   double _freshCursor = 0;
 
-  ReportBand? _repeatGroupBand;
-  ReportScope? _repeatGroupScope;
+  /// Group headers that repeat on each page, those of the outer lists first.
+  final List<(ReportBand, ReportScope)> _repeating =
+      <(ReportBand, ReportScope)>[];
+
+  /// Of a subreport: where its bands end.
+  final List<double> breaks = <double>[];
   ReportTableElement? _activeTable;
   ReportScope? _activeTableScope;
   ReportBand? _activeDetail;
 
-  ReportTemplate get t => g.template;
+  /// The template; with scripts, a copy that they can change.
+  late final ReportTemplate t = ReportScriptRuntime.usedBy(g.template)
+      ? g.template.copy()
+      : g.template;
+
+  /// Null when the report has no scripts.
+  late final ReportScriptRuntime? script = identical(t, g.template)
+      ? null
+      : ReportScriptRuntime(
+          template: t,
+          engine: g.engine,
+          warnings: warnings,
+          strict: g.strict,
+        );
+
+  /// See [ReportDocumentLayout.printed].
+  final Map<ReportBandKind, ReportBand> printed =
+      <ReportBandKind, ReportBand>{};
+
+  /// What the variables held at the end of each page, for its footer.
+  final List<ReportScriptState> _pageStates = <ReportScriptState>[];
 
   bool get _fresh => (_cursor - _freshCursor).abs() < ReportGenerator._eps;
 
@@ -347,7 +458,9 @@ class _Flow {
   // ---------------------------------------------------------------- flow
 
   void run() {
+    script?.load();
     base = _baseScope();
+    script?.start(base);
     final ReportBand? detail = t.detail;
     final String? dataset = detail?.dataSet;
     final List<ReportValue> allRows = detail == null
@@ -361,10 +474,11 @@ class _Flow {
 
     _newPage(firstPage: true);
     final ReportBand? reportHeader = t.band(ReportBandKind.reportHeader);
-    if (reportHeader != null &&
-        _visible(reportHeader.visibleWhen, reportScope)) {
-      _place(_renderBand(reportHeader, _pageScope(reportScope)));
-      if (reportHeader.newPageAfter) {
+    final ReportBand? headerBand = _prepare(reportHeader, reportScope);
+    if (headerBand != null) {
+      _place(_renderBand(headerBand, _pageScope(reportScope)));
+      _printed(headerBand, reportScope);
+      if (headerBand.newPageAfter) {
         _newPage();
       }
     }
@@ -372,151 +486,585 @@ class _Flow {
 
     final List<ReportSection> sections = t.sections;
     if (sections.isEmpty && detail != null) {
-      _runGroups(detail, allRows);
+      _runGroups(detail, allRows, base);
     } else {
-      for (final ReportSection section in sections) {
-        final ReportBand? band = section.detail;
-        if (band == null) {
-          continue;
-        }
-        _activeDetail = band;
-        _runGroups(
-          band,
-          _prepareRows(band, base),
-          header: section.groupHeader,
-          footer: section.groupFooter,
-        );
-        _activeDetail = null;
-        _repeatGroupBand = null;
-        _repeatGroupScope = null;
-      }
+      _sections = <int, ReportSection>{
+        for (final ReportSection s in sections) s.index: s,
+      };
+      _children = <int?, List<int>>{
+        for (final int? i in <int?>[null, ..._sections.keys])
+          i: t.childSections(i),
+      };
+      _runSections(null, base);
     }
 
-    final ReportBand? summary = t.band(ReportBandKind.reportSummary);
-    if (summary != null && _visible(summary.visibleWhen, reportScope)) {
+    final ReportBand? summary = _prepare(
+      t.band(ReportBandKind.reportSummary),
+      reportScope,
+    );
+    if (summary != null) {
       if (summary.newPageBefore && !_fresh) {
         _newPage();
       }
-      _place(
+      _put(
+        summary,
         _renderBand(summary, _pageScope(reportScope)),
-        keepTogether: summary.keepTogether,
+        together: summary.keepTogether,
       );
+      _printed(summary, reportScope);
     }
+    _flushBottom();
     _finishFooters(dataset);
   }
 
-  ReportScope _baseScope() =>
-      g.baseScope(data, totalPages: totalPages, warnings: warnings);
+  Map<int, ReportSection> _sections = const <int, ReportSection>{};
+  Map<int?, List<int>> _children = const <int?, List<int>>{};
+
+  /// Prints the lists inside the detail band of section [parent], for the
+  /// row in [scope]; with null, those that print on their own.
+  void _runSections(int? parent, ReportScope scope) {
+    final List<int> children = _children[parent] ?? const <int>[];
+    if (children.isEmpty) {
+      return;
+    }
+    final ReportBand? outer = _activeDetail;
+    // Inside, `items` is the whole list again and not the rows of a group.
+    final ReportScope at = parent == null
+        ? scope
+        : scope.copyWith(overrideDataset: false);
+    final ReportScope inside = parent == null
+        ? base
+        : base.copyWith(parent: at);
+    for (final int i in children) {
+      final ReportSection section = _sections[i]!;
+      final ReportBand band = section.detail!;
+      final List<ReportValue> rows = _prepareRows(band, at, inside: inside);
+      // A row without lines does not print their header and footer either.
+      if (parent != null && rows.isEmpty && _nonEmpty(band.dataSet) != null) {
+        continue;
+      }
+      _activeDetail = band;
+      _runGroups(
+        band,
+        rows,
+        inside,
+        header: section.groupHeader,
+        footer: section.groupFooter,
+      );
+    }
+    _activeDetail = outer;
+  }
+
+  /// Height of the header and the first row of the first list that prints
+  /// inside the detail band of section [parent] for the row in [scope].
+  double _listStart(int parent, ReportScope scope) {
+    final ReportScope at = scope.copyWith(overrideDataset: false);
+    for (final int i in _children[parent] ?? const <int>[]) {
+      final ReportSection section = _sections[i]!;
+      final ReportBand band = section.detail!;
+      if (_prepareRows(
+        band,
+        at,
+        inside: base.copyWith(parent: at),
+      ).isNotEmpty) {
+        final double height =
+            (switch (section.groupHeader) {
+              final ReportBand b => t.fullHeight(b),
+              null => 0,
+            }) +
+            (band.rowHeight ?? band.designHeight);
+        // A tall one is cut anyway.
+        return height > (_limit - _freshCursor) / 2 ? 0 : height;
+      }
+    }
+    return 0;
+  }
+
+  ReportScope _baseScope() {
+    final ReportScope scope = g.baseScope(
+      data,
+      totalPages: totalPages,
+      warnings: warnings,
+      names: script,
+    );
+    return scope.copyWith(parent: g._host);
+  }
+
+  // ------------------------------------------------------------- scripts
+
+  /// [design] as its scripts leave it, or null when it does not print.
+  /// [shown]: `visibleWhen` of the design was already found to be true.
+  ReportBand? _prepare(
+    ReportBand? design,
+    ReportScope scope, {
+    bool shown = false,
+    bool footerPage = false,
+  }) {
+    if (design == null) {
+      return null;
+    }
+    final ReportScriptRuntime? s = script;
+    if (s == null) {
+      return _ready(
+        shown || _visible(design.visibleWhen, scope) ? design : _hidden(design),
+        inFlow: !footerPage,
+      );
+    }
+    // Footers print after the last page was laid out: [scope] has theirs.
+    final ReportScope at = footerPage ? scope : _pageScope(scope);
+    final ReportBand band = s.before(design, at);
+    if (!(shown && band.visibleWhen == design.visibleWhen) &&
+        !_visible(band.visibleWhen, scope)) {
+      return _ready(_hidden(design), inFlow: !footerPage);
+    }
+    s.beforeElements(band, at);
+    return _ready(band, inFlow: !footerPage);
+  }
+
+  /// [band] is about to print: what waits for the bottom of the page goes
+  /// there first, unless [band] joins it.
+  ReportBand? _ready(ReportBand? band, {required bool inFlow}) {
+    if (band != null &&
+        inFlow &&
+        (band.newPageBefore || !t.printsAtBottom(band))) {
+      _flushBottom();
+    }
+    return band;
+  }
+
+  /// Boxes that wait for the bottom of the page, with the row that counts
+  /// for its footer.
+  final List<(_Box, ReportValue?)> _bottom = <(_Box, ReportValue?)>[];
+
+  /// Places the box of [band], or keeps it for the bottom of the page.
+  void _put(ReportBand band, _Box box, {bool together = true, ReportValue? row}) {
+    // A subreport does not know where its page ends.
+    if (g._host == null && t.printsAtBottom(band)) {
+      _bottom.add((box, row));
+      return;
+    }
+    _place(box, keepTogether: together);
+    if (row != null) {
+      pageRows.last.add(row);
+    }
+  }
+
+  void _flushBottom() {
+    if (_bottom.isEmpty) {
+      return;
+    }
+    final List<(_Box, ReportValue?)> boxes = _bottom.toList();
+    _bottom.clear();
+    final double height = boxes.fold(
+      0,
+      (double h, (_Box, ReportValue?) b) => h + b.$1.height,
+    );
+    // What is taller than a page starts here. The first page is not fresh
+    // below a report header, which the next one does not have.
+    final ReportBand? header = t.band(ReportBandKind.pageHeader);
+    final double top =
+        t.margins.top + (header == null ? 0 : t.fullHeight(header));
+    if (height > _remaining + ReportGenerator._eps &&
+        (!_fresh ||
+            pages.length == 1 && _cursor > top + ReportGenerator._eps) &&
+        height <= _limit - top + ReportGenerator._eps) {
+      _newPage();
+    }
+    if (height <= _remaining) {
+      _cursor = _limit - height;
+    }
+    for (final (_Box box, ReportValue? row) in boxes) {
+      _place(box, keepTogether: true);
+      if (row != null) {
+        pageRows.last.add(row);
+      }
+    }
+  }
+
+  /// What prints instead of [design] when that does not: its child bands, or
+  /// nothing.
+  ReportBand? _hidden(ReportBand design) =>
+      design.printChildWhenHidden && t.childrenOf(design).isNotEmpty
+      ? _HiddenBand(design)
+      : null;
+
+  /// Runs the scripts for after [band], as returned by [_prepare].
+  void _printed(ReportBand band, ReportScope scope) =>
+      script?.after(band, _pageScope(scope));
+
+  /// Renders something once more without counting twice in the scripts.
+  T _again<T>(T Function() render) {
+    final ReportScriptRuntime? s = script;
+    if (s == null) {
+      return render();
+    }
+    final ReportScriptState state = s.save(base);
+    try {
+      return render();
+    } finally {
+      s.restore(state, base);
+    }
+  }
+
+  /// Keeps [band] for [ReportDocumentLayout.printed].
+  void _keep(ReportBand band, ReportScope scope) {
+    if (script == null || printed.containsKey(band.kind)) {
+      return;
+    }
+    final int before = warnings.length;
+    final ReportBand copy = t.merged(band).copy();
+    _again(() {
+      for (final ReportElement e in copy.elements) {
+        e.visibleWhen = _visible(e.visibleWhen, scope) ? null : 'false';
+        if (e is ReportTextElement && e.text.contains('{{')) {
+          e.text = _filled(e.text, e.format, scope, hideZeros: e.hideZeros);
+        }
+      }
+    });
+    // Printing the band already gave them.
+    warnings.length = before;
+    printed[band.kind] = copy;
+  }
+
+  /// [template] with its values; page numbers stay placeholders.
+  String _filled(
+    String template,
+    String? format,
+    ReportScope scope, {
+    required bool hideZeros,
+  }) {
+    final StringBuffer out = StringBuffer();
+    try {
+      for (final ReportTextSegment s in ReportTemplateText.parse(
+        template,
+      ).segments) {
+        switch (s) {
+          case ReportLiteralSegment(:final String text):
+            out.write(text);
+          case ReportExpressionSegment(
+            :final ReportExpression expression,
+            format: final String? own,
+          ):
+            final String? path = ReportExpression.dottedPath(
+              expression.root,
+            )?.toLowerCase();
+            out.write(
+              const <String>{
+                    'system.pagenumber',
+                    'system.totalpages',
+                    'system.pagecount',
+                  }.contains(path)
+                  ? '{{${expression.source}}}'
+                  : switch (g.engine.evaluate(expression, scope)) {
+                      final ReportValue v
+                          when hideZeros && QudsExpressionEngine.isZero(v) =>
+                        '',
+                      final ReportValue v => g.engine.formatter.format(
+                        v,
+                        own ?? format,
+                      ),
+                    },
+            );
+        }
+      }
+    } on ReportExpressionException {
+      return '#ERR';
+    }
+    return out.toString();
+  }
 
   ReportScope _pageScope(ReportScope scope) => scope.copyWith(
     system: scope.system.copyWith(
-      pageNumber: pages.length,
+      pageNumber: g._host?.system.pageNumber ?? pages.length,
       totalPages: totalPages,
     ),
   );
 
+  /// Prints [rows]. [scope] is what they see besides themselves.
   void _runGroups(
     ReportBand detail,
-    List<ReportValue> rows, {
+    List<ReportValue> rows,
+    ReportScope scope, {
     ReportBand? header,
     ReportBand? footer,
   }) {
-    final ReportBand? groupHeader =
-        header ??
-        (detail.section == 0 ? t.band(ReportBandKind.groupHeader) : null);
-    final ReportBand? groupFooter =
-        footer ??
-        (detail.section == 0 ? t.band(ReportBandKind.groupFooter) : null);
+    // Group bands without a detail band of their own belong to the first one.
+    ReportBand? loose(ReportBandKind kind) {
+      final ReportBand? band = detail.section == 0 ? t.band(kind) : null;
+      return band == null ||
+              t.bandIn(ReportBandKind.detail, band.section) != null
+          ? null
+          : band;
+    }
+
+    final ReportBand? groupHeader = header ?? loose(ReportBandKind.groupHeader);
+    final ReportBand? groupFooter = footer ?? loose(ReportBandKind.groupFooter);
     final String? groupBy =
         _nonEmpty(detail.groupBy) ?? _nonEmpty(groupHeader?.groupBy);
     final List<_Group> groups = groupBy == null
         ? <_Group>[_Group(ReportNull.instance, rows)]
-        : _group(rows, groupBy);
+        : _group(rows, groupBy, scope);
     final String? dataset = detail.dataSet;
     for (int gi = 0; gi < groups.length; gi++) {
       final _Group group = groups[gi];
-      final ReportScope gScope = base.copyWith(
+      final int repeating = _repeating.length;
+      final ReportScope gScope = scope.copyWith(
         group: ReportGroupInfo(key: group.key, rows: group.rows, index: gi),
         aggregateRows: group.rows,
         datasetPath: dataset,
         overrideDataset: dataset != null,
       );
-      if (groupHeader != null && _visible(groupHeader.visibleWhen, gScope)) {
-        if (groupHeader.newPageBefore && !_fresh) {
+      final ReportBand? head = _prepare(groupHeader, gScope);
+      if (head != null) {
+        if (head.newPageBefore && !_fresh) {
           _newPage();
         }
-        final _Box box = _renderBand(groupHeader, _pageScope(gScope));
+        final ReportScriptState? state = script?.save(base);
+        final _Box box = _renderBand(head, _pageScope(gScope));
         final double firstRow = detail.rowHeight ?? detail.height;
         if (box.height + firstRow > _remaining + ReportGenerator._eps &&
             !_fresh) {
+          if (state != null) {
+            script!.restore(state, base);
+          }
           _newPage();
-          _place(_renderBand(groupHeader, _pageScope(gScope)));
+          _place(_renderBand(head, _pageScope(gScope)));
         } else {
           _place(box);
         }
-        if (groupHeader.repeatOnEveryPage) {
-          _repeatGroupBand = groupHeader;
-          _repeatGroupScope = gScope;
+        _printed(head, gScope);
+        if (head.repeatOnEveryPage) {
+          _repeating.add((head, gScope));
         }
       }
-      if (_visible(detail.visibleWhen, gScope)) {
-        _runDetail(detail, group.rows, gScope);
+      final bool shown = _visible(detail.visibleWhen, gScope);
+      if (shown || _hidden(detail) != null) {
+        _runDetail(detail, group.rows, gScope, shown: shown);
       }
-      _repeatGroupBand = null;
-      _repeatGroupScope = null;
-      if (groupFooter != null && _visible(groupFooter.visibleWhen, gScope)) {
-        _place(
-          _renderBand(groupFooter, _pageScope(gScope)),
-          keepTogether: groupFooter.keepTogether,
+      _repeating.length = repeating;
+      final ReportBand? foot = _prepare(groupFooter, gScope);
+      if (foot != null) {
+        _put(
+          foot,
+          _renderBand(foot, _pageScope(gScope)),
+          together: foot.keepTogether,
         );
-        if (groupFooter.newPageAfter && gi < groups.length - 1) {
+        _printed(foot, gScope);
+        if (foot.newPageAfter && gi < groups.length - 1) {
           _newPage();
         }
       }
     }
   }
 
+  ReportTableElement? _shownTable(ReportBand detail, ReportScope scope) {
+    for (final ReportElement e in detail.elements) {
+      if (e is ReportTableElement && _visible(e.visibleWhen, scope)) {
+        return e;
+      }
+    }
+    return null;
+  }
+
   void _runDetail(
     ReportBand detail,
     List<ReportValue> rows,
-    ReportScope gScope,
-  ) {
-    ReportTableElement? table;
-    for (final ReportElement e in detail.elements) {
-      if (e is ReportTableElement && _visible(e.visibleWhen, gScope)) {
-        table = e;
-        break;
+    ReportScope gScope, {
+    required bool shown,
+  }) {
+    ReportBand? prepare(ReportScope scope) =>
+        shown ? _prepare(detail, scope, shown: true) : _hidden(detail);
+    ReportTableElement? table = _shownTable(detail, gScope);
+    if (table != null || detail.dataSet == null) {
+      final ReportBand? band = prepare(gScope);
+      if (band == null) {
+        return;
       }
-    }
-    if (table != null) {
-      _runDetailTable(detail, table, rows, gScope);
+      if (!identical(band, detail)) {
+        table = _shownTable(band, gScope);
+      }
+      final bool lists = _children[detail.section]?.isNotEmpty ?? false;
+      if (table != null) {
+        if (lists) {
+          const String message =
+              'A list cannot print inside the rows of a table';
+          if (!warnings.contains(message)) {
+            warnings.add(message);
+          }
+        }
+        _runDetailTable(band, table, rows, gScope);
+      } else {
+        _put(
+          band,
+          _renderBand(band, _pageScope(gScope)),
+          together: band.keepTogether,
+        );
+      }
+      _printed(band, gScope);
+      if (table == null && lists && band is! _HiddenBand) {
+        _runSections(detail.section, gScope);
+      }
       return;
     }
-    if (detail.dataSet == null) {
-      _place(
-        _renderBand(detail, _pageScope(gScope)),
-        keepTogether: detail.keepTogether,
-      );
+    final bool lists = _children[detail.section]?.isNotEmpty ?? false;
+    // The page footer adds up the rows of the outer list.
+    final bool outermost = t.parentSection(detail.section) == null;
+    if (t.usesColumns(detail)) {
+      _runColumns(detail, rows, gScope, prepare, outermost: outermost);
       return;
     }
-    final double rowHeight = detail.rowHeight ?? detail.height;
     for (int i = 0; i < rows.length; i++) {
-      if (detail.newPageBefore && !_fresh) {
+      final ReportScope rowScope = gScope.copyWith(row: rows[i], rowIndex: i);
+      final ReportBand? band = prepare(rowScope);
+      if (band == null) {
+        continue;
+      }
+      if (band.newPageBefore && !_fresh) {
         _newPage();
       }
-      final ReportScope rowScope = gScope.copyWith(row: rows[i], rowIndex: i);
       final _Box box = _renderBand(
-        detail,
+        band,
         _pageScope(rowScope),
-        baseHeight: rowHeight,
+        baseHeight: band.rowHeight ?? band.height,
       );
-      _place(box, keepTogether: true);
-      pageRows.last.add(rows[i]);
-      if (detail.newPageAfter && i < rows.length - 1) {
+      if (band is _HiddenBand) {
+        _put(band, box);
+        continue;
+      }
+      // The row does not stay alone at the end of a page, without its list.
+      if (!_fresh &&
+          lists &&
+          box.height <= _remaining + ReportGenerator._eps &&
+          box.height + _listStart(detail.section, rowScope) >
+              _remaining + ReportGenerator._eps) {
+        _newPage();
+      }
+      _put(band, box, row: outermost ? rows[i] : null);
+      _printed(band, rowScope);
+      _runSections(detail.section, rowScope);
+      if (band.newPageAfter && i < rows.length - 1) {
         _newPage();
       }
     }
   }
+
+  /// Prints [rows] side by side, see [ReportBand.columns].
+  void _runColumns(
+    ReportBand detail,
+    List<ReportValue> rows,
+    ReportScope gScope,
+    ReportBand? Function(ReportScope scope) prepare, {
+    required bool outermost,
+  }) {
+    final bool down = detail.columnOrder == ReportColumnOrder.down;
+    final double width = t.columnWidthOf(detail);
+    final double step = (width + detail.columnGap) * (t.mirrored ? -1 : 1);
+    final int count = detail.columns;
+
+    // What waits to be placed, as one block.
+    final List<_Box> cells = <_Box>[];
+    final List<(int, double)> spots = <(int, double)>[];
+    final List<ReportValue> waiting = <ReportValue>[];
+    var column = 0;
+    var bottom = 0.0;
+    void flush() {
+      if (cells.isNotEmpty) {
+        _place(_block(cells, spots, step), keepTogether: true);
+        if (outermost) {
+          pageRows.last.addAll(waiting);
+        }
+      }
+      cells.clear();
+      spots.clear();
+      waiting.clear();
+      column = 0;
+      bottom = 0;
+    }
+
+    for (int i = 0; i < rows.length; i++) {
+      final ReportScope rowScope = gScope.copyWith(row: rows[i], rowIndex: i);
+      final ReportBand? band = prepare(rowScope);
+      if (band == null) {
+        continue;
+      }
+      if (band.newPageBefore) {
+        flush();
+        if (!_fresh) {
+          _newPage();
+        }
+      }
+      _columnWidth = width;
+      final _Box box = _renderBand(
+        band,
+        _pageScope(rowScope),
+        baseHeight: band.rowHeight ?? band.height,
+      );
+      _columnWidth = null;
+      if (down) {
+        // A subreport does not know its page: its columns are as long as
+        // each other.
+        final bool full = _remaining.isInfinite
+            ? cells.length >= ((rows.length + count - 1) ~/ count) * (column + 1)
+            : bottom > 0 &&
+                  bottom + box.height > _remaining + ReportGenerator._eps;
+        if (full) {
+          column++;
+          bottom = 0;
+          if (column >= count) {
+            flush();
+            _newPage();
+          }
+        }
+        if (cells.isEmpty &&
+            !_fresh &&
+            box.height > _remaining + ReportGenerator._eps) {
+          _newPage();
+        }
+        spots.add((column, bottom));
+        bottom += box.height;
+      } else {
+        if (cells.length == count) {
+          flush();
+        }
+        spots.add((cells.length, 0));
+      }
+      cells.add(box);
+      if (band is! _HiddenBand) {
+        waiting.add(rows[i]);
+      }
+      _printed(band, rowScope);
+      if (band.newPageAfter && i < rows.length - 1) {
+        flush();
+        _newPage();
+      }
+    }
+    flush();
+  }
+
+  /// [cells] in one box, each at its column and top in [spots].
+  _Box _block(List<_Box> cells, List<(int, double)> spots, double step) {
+    var height = 0.0;
+    final List<ReportPrimitive> out = <ReportPrimitive>[];
+    final List<ReportFlowItem> flow = <ReportFlowItem>[];
+    for (int i = 0; i < cells.length; i++) {
+      final (int column, double top) = spots[i];
+      for (final ReportPrimitive p in cells[i].primitives) {
+        out.add(_move(p, column * step, top));
+      }
+      for (final ReportFlowItem item in cells[i].flow) {
+        flow.add(_moveItem(item, top, dx: column * step));
+      }
+      height = math.max(height, top + cells[i].height);
+    }
+    return _withEntry(
+      _Box(out, height, flow: flow),
+      ReportBandKind.detail,
+      whole: true,
+    );
+  }
+
+  /// Width of the column being printed, or null.
+  double? _columnWidth;
 
   void _runDetailTable(
     ReportBand detail,
@@ -532,6 +1080,7 @@ class _Flow {
       }
       (e.y < table.y ? lead : trail).add(e);
     }
+    script?.current = detail;
     if (lead.isNotEmpty || table.y > 0) {
       final _Box leadBox = _withEntry(
         _renderElements(
@@ -564,22 +1113,34 @@ class _Flow {
     }
     _activeTable = table.showHeader && table.repeatHeader ? table : null;
     _activeTableScope = gScope;
+    final bool outermost = t.parentSection(detail.section) == null;
+    var printedRows = 0;
     for (int i = 0; i < rows.length; i++) {
       final ReportScope rowScope = gScope.copyWith(row: rows[i], rowIndex: i);
+      final ReportTableElement? row = script == null
+          ? table
+          : script!.beforeRow(table, detail, _pageScope(rowScope));
+      if (row == null) {
+        continue;
+      }
       final _Box box = _tableBodyRow(
-        table,
-        table.cells,
+        row,
+        row.cells,
         _pageScope(rowScope),
         detail,
-        stripe: i.isOdd,
+        stripe: printedRows++ % 2 == 1,
         minHeight: minRow,
       );
       if (box.height > _remaining + ReportGenerator._eps && !_fresh) {
         _newPage();
       }
       _place(box);
-      pageRows.last.add(rows[i]);
+      if (outermost) {
+        pageRows.last.add(rows[i]);
+      }
+      script?.afterRow(row, detail, _pageScope(rowScope));
     }
+    script?.current = detail;
     _activeTable = null;
     _activeTableScope = null;
     if (table.footerCells.isNotEmpty) {
@@ -614,36 +1175,63 @@ class _Flow {
         _place(trailBox);
       }
     }
+    for (final ReportBand design in t.childrenOf(detail)) {
+      final ReportBand? child = _prepare(design, gScope);
+      if (child != null) {
+        _place(
+          _renderOne(child, _pageScope(gScope)),
+          keepTogether: child.keepTogether,
+        );
+        _printed(child, gScope);
+      }
+    }
+    script?.current = detail;
   }
 
   // ---------------------------------------------------------------- pages
 
   void _newPage({bool firstPage = false}) {
+    // A subreport breaks where the report that prints it does.
+    if (g._host != null && !firstPage) {
+      return;
+    }
+    _flushBottom();
+    final ReportScriptRuntime? s = script;
+    if (s != null && !firstPage) {
+      _pageStates.add(s.save(base));
+    }
+    final ReportBand? printing = s?.current;
     pages.add(ReportPageLayout(pageNumber: pages.length + 1));
     pageRows.add(<ReportValue>[]);
     final int n = pages.length;
     _cursor = t.margins.top;
-    _limit = t.pageHeight - t.margins.bottom - _footerReserve(n);
+    _limit = g._host != null
+        ? double.infinity
+        : t.pageHeight - t.margins.bottom - _footerReserve(n);
     _freshCursor = _cursor;
     if (firstPage) {
       return;
     }
     _placePageHeader(base, afterReportHeader: false);
+    s?.current = printing;
   }
 
   void _placePageHeader(ReportScope scope, {required bool afterReportHeader}) {
     final int n = pages.length;
-    final ReportBand? header = t.band(ReportBandKind.pageHeader);
-    if (header != null &&
-        (n > 1 || header.printOnFirstPage) &&
-        _visible(header.visibleWhen, _pageScope(scope))) {
+    final ReportBand? design = t.band(ReportBandKind.pageHeader);
+    final ReportBand? header =
+        design != null && (n > 1 || design.printOnFirstPage)
+        ? _prepare(design, _pageScope(scope))
+        : null;
+    if (header != null) {
       _emit(_renderBand(header, _pageScope(scope)));
+      _keep(header, _pageScope(scope));
+      _printed(header, scope);
     }
     if (!afterReportHeader) {
-      final ReportBand? groupBand = _repeatGroupBand;
-      final ReportScope? groupScope = _repeatGroupScope;
-      if (groupBand != null && groupScope != null) {
-        _emit(_renderBand(groupBand, _pageScope(groupScope)));
+      for (final (ReportBand groupBand, ReportScope groupScope)
+          in _repeating) {
+        _emit(_again(() => _renderBand(groupBand, _pageScope(groupScope))));
       }
       final ReportTableElement? table = _activeTable;
       final ReportScope? tableScope = _activeTableScope;
@@ -660,13 +1248,17 @@ class _Flow {
     if (footer == null || (pageNumber == 1 && !footer.printOnFirstPage)) {
       return 0;
     }
-    return footer.designHeight;
+    return t.fullHeight(footer);
   }
 
   void _finishFooters(String? dataset) {
     final ReportBand? footer = t.band(ReportBandKind.pageFooter);
     if (footer == null) {
       return;
+    }
+    final ReportScriptRuntime? s = script;
+    if (s != null) {
+      _pageStates.add(s.save(base));
     }
     for (int i = 0; i < pages.length; i++) {
       final int n = i + 1;
@@ -677,16 +1269,27 @@ class _Flow {
         continue;
       }
       final ReportScope scope = base.copyWith(
-        system: base.system.copyWith(pageNumber: n, totalPages: totalPages),
+        system: base.system.copyWith(
+          pageNumber: g._host?.system.pageNumber ?? n,
+          totalPages: totalPages,
+        ),
         aggregateRows: pageRows[i],
         datasetPath: dataset,
         overrideDataset: dataset != null,
       );
-      if (!_visible(footer.visibleWhen, scope)) {
+      s?.restore(_pageStates[i], base);
+      final ReportBand? band = _prepare(footer, scope, footerPage: true);
+      if (band == null) {
         continue;
       }
-      final _Box box = _renderBand(footer, scope);
-      final double top = t.pageHeight - t.margins.bottom - footer.designHeight;
+      final _Box box = _renderBand(band, scope);
+      _keep(band, scope);
+      s?.after(band, scope);
+      if (g._host != null) {
+        _emit(box);
+        continue;
+      }
+      final double top = t.pageHeight - t.margins.bottom - t.fullHeight(footer);
       for (final ReportPrimitive p in box.primitives) {
         pages[i].primitives.add(_move(p, 0, top));
       }
@@ -701,13 +1304,15 @@ class _Flow {
       entries.add(entry);
     }
     var current = box;
-    if (current.height > _remaining + ReportGenerator._eps && !_fresh) {
+    if (current.height > _remaining + ReportGenerator._eps &&
+        !_fresh &&
+        (box.whole || _breakOf(current) == null)) {
       _newPage();
     }
     var guard = 0;
     while (current.height > _remaining + ReportGenerator._eps && guard < 500) {
       guard++;
-      final double cut = _remaining;
+      final double cut = _breakOf(current) ?? _remaining;
       if (cut <= 1) {
         break;
       }
@@ -727,8 +1332,28 @@ class _Flow {
     _emit(current);
   }
 
+  /// The last place where [box] can be cut to fit on this page, if any.
+  double? _breakOf(_Box box) {
+    double? found;
+    for (final double y in box.breaks) {
+      if (y > _remaining + ReportGenerator._eps) {
+        break;
+      }
+      if (y > 1 && y < box.height - ReportGenerator._eps) {
+        found = y;
+      }
+    }
+    return found;
+  }
+
   void _emit(_Box box) {
     final ReportPageLayout page = pages.last;
+    if (g._host != null) {
+      final double top = _cursor - t.margins.top;
+      breaks
+        ..addAll(box.breaks.map((double y) => top + y))
+        ..add(top + box.height);
+    }
     for (final ReportPrimitive p in box.primitives) {
       page.primitives.add(_move(p, 0, _cursor));
     }
@@ -737,16 +1362,28 @@ class _Flow {
 
   // ---------------------------------------------------------------- data
 
-  List<ReportValue> _prepareRows(ReportBand detail, ReportScope scope) {
+  /// Rows of [detail]: its data set is looked up in [scope]; its filter and
+  /// its order see [inside] and the row.
+  List<ReportValue> _prepareRows(
+    ReportBand detail,
+    ReportScope scope, {
+    ReportScope? inside,
+  }) {
     final String? path = _nonEmpty(detail.dataSet);
     if (path == null) {
       return const <ReportValue>[];
     }
     List<ReportValue> rows = _datasetRows(path, scope);
+    scope = inside ?? scope;
     final String? filter = _nonEmpty(detail.filter);
     if (filter != null) {
+      final Iterable<int> all =
+          (inside == null || rows.length < 32
+              ? null
+              : _joined(detail, filter, rows, scope)) ??
+          Iterable<int>.generate(rows.length);
       rows = <ReportValue>[
-        for (int i = 0; i < rows.length; i++)
+        for (final int i in all)
           if (_visible(filter, scope.copyWith(row: rows[i], rowIndex: i)))
             rows[i],
       ];
@@ -758,9 +1395,91 @@ class _Flow {
     return rows;
   }
 
+  /// Rows of the lists inside others by the field that joins them.
+  final Map<ReportBand, (List<ReportValue>, Map<String, List<int>>)> _joins =
+      <ReportBand, (List<ReportValue>, Map<String, List<int>>)>{};
+
+  /// Indexes of the [rows] that can pass a [filter] like
+  /// `item.order = Parent.id`, so that not every row is tried for every row
+  /// of the outer list. Null when the filter has no such part.
+  List<int>? _joined(
+    ReportBand detail,
+    String filter,
+    List<ReportValue> rows,
+    ReportScope scope,
+  ) {
+    ReportExpression? own;
+    ReportExpression? outer;
+    bool isPath(ReportExpr e, Set<String> heads) => heads.contains(
+      ReportExpression.dottedPath(e)?.split('.').first.toLowerCase(),
+    );
+    const Set<String> row = <String>{'item', 'row', 'record'};
+    const Set<String> parent = <String>{'parent'};
+    void find(ReportExpr e) {
+      if (e is! ReportBinaryExpr || own != null) {
+        return;
+      }
+      if (e.op == ReportBinaryOp.and) {
+        find(e.left);
+        find(e.right);
+      } else if (e.op == ReportBinaryOp.equal) {
+        if (isPath(e.left, row) && isPath(e.right, parent)) {
+          own = ReportExpression.parse(ReportExpression.dottedPath(e.left)!);
+          outer = ReportExpression.parse(ReportExpression.dottedPath(e.right)!);
+        } else if (isPath(e.right, row) && isPath(e.left, parent)) {
+          own = ReportExpression.parse(ReportExpression.dottedPath(e.right)!);
+          outer = ReportExpression.parse(ReportExpression.dottedPath(e.left)!);
+        }
+      }
+    }
+
+    try {
+      find(ReportExpression.parse(filter).root);
+    } on ReportExpressionException {
+      return null;
+    }
+    final ReportExpression? key = own;
+    if (key == null) {
+      return null;
+    }
+    // Two equal values share at least one of these (see reportValuesEqual).
+    List<String> keysOf(ReportValue v) {
+      final num? n = v.asNumber;
+      return <String>['t${v.displayText}', if (n != null) 'n${n.toDouble()}'];
+    }
+
+    var (List<ReportValue> known, Map<String, List<int>> index) =
+        _joins[detail] ??
+        (const <ReportValue>[], const <String, List<int>>{});
+    if (!identical(known, rows)) {
+      index = <String, List<int>>{};
+      for (int i = 0; i < rows.length; i++) {
+        final ReportValue v = _evalParsed(
+          key,
+          scope.copyWith(row: rows[i], rowIndex: i),
+        );
+        for (final String k in keysOf(v)) {
+          (index[k] ??= <int>[]).add(i);
+        }
+      }
+      _joins[detail] = (rows, index);
+    }
+    return <int>{
+      for (final String k in keysOf(_evalParsed(outer!, scope)))
+        ...?index[k],
+    }.toList()..sort();
+  }
+
   List<ReportValue> _datasetRows(String path, ReportScope scope) {
     final ReportValue v = _evaluate(path, scope);
     return switch (v) {
+      // `orders.lines` is a list of lists: the lines of every order.
+      ReportList(:final List<ReportValue> items)
+          when items.any((ReportValue x) => x is ReportList) =>
+        <ReportValue>[
+          for (final ReportValue x in items)
+            if (x is ReportList) ...x.items else if (x is! ReportNull) x,
+        ],
       ReportList(:final List<ReportValue> items) => items,
       ReportNull() => const <ReportValue>[],
       _ => <ReportValue>[v],
@@ -804,14 +1523,18 @@ class _Flow {
     return <ReportValue>[for (final int i in order) rows[i]];
   }
 
-  List<_Group> _group(List<ReportValue> rows, String groupBy) {
+  List<_Group> _group(
+    List<ReportValue> rows,
+    String groupBy,
+    ReportScope scope,
+  ) {
     final ReportExpression expr = ReportExpression.parse(groupBy);
     final Map<String, _Group> byKey = <String, _Group>{};
     final List<_Group> ordered = <_Group>[];
     for (int i = 0; i < rows.length; i++) {
       final ReportValue key = _evalParsed(
         expr,
-        base.copyWith(row: rows[i], rowIndex: i),
+        scope.copyWith(row: rows[i], rowIndex: i),
       );
       final String k = '${key.runtimeType}:${key.displayText}';
       final _Group group = byKey.putIfAbsent(k, () {
@@ -858,7 +1581,12 @@ class _Flow {
   }
 
   /// Typed value of a template (single placeholder) or its text.
-  ReportValue _value(String template, ReportScope scope, String? format) {
+  ReportValue _value(
+    String template,
+    ReportScope scope,
+    String? format, {
+    bool hideZeros = false,
+  }) {
     try {
       final ReportTemplateText parsed = ReportTemplateText.parse(template);
       if (format != null && format.isNotEmpty) {
@@ -866,7 +1594,7 @@ class _Flow {
           g.engine.formatter.format(g.engine.valueOf(parsed, scope), format),
         );
       }
-      return g.engine.valueOf(parsed, scope);
+      return g.engine.valueOf(parsed, scope, hideZeros: hideZeros);
     } on ReportExpressionException catch (e) {
       if (g.strict) {
         rethrow;
@@ -880,8 +1608,9 @@ class _Flow {
   ({String text, ReportValue value}) _textValue(
     String template,
     ReportScope scope,
-    String? format,
-  ) {
+    String? format, {
+    bool hideZeros = false,
+  }) {
     final String? spec = format == null || format.trim().isEmpty
         ? null
         : format;
@@ -892,18 +1621,24 @@ class _Flow {
         value: v,
       );
     }
-    final ReportValue v = _value(template, scope, null);
+    final ReportValue v = _value(template, scope, null, hideZeros: hideZeros);
     return (text: g.engine.formatter.format(v, spec), value: v);
   }
 
   String _text(String template, ReportScope scope, String? format) =>
       _textValue(template, scope, format).text;
 
-  _Box _withEntry(_Box box, ReportBandKind kind) => _Box(
+  _Box _withEntry(
+    _Box box,
+    ReportBandKind kind, {
+    bool whole = false,
+  }) => _Box(
     box.primitives,
     box.height,
     flow: box.flow,
     entry: ReportFlowBand(kind, height: box.height, items: box.flow),
+    breaks: box.breaks,
+    whole: whole,
   );
 
   static String? _nonEmpty(String? s) =>
@@ -911,7 +1646,44 @@ class _Flow {
 
   // ---------------------------------------------------------------- bands
 
+  /// [band] with its child bands below it.
   _Box _renderBand(ReportBand band, ReportScope scope, {double? baseHeight}) {
+    final _Box own = _renderOne(band, scope, baseHeight: baseHeight);
+    final List<ReportBand> children = t.childrenOf(band);
+    if (children.isEmpty) {
+      return own;
+    }
+    final List<_Box> boxes = <_Box>[own];
+    for (final ReportBand design in children) {
+      final ReportBand? child = _prepare(design, scope, footerPage: true);
+      if (child != null) {
+        boxes.add(_renderOne(child, scope));
+        script?.after(child, scope);
+      }
+    }
+    script?.current = band;
+    final List<ReportPrimitive> out = <ReportPrimitive>[];
+    final List<ReportFlowItem> flow = <ReportFlowItem>[];
+    final List<double> breaks = <double>[];
+    var height = 0.0;
+    for (final _Box b in boxes) {
+      if (height > 0) {
+        breaks.add(height);
+      }
+      breaks.addAll(b.breaks.map((double y) => height + y));
+      out.addAll(b.primitives.map((ReportPrimitive p) => _move(p, 0, height)));
+      flow.addAll(b.flow.map((ReportFlowItem i) => _moveItem(i, height)));
+      height += b.height;
+    }
+    return _withEntry(
+      _Box(out, height, flow: flow, breaks: breaks),
+      band.kind,
+      whole: band.keepTogether,
+    );
+  }
+
+  _Box _renderOne(ReportBand band, ReportScope scope, {double? baseHeight}) {
+    script?.current = band;
     final _Box box = _renderElements(
       band.elements,
       scope,
@@ -920,13 +1692,28 @@ class _Flow {
     );
     final String? bg = band.background;
     if (bg == null || box.height <= 0) {
-      return _withEntry(box, band.kind);
+      return _withEntry(box, band.kind, whole: band.keepTogether);
     }
     return _withEntry(
       _Box(
         <ReportPrimitive>[
           ReportRectPrimitive(
-            bounds: ReportRect(t.margins.left, 0, t.contentWidth, box.height),
+            bounds: switch (_columnWidth) {
+              final double w => ReportRect(
+                t.mirrored
+                    ? t.pageWidth - t.margins.right - w
+                    : t.margins.left,
+                0,
+                w,
+                box.height,
+              ),
+              null => ReportRect(
+                t.margins.left,
+                0,
+                t.contentWidth,
+                box.height,
+              ),
+            },
             band: band.kind,
             fill: t.resolveColor(bg, ReportColor.transparent),
           ),
@@ -934,8 +1721,10 @@ class _Flow {
         ],
         box.height,
         flow: box.flow,
+        breaks: box.breaks,
       ),
       band.kind,
+      whole: band.keepTogether,
     );
   }
 
@@ -975,6 +1764,9 @@ class _Flow {
       var s = 0.0;
       for (int m = 0; m < k; m++) {
         final int j = order[m];
+        if (e.overhang || visible[j].overhang) {
+          continue;
+        }
         if (bottoms[j] <= top + ReportGenerator._eps) {
           final double cand = shift[j] + growth[j];
           if (cand > s) {
@@ -987,6 +1779,9 @@ class _Flow {
       growth[i] = box.height - e.height;
       shift[i] = s;
       boxes[i] = box;
+      if (e.overhang) {
+        continue;
+      }
       if (top + e.height > designBottom) {
         designBottom = top + e.height;
       }
@@ -995,10 +1790,42 @@ class _Flow {
         finalBottom = fb;
       }
     }
+    for (int i = 0; i < n; i++) {
+      final ReportElement e = visible[i];
+      final _Box Function(double)? resize = boxes[i]!.resize;
+      if (resize == null ||
+          !switch (e) {
+            ReportTextElement(:final bool stretch) => stretch,
+            ReportWordElement(:final bool stretch) => stretch,
+            ReportShapeElement(:final bool stretch) => stretch,
+            _ => false,
+          }) {
+        continue;
+      }
+      // To the lowest end in the band, or to what is below the element.
+      var bottom = finalBottom;
+      for (int j = 0; j < n; j++) {
+        final ReportElement o = visible[j];
+        if (j != i &&
+            tops[j] >= bottoms[i] - ReportGenerator._eps &&
+            o.x < e.x + e.width - ReportGenerator._eps &&
+            o.x + o.width > e.x + ReportGenerator._eps) {
+          bottom = math.min(bottom, bottoms[i] + shift[j]);
+        }
+      }
+      final double tall = bottom - tops[i] - shift[i];
+      if (tall > boxes[i]!.height + ReportGenerator._eps) {
+        boxes[i] = resize(tall);
+      }
+    }
     final double pad = baseHeight - designBottom;
     var height = baseHeight;
     final double needed = finalBottom + (pad > 0 ? pad : 0);
-    if (needed > height) {
+    if (needed > height ||
+        // Without its document, a band does not keep the space for it.
+        <int>[for (int i = 0; i < n; i++) i].any(
+          (int i) => visible[i] is ReportWordElement && growth[i] < 0,
+        )) {
       height = needed;
     }
     // Paint in document order (z-order); flow items follow reading order.
@@ -1016,6 +1843,10 @@ class _Flow {
       out,
       height < 0 ? 0 : height,
       flow: _inheritBackdrops(out, flow),
+      breaks: <double>[
+        for (int i = 0; i < n; i++)
+          for (final double y in boxes[i]!.breaks) y + tops[i] + shift[i],
+      ]..sort(),
     );
   }
 
@@ -1075,11 +1906,16 @@ class _Flow {
       underline: item.underline,
       background: best.fill,
       spans: item.spans,
+      rotation: item.rotation,
     );
   }
 
-  static ReportFlowItem _moveItem(ReportFlowItem item, double dy) {
-    final ReportRect r = item.rect.translate(0, dy);
+  static ReportFlowItem _moveItem(
+    ReportFlowItem item,
+    double dy, {
+    double dx = 0,
+  }) {
+    final ReportRect r = item.rect.translate(dx, dy);
     return switch (item) {
       ReportFlowText() => ReportFlowText(
         elementId: item.elementId,
@@ -1094,6 +1930,7 @@ class _Flow {
         underline: item.underline,
         background: item.background,
         spans: item.spans,
+        rotation: item.rotation,
       ),
       ReportFlowImage() => ReportFlowImage(
         elementId: item.elementId,
@@ -1125,8 +1962,9 @@ class _Flow {
     return switch (e) {
       ReportTextElement() => _textElement(e, x, scope, kind),
       ReportImageElement() => _imageElement(e, x, scope, kind),
+      ReportWordElement() => _wordElement(e, x, scope, kind),
       ReportBarcodeElement() => _barcodeElement(e, x, scope, kind),
-      ReportShapeElement() => _shapeElement(e, x, kind),
+      ReportShapeElement() => _shapeElement(e, x, scope, kind),
       ReportTableElement() => _inlineTable(e, scope, kind),
       ReportChartElement() => _chartElement(e, x, scope, kind),
       ReportCrosstabElement() => _crosstabElement(e, scope, kind),
@@ -1247,7 +2085,8 @@ class _Flow {
     }
   }
 
-  final Set<String> _subreportStack = <String>{};
+  /// Templates of the subreports by name; null when one cannot be read.
+  final Map<String, ReportTemplate?> _subreports = <String, ReportTemplate?>{};
 
   _Box _subreportElement(
     ReportSubreportElement e,
@@ -1260,52 +2099,117 @@ class _Flow {
       warnings.add('Missing subreport "$name"');
       return _Box(const <ReportPrimitive>[], 0);
     }
-    if (!_subreportStack.add(name)) {
+    if (g._within.contains(name)) {
       warnings.add('Subreport "$name" refers to itself');
       return _Box(const <ReportPrimitive>[], 0);
     }
-    try {
+    final ReportTemplate? child = _subreports.putIfAbsent(name, () {
       final ReportParseResult parsed = QudsReportXmlParser().parse(xml);
-      if (!parsed.readable) {
-        warnings.add('Subreport "$name" has errors');
-        return _Box(const <ReportPrimitive>[], 0);
-      }
-      final ReportTemplate child = parsed.template;
-      child.subreports.addAll(t.subreports);
-      final ReportRecord data = _subreportData(e, scope);
-      final ReportDocumentLayout layout = ReportGenerator(
-        template: child,
-        engine: g.engine,
-        shaper: g.shaper,
-        images: g.images,
-        shapes: g.shapes,
-        now: g.now,
-        userName: g.userName,
-        variableOverrides: g.variableOverrides,
-        strict: g.strict,
-      ).generate(data);
-      final List<ReportPrimitive> out = <ReportPrimitive>[];
-      var cursor = 0.0;
-      final double content =
-          child.pageHeight - child.margins.top - child.margins.bottom;
-      for (final ReportPageLayout page in layout.pages) {
-        for (final ReportPrimitive p in page.primitives) {
-          out.add(_move(p, x - child.margins.left, cursor - child.margins.top));
-        }
-        cursor += content;
-      }
-      warnings.addAll(layout.warnings);
-      final double height = cursor == 0 ? e.height : cursor;
-      if (height > t.pageHeight - t.margins.top - t.margins.bottom) {
-        warnings.add('Subreport "$name" is taller than one page');
-      }
-      return _Box(out, height);
+      return parsed.readable
+          ? (parsed.template..subreports.addAll(t.subreports))
+          : null;
+    });
+    if (child == null) {
+      warnings.add('Subreport "$name" has errors');
+      return _Box(const <ReportPrimitive>[], 0);
+    }
+    try {
+      final ReportScope at = _pageScope(scope);
+      final ReportGenerator inner =
+          ReportGenerator(
+              template: child,
+              engine: g.engine,
+              shaper: g.shaper,
+              images: g.images,
+              shapes: g.shapes,
+              documents: g.documents,
+              now: g.now,
+              userName: g.userName,
+              variableOverrides: <String, ReportValue>{
+                for (final ReportVariable v in t.variables)
+                  if (!child.variables.any(
+                    (ReportVariable c) => c.name == v.name,
+                  ))
+                    v.name: _evaluate('Variables.${v.name}', scope),
+                ...g.variableOverrides,
+              },
+              strict: g.strict,
+            )
+            .._host = at
+            .._within = <String>{...g._within, name};
+      final _Flow strip = _Flow(inner, _subreportData(e, scope), totalPages)
+        ..run();
+      warnings.addAll(strip.warnings);
+      final double left = x - child.margins.left;
+      return _Box(
+        <ReportPrimitive>[
+          for (final ReportPrimitive p in strip.pages.single.primitives)
+            _move(p, left, -child.margins.top),
+        ],
+        strip._cursor - child.margins.top,
+        flow: _stripItems(strip.entries, child, left),
+        breaks: strip.breaks,
+      );
+    } on ReportExpressionException {
+      rethrow;
     } on Object catch (err) {
       warnings.add('Subreport "$name" failed: $err');
       return _Box(const <ReportPrimitive>[], 0);
-    } finally {
-      _subreportStack.remove(name);
     }
+  }
+
+  /// What a subreport printed, one under another, for flow exporters.
+  static List<ReportFlowItem> _stripItems(
+    List<ReportFlowEntry> entries,
+    ReportTemplate child,
+    double left,
+  ) {
+    final List<ReportFlowItem> out = <ReportFlowItem>[];
+    var y = 0.0;
+    for (int i = 0; i < entries.length; i++) {
+      switch (entries[i]) {
+        case ReportFlowBand(
+          :final double height,
+          :final List<ReportFlowItem> items,
+        ):
+          for (final ReportFlowItem item in items) {
+            out.add(_moveItem(item, y, dx: left));
+          }
+          y += height;
+        case final ReportFlowTableRow first:
+          final List<ReportFlowTableRow> rows = <ReportFlowTableRow>[first];
+          var height = first.height;
+          while (i + 1 < entries.length) {
+            final ReportFlowEntry next = entries[i + 1];
+            if (next is! ReportFlowTableRow ||
+                next.table.id != first.table.id ||
+                next.header) {
+              break;
+            }
+            rows.add(next);
+            height += next.height;
+            i++;
+          }
+          final double width = first.columnWidths.fold(
+            0,
+            (double a, double b) => a + b,
+          );
+          out.add(
+            ReportFlowTableBlock(
+              elementId: first.table.id,
+              rect: ReportRect(
+                left + child.elementLeft(first.table.x, width),
+                y,
+                width,
+                height,
+              ),
+              rows: rows,
+            ),
+          );
+          y += height;
+      }
+    }
+    return out;
   }
 
   ReportRecord _subreportData(ReportSubreportElement e, ReportScope scope) {
@@ -1351,6 +2255,65 @@ class _Flow {
     _ => a,
   };
 
+  /// Background and border of an element.
+  List<ReportPrimitive> _frame(
+    ReportElement e,
+    ReportRect r,
+    ReportBandKind kind, {
+    String? background,
+    String? borderColor,
+    double borderWidth = 0,
+    Set<ReportBorderSide> sides = const <ReportBorderSide>{},
+  }) {
+    final ReportColor? fill = background == null
+        ? null
+        : t.resolveColor(background, ReportColor.transparent);
+    final ReportColor? stroke = borderWidth > 0 && sides.isNotEmpty
+        ? t.resolveColor(borderColor, t.textColor)
+        : null;
+    final bool all = sides.length == ReportBorderSide.values.length;
+    if (fill == null && stroke == null) {
+      return const <ReportPrimitive>[];
+    }
+    // Lines are as thick and in the same place as those of a whole border,
+    // and a page break cuts them in the same way.
+    ReportRectPrimitive line(double x, double y, double w, double h) =>
+        ReportRectPrimitive(
+          bounds: ReportRect(
+            x - borderWidth / 2,
+            y - borderWidth / 2,
+            w + borderWidth,
+            h + borderWidth,
+          ),
+          elementId: e.id,
+          band: kind,
+          fill: stroke,
+        );
+    return <ReportPrimitive>[
+      if (fill != null || all)
+        ReportRectPrimitive(
+          bounds: r,
+          elementId: e.id,
+          band: kind,
+          fill: fill,
+          stroke: all ? stroke : null,
+          strokeWidth: borderWidth,
+        ),
+      if (stroke != null && !all)
+        for (final ReportBorderSide side in sides)
+          switch (side) {
+            ReportBorderSide.top => line(r.left, r.top, r.width, 0),
+            ReportBorderSide.bottom => line(r.left, r.bottom, r.width, 0),
+            _ => line(
+              (side == ReportBorderSide.left) != t.mirrored ? r.left : r.right,
+              r.top,
+              0,
+              r.height,
+            ),
+          },
+    ];
+  }
+
   _Box _richText(
     ReportTextElement e,
     double x,
@@ -1376,6 +2339,7 @@ class _Flow {
         run.text,
         scope,
         null,
+        hideZeros: e.hideZeros,
       );
       if (tv.text.isEmpty) {
         continue;
@@ -1461,9 +2425,30 @@ class _Flow {
     if ((e.canGrow && need > h) || (e.canShrink && need < h && need > 0)) {
       h = need;
     }
-    return _Box(
-      out,
+    _Box build(double h) => _Box(
+      <ReportPrimitive>[
+        ..._frame(
+          e,
+          ReportRect(x, 0, e.width, h),
+          kind,
+          background: e.background,
+          borderColor: e.borderColor,
+          borderWidth: e.borderWidth,
+          sides: e.borderSides,
+        ),
+        if (e.editable)
+          _textField(
+            e,
+            x,
+            h,
+            spans.map((ReportFlowSpan s) => s.text).join(),
+            _physical(e.align, rtl: rtl),
+            kind,
+          ),
+        ...out,
+      ],
       h,
+      resize: build,
       flow: <ReportFlowItem>[
         ReportFlowText(
           elementId: e.id,
@@ -1480,6 +2465,7 @@ class _Flow {
         ),
       ],
     );
+    return build(h);
   }
 
   _Box _textElement(
@@ -1488,52 +2474,81 @@ class _Flow {
     ReportScope scope,
     ReportBandKind kind,
   ) {
-    if (e.runs.isNotEmpty) {
+    if (e.runs.isNotEmpty && e.rotation == 0) {
       return _richText(e, x, scope, kind);
     }
     final ({String text, ReportValue value}) tv = _textValue(
-      e.text,
+      e.plainText,
       scope,
       e.format,
+      hideZeros: e.hideZeros,
     );
     final String text = tv.text;
     final ReportFontSpec font = _font(e.style);
     final bool rtl = _rtl(e.direction);
     final ReportTextAlign align = _physical(e.align, rtl: rtl);
-    final double innerWidth = e.width - 2 * e.padding;
-    final ReportShapedText shaped = g.shaper.shape(
+    ReportShapedText shape(double width) => g.shaper.shape(
       text,
       font,
-      maxWidth: innerWidth,
+      maxWidth: width - 2 * e.padding,
       rtl: rtl,
       wrap: e.wordWrap,
       justify: align == ReportTextAlign.justify,
       lineSpacing: e.lineSpacing,
     );
+    if (e.rotation % 180 != 0) {
+      _Box turned(double h) => _textBox(
+        e,
+        x,
+        h,
+        kind,
+        tv,
+        shape(h),
+        font,
+        align,
+        rtl: rtl,
+        resize: turned,
+      );
+      return turned(e.height);
+    }
+    final ReportShapedText shaped = shape(e.width);
     final double need = shaped.height + 2 * e.padding;
     var h = e.height;
     if ((e.canGrow && need > h) || (e.canShrink && need < h)) {
       h = need;
     }
-    final List<ReportPrimitive> out = <ReportPrimitive>[];
+    return _textBox(e, x, h, kind, tv, shaped, font, align, rtl: rtl);
+  }
+
+  _Box _textBox(
+    ReportTextElement e,
+    double x,
+    double h,
+    ReportBandKind kind,
+    ({String text, ReportValue value}) tv,
+    ReportShapedText shaped,
+    ReportFontSpec font,
+    ReportTextAlign align, {
+    required bool rtl,
+    _Box Function(double h)? resize,
+  }) {
+    final String text = tv.text;
     final ReportRect bounds = ReportRect(x, 0, e.width, h);
+    final ReportRect straight = bounds.straight(e.rotation);
     final ReportColor? fill = e.background == null
         ? null
         : t.resolveColor(e.background, ReportColor.transparent);
-    final ReportColor? stroke = e.borderWidth > 0
-        ? t.resolveColor(e.borderColor, t.textColor)
-        : null;
-    if (fill != null || stroke != null) {
-      out.add(
-        ReportRectPrimitive(
-          bounds: bounds,
-          elementId: e.id,
-          band: kind,
-          fill: fill,
-          stroke: stroke,
-          strokeWidth: e.borderWidth,
-        ),
-      );
+    final List<ReportPrimitive> out = _frame(
+      e,
+      bounds,
+      kind,
+      background: e.background,
+      borderColor: e.borderColor,
+      borderWidth: e.borderWidth,
+      sides: e.borderSides,
+    ).toList();
+    if (e.editable && e.rotation == 0) {
+      out.add(_textField(e, x, h, text, align, kind));
     }
     if (text.isNotEmpty) {
       out.add(
@@ -1544,10 +2559,10 @@ class _Flow {
           text: text,
           shaped: shaped,
           contentRect: ReportRect(
-            x + e.padding,
-            e.padding,
-            innerWidth < 0 ? 0 : innerWidth,
-            h - 2 * e.padding < 0 ? 0 : h - 2 * e.padding,
+            straight.left + e.padding,
+            straight.top + e.padding,
+            math.max(0, straight.width - 2 * e.padding),
+            math.max(0, straight.height - 2 * e.padding),
           ),
           font: font,
           color: t.resolveColor(e.style.color, t.textColor),
@@ -1555,12 +2570,18 @@ class _Flow {
           verticalAlign: e.verticalAlign,
           rtl: rtl,
           underline: e.style.underline ?? false,
+          whole: e.rotation != 0,
+          rotation: e.rotation,
         ),
       );
     }
     return _Box(
       out,
       h,
+      resize:
+          resize ??
+          (double h) =>
+              _textBox(e, x, h, kind, tv, shaped, font, align, rtl: rtl),
       flow: <ReportFlowItem>[
         ReportFlowText(
           elementId: e.id,
@@ -1574,6 +2595,7 @@ class _Flow {
           rtl: rtl,
           underline: e.style.underline ?? false,
           background: fill,
+          rotation: e.rotation,
         ),
       ],
     );
@@ -1620,18 +2642,119 @@ class _Flow {
     } else if (e.source.trim().isNotEmpty) {
       warnings.add('Image ${e.displayName}: source "${e.source}" not found');
     }
-    if (e.borderWidth > 0) {
-      out.add(
-        ReportRectPrimitive(
-          bounds: bounds,
+    out.addAll(
+      _frame(
+        e,
+        bounds,
+        kind,
+        borderColor: e.borderColor,
+        borderWidth: e.borderWidth,
+        sides: e.borderSides,
+      ),
+    );
+    return _Box(out, e.height, flow: flow);
+  }
+
+  _Box _wordElement(
+    ReportWordElement e,
+    double x,
+    ReportScope scope,
+    ReportBandKind kind,
+  ) {
+    ReportWordContent? content;
+    final Uint8List? bytes = _sourceBytes(e.source, scope, g.documents);
+    if (bytes != null) {
+      final double inner = e.width - 2 * e.padding;
+      try {
+        content = ReportWordContent.layout(
+          bytes,
+          width: inner < 10 ? 10 : inner,
+          shaper: g.shaper,
+          // The data cannot run expressions of its own.
+          evaluate: g.documents.values.any((Uint8List d) => identical(d, bytes))
+              ? (String s) => _text(s, scope, null)
+              : null,
           elementId: e.id,
           band: kind,
-          stroke: t.resolveColor(e.borderColor, t.textColor),
-          strokeWidth: e.borderWidth,
-        ),
-      );
+        );
+      } on ReportWordException {
+        warnings.add('${e.displayName}: not a Word document (.docx or .rtf)');
+      }
+      for (final String left in content?.warnings ?? const <String>[]) {
+        warnings.add('${e.displayName}: $left is not printed');
+      }
+    } else if (e.source.contains('{{')) {
+      final ReportValue v = _value(e.source, scope, null);
+      final String text = v is ReportText ? v.value.trim() : '';
+      if (v is! ReportText && v is! ReportNull) {
+        warnings.add('${e.displayName}: not a Word document (.docx or .rtf)');
+      } else if (text.isNotEmpty) {
+        // Old records may still have plain text.
+        return _renderElement(
+          ReportTextElement(
+            id: e.id,
+            name: e.name,
+            x: e.x,
+            y: e.y,
+            width: e.width,
+            height: e.height,
+            text: e.source,
+            canGrow: e.canGrow,
+            canShrink: e.canShrink,
+            padding: e.padding,
+            borderColor: e.borderColor,
+            borderWidth: e.borderWidth,
+            borderSides: e.borderSides,
+            background: e.background,
+          ),
+          scope,
+          kind,
+        );
+      }
+    } else if (e.source.trim().isNotEmpty) {
+      warnings.add('${e.displayName}: source "${e.source}" not found');
     }
-    return _Box(out, e.height, flow: flow);
+    final double need = (content?.height ?? 0) + 2 * e.padding;
+    var h = e.height;
+    if ((e.canGrow && need > h) || (e.canShrink && need < h)) {
+      h = need;
+    }
+    final List<ReportPrimitive> out = <ReportPrimitive>[];
+    final double limit = h - 2 * e.padding + 0.5;
+    var cut = false;
+    for (final ReportPrimitive p
+        in content?.primitives ?? const <ReportPrimitive>[]) {
+      if (p.bounds.bottom <= limit) {
+        out.add(_move(p, x + e.padding, e.padding));
+      } else {
+        cut = true;
+      }
+    }
+    if (cut) {
+      warnings.add('${e.displayName}: the document does not fit');
+    }
+    final List<ReportFlowItem> flow = <ReportFlowItem>[
+      for (final ReportFlowItem i in content?.flow ?? const <ReportFlowItem>[])
+        _moveItem(i, e.padding, dx: x + e.padding),
+    ];
+    _Box build(double h) => _Box(
+      <ReportPrimitive>[
+        ..._frame(
+          e,
+          ReportRect(x, 0, e.width, h),
+          kind,
+          background: e.background,
+          borderColor: e.borderColor,
+          borderWidth: e.borderWidth,
+          sides: e.borderSides,
+        ),
+        ...out,
+      ],
+      h,
+      resize: build,
+      flow: flow,
+    );
+    return build(h);
   }
 
   static ReportRect _fit(ReportRect box, ImageSize size, ReportImageFit fit) {
@@ -1667,7 +2790,15 @@ class _Flow {
     }
   }
 
-  Uint8List? _imageBytes(String source, ReportScope scope) {
+  Uint8List? _imageBytes(String source, ReportScope scope) =>
+      _sourceBytes(source, scope, g.images);
+
+  /// Bytes that [source] names in [named], or that it reads from the data.
+  Uint8List? _sourceBytes(
+    String source,
+    ReportScope scope,
+    Map<String, Uint8List> named,
+  ) {
     final String raw = source.trim();
     if (raw.isEmpty) {
       return null;
@@ -1682,9 +2813,12 @@ class _Flow {
     if (s.isEmpty) {
       return null;
     }
-    final Uint8List? named = g.images[s];
-    if (named != null) {
-      return named;
+    if (identical(named, g.documents) && s.startsWith(r'{\rtf')) {
+      return ReportWordContent.rtfBytes(s);
+    }
+    final Uint8List? stored = named[s];
+    if (stored != null) {
+      return stored;
     }
     if (s.startsWith('data:')) {
       final int comma = s.indexOf(',');
@@ -1694,7 +2828,9 @@ class _Flow {
       return _decodeBase64(s.substring(comma + 1));
     }
     final Uint8List? decoded = _decodeBase64(s);
-    if (decoded != null && ImageFit.readSize(decoded) != null) {
+    if (decoded != null &&
+        (ImageFit.readSize(decoded) != null ||
+            ReportWordContent.isDocument(decoded))) {
       return decoded;
     }
     return null;
@@ -1714,7 +2850,11 @@ class _Flow {
     ReportScope scope,
     ReportBandKind kind,
   ) {
-    final String text = _text(e.data, scope, null);
+    final String raw = _text(e.data, scope, null);
+    // What a reader of the code gives.
+    final String text = e.symbology == ReportBarcodeType.code39
+        ? Code39Encoder.normalize(raw)
+        : raw;
     final ReportRect bounds = ReportRect(x, 0, e.width, e.height);
     final ReportColor color = t.resolveColor(e.color, ReportColor.black);
     final List<ReportPrimitive> out = <ReportPrimitive>[];
@@ -1745,6 +2885,7 @@ class _Flow {
             symbology: e.symbology,
             color: color,
             matrix: matrix,
+            rotation: e.rotation,
           ),
         );
         flow.add(
@@ -1756,55 +2897,70 @@ class _Flow {
         );
         return _Box(out, e.height, flow: flow);
       }
-      final List<bool> modules = e.symbology == ReportBarcodeType.ean13
-          ? const Ean13Encoder().encode(text)
-          : const Code128Encoder().encodeWithQuietZone(text);
+      final List<bool> modules = encodeReportBarcode(e.symbology, text);
       final ReportFontSpec font = ReportFontSpec(
         family: t.defaultFont,
         size: e.fontSize,
       );
+      final ReportRect straight = bounds.straight(e.rotation);
       final ReportShapedText? label = e.showText
           ? g.shaper.shape(
               text,
               font,
-              maxWidth: e.width,
+              maxWidth: straight.width,
               rtl: false,
               wrap: false,
             )
           : null;
       final double labelH = label == null ? 0 : label.lineHeight;
-      final double barH = e.height - labelH > 4 ? e.height - labelH : e.height;
+      final double barH = straight.height - labelH > 4
+          ? straight.height - labelH
+          : straight.height;
+      final ReportRect bars = bounds.turn(
+        ReportRect(straight.left, straight.top, straight.width, barH),
+        e.rotation,
+      );
       out.add(
         ReportBarcodePrimitive(
-          bounds: ReportRect(x, 0, e.width, barH),
+          bounds: bars,
           elementId: e.id,
           band: kind,
           symbology: e.symbology,
           color: color,
           modules: modules,
+          rotation: e.rotation,
         ),
       );
       flow.add(
         ReportFlowImage(
           elementId: e.id,
-          rect: ReportRect(x, 0, e.width, barH),
-          bytes: encodeBarcodePng(modules),
+          rect: bars,
+          bytes: encodeBarcodePng(modules, upright: e.rotation % 180 != 0),
         ),
       );
-      if (label != null && barH < e.height) {
+      if (label != null && barH < straight.height) {
+        final ReportRect below = ReportRect(
+          straight.left,
+          straight.top + barH,
+          straight.width,
+          labelH,
+        );
+        final ReportRect turned = bounds.turn(below, e.rotation);
         out.add(
           ReportTextPrimitive(
-            bounds: ReportRect(x, barH, e.width, labelH),
+            bounds: turned,
             elementId: e.id,
             band: kind,
             text: text,
             shaped: label,
-            contentRect: ReportRect(x, barH, e.width, labelH),
+            contentRect: turned.straight(e.rotation),
             font: font,
             color: color,
             align: ReportTextAlign.center,
             verticalAlign: ReportVerticalAlign.top,
             rtl: false,
+            whole: e.rotation != 0,
+            rotation: e.rotation,
           ),
         );
       }
@@ -1814,16 +2970,40 @@ class _Flow {
     return _Box(out, e.height, flow: flow);
   }
 
-  _Box _shapeElement(ReportShapeElement e, double x, ReportBandKind kind) {
+  _Box _shapeElement(
+    ReportShapeElement e,
+    double x,
+    ReportScope scope,
+    ReportBandKind kind,
+  ) {
+    final _Box box = _shapeBox(e, x, e.height, scope, kind);
+    if (e.isCheckBox || e.kind == ReportShapeKind.line && e.width > 0.5) {
+      return box;
+    }
+    return _Box(
+      box.primitives,
+      box.height,
+      flow: box.flow,
+      resize: (double h) => _shapeBox(e, x, h, scope, kind),
+    );
+  }
+
+  _Box _shapeBox(
+    ReportShapeElement e,
+    double x,
+    double height,
+    ReportScope scope,
+    ReportBandKind kind,
+  ) {
     final ReportColor stroke = t.resolveColor(e.strokeColor, t.textColor);
     if (e.kind == ReportShapeKind.line) {
       final bool rising = t.mirrored ? !e.rising : e.rising;
-      final double y1 = rising ? e.height : 0;
-      final double y2 = rising ? 0 : e.height;
+      final double y1 = rising ? height : 0;
+      final double y2 = rising ? 0 : height;
       return _Box(
         <ReportPrimitive>[
           ReportLinePrimitive(
-            bounds: ReportRect(x, 0, e.width, e.height),
+            bounds: ReportRect(x, 0, e.width, height),
             elementId: e.id,
             band: kind,
             x1: x,
@@ -1835,12 +3015,12 @@ class _Flow {
             lineStyle: e.lineStyle,
           ),
         ],
-        e.height,
-        flow: e.height <= e.width * 0.05
+        height,
+        flow: height <= e.width * 0.05
             ? <ReportFlowItem>[
                 ReportFlowRule(
                   elementId: e.id,
-                  rect: ReportRect(x, 0, e.width, e.height),
+                  rect: ReportRect(x, 0, e.width, height),
                   color: stroke,
                   width: e.strokeWidth,
                 ),
@@ -1850,7 +3030,7 @@ class _Flow {
     }
     return _Box(<ReportPrimitive>[
       ReportRectPrimitive(
-        bounds: ReportRect(x, 0, e.width, e.height),
+        bounds: ReportRect(x, 0, e.width, height),
         elementId: e.id,
         band: kind,
         fill: e.fill == null
@@ -1864,13 +3044,14 @@ class _Flow {
         ellipse: e.kind == ReportShapeKind.ellipse,
         lineStyle: e.lineStyle,
       ),
-    ], e.height, flow: <ReportFlowItem>[
+      if (e.isCheckBox) ..._checkBox(e, x, scope, kind, stroke),
+    ], height, flow: <ReportFlowItem>[
       ReportFlowImage(
         elementId: e.id,
-        rect: ReportRect(x, 0, e.width, e.height),
+        rect: ReportRect(x, 0, e.width, height),
         bytes: encodeShapePng(
           width: e.width.round().clamp(1, 512),
-          height: e.height.round().clamp(1, 512),
+          height: height.round().clamp(1, 512),
           rgb: (e.fill == null
                   ? stroke
                   : t.resolveColor(e.fill, ReportColor.transparent))
@@ -1879,6 +3060,77 @@ class _Flow {
         ),
       ),
     ]);
+  }
+
+  // ----------------------------------------------------------- form fields
+
+  /// Field of [e], and its tick for the preview and for paper.
+  List<ReportPrimitive> _checkBox(
+    ReportShapeElement e,
+    double x,
+    ReportScope scope,
+    ReportBandKind kind,
+    ReportColor color,
+  ) {
+    _atomic.add(e.id);
+    final String? when = _nonEmpty(e.checkedWhen);
+    final bool checked = when != null && _evaluate(when, scope).truthy;
+    final double w = e.width;
+    final double h = e.height;
+    return <ReportPrimitive>[
+      ReportFieldPrimitive(
+        bounds: ReportRect(x, 0, w, h),
+        elementId: e.id,
+        band: kind,
+        name: e.name ?? '',
+        checkBox: true,
+        checked: checked,
+      ),
+      if (checked)
+        ReportPathPrimitive(
+          bounds: ReportRect(x, 0, w, h),
+          elementId: e.id,
+          band: kind,
+          points: Float64List.fromList(<double>[
+            x + w * 0.2, h * 0.55, x + w * 0.42, h * 0.78, x + w * 0.8, h * 0.22, //
+          ]),
+          stroke: color,
+          strokeWidth: math.max(0.75, math.min(w, h) * 0.1),
+        ),
+    ];
+  }
+
+  /// Field of [e], which prints [text] in a box of height [height].
+  ReportFieldPrimitive _textField(
+    ReportTextElement e,
+    double x,
+    double height,
+    String text,
+    ReportTextAlign align,
+    ReportBandKind kind,
+  ) {
+    _atomic.add(e.id);
+    // The border of the element stays visible around the field.
+    final double inset = e.borderWidth;
+    final double size = e.style.fontSize ?? t.defaultFontSize;
+    return ReportFieldPrimitive(
+      bounds: ReportRect(
+        x + inset,
+        inset,
+        math.max(1, e.width - 2 * inset),
+        math.max(1, height - 2 * inset),
+      ),
+      elementId: e.id,
+      band: kind,
+      name: e.name ?? '',
+      value: text,
+      multiline: text.contains('\n') || height >= size * 2.6,
+      fontSize: size,
+      align: align,
+      background: e.background == null
+          ? null
+          : t.resolveColor(e.background, ReportColor.white),
+    );
   }
 
   // ---------------------------------------------------------------- charts
@@ -2358,7 +3610,8 @@ class _Flow {
     ReportScope scope,
     ReportBandKind kind,
   ) {
-    final ReportBand band = t.band(kind) ?? ReportBand(kind: kind);
+    final ReportBand band =
+        script?.current ?? t.band(kind) ?? ReportBand(kind: kind);
     final String? set = _nonEmpty(table.dataSet) ?? _nonEmpty(band.dataSet);
     final List<ReportValue> rows = set == null
         ? (scope.aggregateRows ?? const <ReportValue>[])
@@ -2386,17 +3639,29 @@ class _Flow {
     if (table.showHeader) {
       add(_tableHeader(table, tableScope, band));
     }
+    var printedRows = 0;
     for (int i = 0; i < rows.length; i++) {
+      final ReportScope rowScope = tableScope.copyWith(
+        row: rows[i],
+        rowIndex: i,
+      );
+      final ReportTableElement? row = script == null
+          ? table
+          : script!.beforeRow(table, band, rowScope);
+      if (row == null) {
+        continue;
+      }
       add(
         _tableBodyRow(
-          table,
-          table.cells,
-          tableScope.copyWith(row: rows[i], rowIndex: i),
+          row,
+          row.cells,
+          rowScope,
           band,
-          stripe: i.isOdd,
+          stripe: printedRows++ % 2 == 1,
           minHeight: minRow,
         ),
       );
+      script?.afterRow(row, band, rowScope);
     }
     if (table.footerCells.isNotEmpty) {
       add(
@@ -2510,6 +3775,7 @@ class _Flow {
           cell.template,
           scope,
           cell.format,
+          hideZeros: cell.hideZeros,
         );
         texts.add(tv.text);
         values.add(tv.value);
@@ -2709,6 +3975,17 @@ class _Flow {
               bottom: math.max(u.bottom, p.bounds.bottom),
             );
     }
+    final List<({double top, double bottom})> solid =
+        <({double top, double bottom})>[
+          ...units.values,
+          for (final ReportPrimitive p in box.primitives)
+            if (switch (p) {
+              ReportTextPrimitive(:final bool whole) => whole,
+              ReportImagePrimitive(:final bool whole) => whole,
+              _ => false,
+            })
+              (top: p.bounds.top, bottom: p.bounds.bottom),
+        ];
     // An atomic chart that straddles the cut moves as a whole. Retreat the
     // cut to its top, and repeat, so the charts below it keep their spacing
     // instead of being drawn on top of the one that moved.
@@ -2716,7 +3993,7 @@ class _Flow {
     var retreated = true;
     while (retreated) {
       retreated = false;
-      for (final ({double top, double bottom}) unit in units.values) {
+      for (final ({double top, double bottom}) unit in solid) {
         if (unit.top > ReportGenerator._eps &&
             unit.top < splitAt - ReportGenerator._eps &&
             unit.bottom > splitAt + ReportGenerator._eps) {
@@ -2740,7 +4017,7 @@ class _Flow {
         first.add(p);
       } else if (b.top >= cut - ReportGenerator._eps) {
         toRest(p, -cut);
-      } else if (p is ReportTextPrimitive) {
+      } else if (p is ReportTextPrimitive && p.rotation == 0) {
         final double lh = p.shaped.lineHeight;
         final int n = p.shaped.lines.length;
         final double top = p.firstLineTop;
@@ -2791,6 +4068,21 @@ class _Flow {
             -cut,
           );
         }
+      } else if (p is ReportLinePrimitive && p.x1 == p.x2) {
+        ReportLinePrimitive piece(double y1, double y2) => ReportLinePrimitive(
+          bounds: ReportRect(b.left, y1, b.width, y2 - y1),
+          elementId: p.elementId,
+          band: p.band,
+          x1: p.x1,
+          y1: y1,
+          x2: p.x2,
+          y2: y2,
+          color: p.color,
+          width: p.width,
+          lineStyle: p.lineStyle,
+        );
+        first.add(piece(b.top, cut));
+        toRest(piece(cut, b.bottom), -cut);
       } else if (p is ReportRectPrimitive && !p.ellipse) {
         first.add(
           _rectWith(p, ReportRect(b.left, b.top, b.width, cut - b.top)),
@@ -2803,7 +4095,17 @@ class _Flow {
         toRest(p, -b.top);
       }
     }
-    return (_Box(first, cut), _Box(rest, restBottom < 0 ? 0 : restBottom));
+    return (
+      _Box(first, cut),
+      _Box(
+        rest,
+        restBottom < 0 ? 0 : restBottom,
+        breaks: <double>[
+          for (final double y in box.breaks)
+            if (y > cut + ReportGenerator._eps) y - cut,
+        ],
+      ),
+    );
   }
 
   static ReportTextPrimitive _textSlice(
@@ -2860,6 +4162,16 @@ class _Flow {
       );
 }
 
+/// Bars (true) and spaces of a code of one dimension, with its quiet zones.
+/// Throws an [ArgumentError] for characters that [type] does not have.
+List<bool> encodeReportBarcode(ReportBarcodeType type, String data) =>
+    switch (type) {
+      ReportBarcodeType.ean13 => const Ean13Encoder().encode(data),
+      ReportBarcodeType.code39 => const Code39Encoder().encode(data),
+      ReportBarcodeType.code128 || ReportBarcodeType.qr =>
+        const Code128Encoder().encodeWithQuietZone(data),
+    };
+
 /// Copy of [p] shifted by ([dx], [dy]).
 ReportPrimitive _move(ReportPrimitive p, double dx, double dy) {
   if (dx == 0 && dy == 0) {
@@ -2880,6 +4192,8 @@ ReportPrimitive _move(ReportPrimitive p, double dx, double dy) {
       rtl: p.rtl,
       underline: p.underline,
       link: p.link,
+      whole: p.whole,
+      rotation: p.rotation,
     ),
     ReportRectPrimitive() => ReportRectPrimitive(
       bounds: p.bounds.translate(dx, dy),
@@ -2912,7 +4226,9 @@ ReportPrimitive _move(ReportPrimitive p, double dx, double dy) {
       imageRect: p.imageRect.translate(dx, dy),
       cropTop: p.cropTop,
       cropHeight: p.cropHeight,
+      whole: p.whole,
     ),
+    ReportFieldPrimitive() => p.at(p.bounds.translate(dx, dy)),
     ReportBarcodePrimitive() => ReportBarcodePrimitive(
       bounds: p.bounds.translate(dx, dy),
       elementId: p.elementId,
@@ -2921,6 +4237,7 @@ ReportPrimitive _move(ReportPrimitive p, double dx, double dy) {
       color: p.color,
       modules: p.modules,
       matrix: p.matrix,
+      rotation: p.rotation,
     ),
     ReportPathPrimitive() => ReportPathPrimitive(
       bounds: p.bounds.translate(dx, dy),

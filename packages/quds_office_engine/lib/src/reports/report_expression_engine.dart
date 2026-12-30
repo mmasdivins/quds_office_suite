@@ -71,14 +71,33 @@ class ReportGroupInfo {
   final int index;
 }
 
+/// Names that the scripts of a report add to its expressions. Every method
+/// returns null for a name it does not know.
+abstract interface class ReportNames {
+  /// Value of the script variable [name].
+  ReportValue? name(String name);
+
+  /// Property [name] of the element or band [object].
+  ReportValue? member(String object, String name, ReportScope scope);
+
+  /// Result of the script function [name].
+  ReportValue? call(
+    String name,
+    List<ReportValue> arguments,
+    ReportScope scope,
+  );
+}
+
 /// Everything an expression can see.
 ///
 /// Name resolution for a bare identifier: reserved roots (`System`,
-/// `Variables`, `Data`, `Group`, `item`/`row`), then the current row's
+/// `Variables`, `Data`, `Group`, `item`/`row`, and `Parent` in a list that
+/// prints inside another), then the current row's
 /// fields, then root data fields, then variables.
 class ReportScope {
   /// ReportScope API.
   const ReportScope({
+    this.names,
     required this.data,
     required this.variables,
     required this.system,
@@ -88,7 +107,11 @@ class ReportScope {
     this.aggregateRows,
     this.datasetPath,
     this.overrideDataset = false,
+    this.parent,
   });
+
+  /// Names that scripts add.
+  final ReportNames? names;
 
   /// Root data object (`Data.*`).
   final ReportRecord data;
@@ -118,6 +141,10 @@ class ReportScope {
   /// (group bands: `SUM(items.total)` is a subtotal).
   final bool overrideDataset;
 
+  /// Scope of the row that this list prints inside (`Parent.*`), if any. See
+  /// [ReportBand.level].
+  final ReportScope? parent;
+
   /// copyWith API.
   ReportScope copyWith({
     ReportSystemInfo? system,
@@ -127,10 +154,12 @@ class ReportScope {
     List<ReportValue>? aggregateRows,
     String? datasetPath,
     bool? overrideDataset,
+    ReportScope? parent,
     bool clearRow = false,
     bool clearGroup = false,
   }) {
     return ReportScope(
+      names: names,
       data: data,
       variables: variables,
       system: system ?? this.system,
@@ -140,6 +169,7 @@ class ReportScope {
       aggregateRows: aggregateRows ?? this.aggregateRows,
       datasetPath: datasetPath ?? this.datasetPath,
       overrideDataset: overrideDataset ?? this.overrideDataset,
+      parent: parent ?? this.parent,
     );
   }
 }
@@ -230,6 +260,8 @@ class QudsExpressionEngine {
     'TODAY',
     'DATE',
     'YEAR',
+    'WEEK',
+    'WEEKYEAR',
     'MONTH',
     'DAY',
     'NUMBER',
@@ -246,6 +278,9 @@ class QudsExpressionEngine {
     _custom[name.toUpperCase()] = function;
   }
 
+  /// True when [name] is a built-in function.
+  static bool isBuiltIn(String name) => _builtins.contains(name.toUpperCase());
+
   /// True when [name] is a built-in or registered function.
   bool knowsFunction(String name) {
     final String upper = name.toUpperCase();
@@ -255,6 +290,10 @@ class QudsExpressionEngine {
   /// Parses and evaluates [source].
   ReportValue evaluateSource(String source, ReportScope scope) =>
       evaluate(ReportExpression.parse(source), scope);
+
+  /// Evaluates the parsed [root]. Exceptions do not name the source.
+  ReportValue evaluateRoot(ReportExpr root, ReportScope scope) =>
+      _eval(root, scope);
 
   /// Evaluates a parsed expression.
   ReportValue evaluate(ReportExpression expression, ReportScope scope) {
@@ -582,8 +621,17 @@ class QudsExpressionEngine {
   String interpolate(String template, ReportScope scope) =>
       interpolateParsed(ReportTemplateText.parse(template), scope);
 
-  /// Expands a pre-parsed template.
-  String interpolateParsed(ReportTemplateText template, ReportScope scope) {
+  /// Whether [v] is a number that `hideZeros` leaves out.
+  static bool isZero(ReportValue v) =>
+      v is ReportNumber && v.value.abs() < 0.00001;
+
+  /// Expands a pre-parsed template. With [hideZeros], placeholders that give
+  /// zero are left empty.
+  String interpolateParsed(
+    ReportTemplateText template,
+    ReportScope scope, {
+    bool hideZeros = false,
+  }) {
     if (template.segments.length == 1) {
       final ReportTextSegment only = template.segments.first;
       if (only is ReportLiteralSegment) {
@@ -599,7 +647,10 @@ class QudsExpressionEngine {
           :final ReportExpression expression,
           :final String? format,
         ):
-          out.write(formatter.format(evaluate(expression, scope), format));
+          final ReportValue v = evaluate(expression, scope);
+          if (!hideZeros || !isZero(v)) {
+            out.write(formatter.format(v, format));
+          }
       }
     }
     return out.toString();
@@ -607,7 +658,11 @@ class QudsExpressionEngine {
 
   /// Value of a single-placeholder template (`{{item.price}}`) or the
   /// interpolated text otherwise. Exporters use this to keep numbers typed.
-  ReportValue valueOf(ReportTemplateText template, ReportScope scope) {
+  ReportValue valueOf(
+    ReportTemplateText template,
+    ReportScope scope, {
+    bool hideZeros = false,
+  }) {
     final List<ReportTextSegment> segs = template.segments
         .where(
           (ReportTextSegment s) =>
@@ -617,10 +672,13 @@ class QudsExpressionEngine {
     if (segs.length == 1) {
       final ReportTextSegment only = segs.first;
       if (only is ReportExpressionSegment && only.format == null) {
-        return evaluate(only.expression, scope);
+        final ReportValue v = evaluate(only.expression, scope);
+        return hideZeros && isZero(v) ? ReportNull.instance : v;
       }
     }
-    return ReportText(interpolateParsed(template, scope));
+    return ReportText(
+      interpolateParsed(template, scope, hideZeros: hideZeros),
+    );
   }
 
   ReportValue _eval(ReportExpr e, ReportScope scope) {
@@ -628,15 +686,30 @@ class QudsExpressionEngine {
       case ReportLiteralExpr(:final ReportValue value):
         return value;
       case ReportIdentifierExpr(:final String name):
+        final ReportValue? named = scope.names?.name(name);
+        if (named != null) {
+          return named;
+        }
         final ReportValue? overridden = _datasetOverride(e, scope);
         if (overridden != null) {
           return overridden;
         }
         return _identifier(name, scope);
       case ReportMemberExpr(:final ReportExpr target, :final String name):
+        final ReportNames? names = scope.names;
+        if (names != null && target is ReportIdentifierExpr) {
+          final ReportValue? named = _namedMember(names, target, name, scope);
+          if (named != null) {
+            return named;
+          }
+        }
         final ReportValue? overridden = _datasetOverride(e, scope);
         if (overridden != null) {
           return overridden;
+        }
+        final ReportScope? above = _parentScope(e, scope);
+        if (above != null) {
+          return above.row ?? above.data;
         }
         return _member(_eval(target, scope), name, scope);
       case ReportIndexExpr(:final ReportExpr target, :final ReportExpr index):
@@ -676,6 +749,28 @@ class QudsExpressionEngine {
     }
   }
 
+  /// Property [name] of the element [target], unless the data has it.
+  ReportValue? _namedMember(
+    ReportNames names,
+    ReportIdentifierExpr target,
+    String name,
+    ReportScope scope,
+  ) {
+    if (_isReservedRoot(target.name)) {
+      return null;
+    }
+    final ReportValue? found = names.member(target.name, name, scope);
+    if (found == null || target.name.toLowerCase() == 'this') {
+      return found;
+    }
+    bool has(ReportValue v) => switch (v) {
+      ReportRecord() => v.field(name) != null,
+      ReportList(:final List<ReportValue> items) => items.any(has),
+      _ => false,
+    };
+    return has(_identifier(target.name, scope)) ? null : found;
+  }
+
   ReportValue? _datasetOverride(ReportExpr e, ReportScope scope) {
     final String? path = scope.datasetPath;
     final List<ReportValue>? rows = scope.aggregateRows;
@@ -693,6 +788,18 @@ class QudsExpressionEngine {
     }
     return null;
   }
+
+  /// Scope that `Parent`, `Parent.Parent`, … stands for, or null.
+  static ReportScope? _parentScope(ReportExpr e, ReportScope scope) =>
+      switch (e) {
+        ReportIdentifierExpr(:final String name)
+            when name.toLowerCase() == 'parent' =>
+          scope.parent,
+        ReportMemberExpr(:final ReportExpr target, :final String name)
+            when name.toLowerCase() == 'parent' =>
+          _parentScope(target, scope)?.parent,
+        _ => null,
+      };
 
   static bool _isRowName(String name) {
     final String n = name.toLowerCase();
@@ -726,6 +833,10 @@ class QudsExpressionEngine {
     }
     if (_isRowName(n)) {
       return scope.row ?? ReportNull.instance;
+    }
+    final ReportScope? parent = scope.parent;
+    if (parent != null && n == 'parent') {
+      return parent.row ?? parent.data;
     }
     final ReportValue? row = scope.row;
     if (row is ReportRecord) {
@@ -961,12 +1072,46 @@ class QudsExpressionEngine {
       (v is ReportText && v.value.isEmpty) ||
       (v is ReportList && v.items.isEmpty);
 
+  /// Whether [expr] is `item.lines` or a field of it (`item.lines.qty`),
+  /// where each row has a list of its own: in a row, that of the row.
+  static bool _isListOfRow(ReportExpr expr, ReportScope scope) {
+    if (scope.row == null) {
+      return false;
+    }
+    final List<String>? path = ReportExpression.dottedPath(expr)?.split('.');
+    if (path == null || path.length < 2 || !_isRowName(path.first)) {
+      return false;
+    }
+    ReportValue? own(ReportValue? row) =>
+        row is ReportRecord ? row.field(path[1]) : null;
+    final ReportValue? here = own(scope.row);
+    return here is ReportList ||
+        // This one has none, but the others show that it is a list.
+        (here == null || here is ReportNull) &&
+            (scope.aggregateRows?.any(
+                  (ReportValue r) => own(r) is ReportList,
+                ) ??
+                false);
+  }
+
   bool _isRowRelative(ReportExpr expr, ReportScope scope) {
+    if (_isListOfRow(expr, scope)) {
+      return false;
+    }
+    // `item.lines.qty` where the rows are those of `item.lines`.
+    final String? set = scope.overrideDataset ? scope.datasetPath : null;
+    if (set != null &&
+        '${ReportExpression.dottedPath(expr)}.'.toLowerCase().startsWith(
+          '${set.toLowerCase()}.',
+        )) {
+      return false;
+    }
     for (final String id in ReportExpression.identifiers(expr)) {
       if (_isRowName(id)) {
         return true;
       }
-      if (_isReservedRoot(id)) {
+      if (_isReservedRoot(id) ||
+          scope.parent != null && id.toLowerCase() == 'parent') {
         continue;
       }
       if (scope.data.field(id) == null && scope.variables.field(id) == null) {
@@ -1012,6 +1157,10 @@ class QudsExpressionEngine {
     final ReportFunction? custom = _custom[name];
     if (custom != null) {
       return custom(v);
+    }
+    final ReportValue? scripted = scope.names?.call(name, v, scope);
+    if (scripted != null) {
+      return scripted;
     }
     return _builtin(name, v, scope);
   }
@@ -1278,6 +1427,8 @@ class QudsExpressionEngine {
       case 'YEAR':
       case 'MONTH':
       case 'DAY':
+      case 'WEEK':
+      case 'WEEKYEAR':
         _arity(name, a, 1);
         final ReportValue x = a[0];
         final DateTime? d = x is ReportDate
@@ -1289,6 +1440,8 @@ class QudsExpressionEngine {
         return ReportNumber(switch (name) {
           'YEAR' => d.year,
           'MONTH' => d.month,
+          'WEEK' => ReportFormatter.weekOf(d).week,
+          'WEEKYEAR' => ReportFormatter.weekOf(d).year,
           _ => d.day,
         });
       case 'NUMBER':

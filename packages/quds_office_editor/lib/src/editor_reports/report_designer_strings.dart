@@ -340,6 +340,59 @@ class ReportDesignerStrings {
   };
 
   static const Map<String, String> _arabic = <String, String>{
+  'Line {0}: {1:m}': 'السطر {0}: {1:m}',
+  'Line {0}': 'السطر {0}',
+  '"{0}" has no property "{1}"': 'ليس لـ "{0}" خاصية "{1}"',
+  '"{0}" has no "{1}" to change': 'لا يمكن تغيير "{1}" في "{0}"',
+  'There is no element "{0}"': 'لا يوجد عنصر "{0}"',
+  'There is no table "{0}"': 'لا يوجد جدول "{0}"',
+  'There is no "{0}" in the report script': 'لا يوجد "{0}" في برنامج التقرير',
+  '"{0}" is not declared; write "var {1} = …"': '"{0}" غير معرّف؛ اكتب "var {1} = …"',
+  'To change the variable, write "Variables.{0} = …"': 'لتغيير المتغير اكتب "Variables.{0} = …"',
+  '{0}() takes {1} values, not {2}': '{0}() تقبل {1} قيمة وليس {2}',
+  '"{0}" has cells 0 to {1}': 'خلايا "{0}" من 0 إلى {1}',
+  'A cell has no "{0}" to change': 'لا يمكن تغيير "{0}" في خلية',
+  '"{0}" cannot be changed': 'لا يمكن تغيير "{0}"',
+  'The data cannot be changed': 'لا يمكن تغيير البيانات',
+  'Functions belong in the report script': 'مكان الدوال هو برنامج التقرير',
+  'Function "{0}" is declared twice': 'الدالة "{0}" معرّفة مرتين',
+  '"{0}" is a reserved name': '"{0}" اسم محجوز',
+  '"{0}" is a function of the reports': '"{0}" دالة موجودة في التقارير',
+  'This does nothing; assign it or call a function': 'هذا لا يفعل شيئًا؛ أسنده أو استدعِ دالة',
+  'A statement is missing': 'تعليمة ناقصة',
+  'Scripts': 'البرامج النصية',
+  'Edit scripts': 'تحرير البرامج النصية',
+  'See, write, and check the scripts of the report': 'عرض برامج التقرير النصية وكتابتها وفحصها',
+  'Editable field': 'حقل قابل للتعبئة',
+  'A box that the reader of the PDF can fill in.': 'مربع يمكن لقارئ ملف PDF تعبئته.',
+  'Check box': 'خانة اختيار',
+  'A box that the reader of the PDF can tick.': 'خانة يمكن لقارئ ملف PDF تحديدها.',
+  'Editable in PDF': 'قابل للتعبئة في PDF',
+  'Check box in PDF': 'خانة اختيار في PDF',
+  'Ticked when': 'محددة عندما',
+  'never': 'أبدًا',
+  'Check and run': 'فحص وتشغيل',
+  'Only those with a script': 'ذات البرامج النصية فقط',
+  'Discard the changes to the scripts?': 'تجاهل تغييرات البرامج النصية؟',
+  'Keep editing': 'متابعة التحرير',
+  'Discard': 'تجاهل',
+  'Save': 'حفظ',
+  'Cancel': 'إلغاء',
+  'Help': 'مساعدة',
+  'Search': 'بحث',
+  'Statements': 'التعليمات',
+  'Functions': 'الدوال',
+  'No mistakes in what is written. "Check and run" also runs the scripts with the preview data.': 'لا أخطاء في المكتوب. "فحص وتشغيل" يشغّل البرامج أيضًا ببيانات المعاينة.',
+  'The scripts ran with the preview data without problems.': 'عملت البرامج ببيانات المعاينة دون مشاكل.',
+  'Declare a variable': 'تعريف متغير',
+  'Condition': 'شرط',
+  'Repeat for each row': 'تكرار لكل صف',
+  'Repeat with a counter': 'تكرار بعدّاد',
+  'Repeat while it is true': 'تكرار ما دام صحيحًا',
+  'Function of the report script': 'دالة في برنامج التقرير',
+  'Add a message to the warnings': 'إضافة رسالة إلى التحذيرات',
+  'Comment': 'تعليق',
+  'Ctrl+Space shows what can be written at the cursor.': 'Ctrl+Space يعرض ما يمكن كتابته عند المؤشر.',
     // Problems panel.
     'Problems': 'المشاكل',
     'Unreadable file': 'ملف غير قابل للقراءة',
@@ -348,6 +401,127 @@ class ReportDesignerStrings {
     'Size or position': 'الحجم أو الموضع',
     'Missing value': 'قيمة ناقصة',
     'Duplicate name': 'اسم مكرر',
+    'Script': 'برنامج نصي',
+    'SQL query':
+        'استعلام SQL',
+    'Connection':
+        'الاتصال',
+    'Parameters':
+        'المعاملات',
+    'Run query':
+        'تشغيل الاستعلام',
+    '+ New SQL table': '+ جدول SQL جديد',
+    'Edit SQL': 'تحرير SQL',
+    'Unknown language "{0}" for dates: use {1}':
+        'لغة غير معروفة «{0}» للتواريخ: استخدم {1}',
+    'Rotation can be 0, 90, 180 or 270; using {0}':
+        'يمكن أن يكون التدوير 0 أو 90 أو 180 أو 270؛ يُستخدم {0}',
+    'A turned text cannot be filled in; it prints as text':
+        'لا يمكن تعبئة نص مدوّر؛ يُطبع كنص',
+    'Year that the week belongs to':
+        'السنة التي ينتمي إليها الأسبوع',
+    'Week of the year (ISO 8601)':
+        'أسبوع السنة (ISO 8601)',
+    'Create table':
+        'إنشاء الجدول',
+    'Put it on the page':
+        'ضعه في الصفحة',
+    'Name of the table':
+        'اسم الجدول',
+    'The query has changed: run it again to see its rows.':
+        'تغيّر الاستعلام: شغّله مرة أخرى لعرض صفوفه.',
+    'Run the query to see its rows and choose the columns.':
+        'شغّل الاستعلام لعرض صفوفه واختيار الأعمدة.',
+    'New parameters. The report will ask for them before printing. Give a value to try the query:':
+        'معاملات جديدة. سيطلبها التقرير قبل الطباعة. أدخل قيمة لتجربة الاستعلام:',
+    'Table from a query':
+        'جدول من استعلام',
+    'Write a SELECT and put its rows on the page':
+        'اكتب استعلام SELECT وضع صفوفه في الصفحة',
+    '+ Table from SQL':
+        '+ جدول من SQL',
+    'Table from SQL':
+        'جدول من SQL',
+    'Language of dates':
+        'لغة التواريخ',
+    'Rotation':
+        'التدوير',
+    'Reading data…': 'جارٍ قراءة البيانات…',
+    'Press "Run query" to see the rows and columns of the query.': 'اضغط «تشغيل الاستعلام» لعرض صفوف الاستعلام وأعمدته.',
+    'The query gives no rows.': 'لا يعطي الاستعلام أي صفوف.',
+    'New SQL table':
+        'جدول SQL جديد',
+    'Rows come from the SQL query':
+        'الصفوف تأتي من استعلام SQL',
+    'Reading data':
+        'جارٍ قراءة البيانات',
+    'The query failed':
+        'فشل الاستعلام',
+    'Showing the first {0} rows':
+        'عرض أول {0} صف',
+    'Only one query can run':
+        'يمكن تشغيل استعلام واحد فقط',
+    'The query is empty':
+        'الاستعلام فارغ',
+    'A query starts with SELECT or WITH':
+        'يبدأ الاستعلام بـ SELECT أو WITH',
+    'Queries can only read data: {0} is not allowed':
+        'الاستعلامات للقراءة فقط: {0} غير مسموح',
+    'The query has no connection':
+        'لا يوجد اتصال للاستعلام',
+    'Unknown connection "{0}"':
+        'اتصال غير معروف "{0}"',
+    'Parameter :{0} is not a variable of the report':
+        'المعامل :{0} ليس متغيرًا في التقرير',
+    'Column "{0}" needs an alias: letters, digits and _':
+        'العمود "{0}" يحتاج إلى اسم بديل: حروف وأرقام و _',
+    'Column "{0}" is there twice':
+        'العمود "{0}" مكرر',
+    'Data, variables, and bands to drag onto the report':
+        'بيانات ومتغيرات وأشرطة لسحبها إلى التقرير',
+    'Add tables with the Data button':
+        'أضف الجداول بزر البيانات',
+    'This band always prints at the same place':
+        'يُطبع هذا الشريط دائمًا في المكان نفسه',
+    'That section already has a band of this kind':
+        'في ذلك القسم شريط من هذا النوع',
+    'Bands of the base report cannot be moved':
+        'لا يمكن نقل أشرطة تقرير الأساس',
+    'This band does not repeat "{0}", so only one value prints':
+        'لا يكرر هذا الشريط "{0}"، لذلك تُطبع قيمة واحدة فقط',
+    'This table repeats "{0}", not "{1}"':
+        'يكرر هذا الجدول "{0}" وليس "{1}"',
+    'Before print': 'قبل الطباعة',
+    'After print': 'بعد الطباعة',
+    'Report script': 'البرنامج النصي للتقرير',
+    'Base report':
+        'تقرير الأساس',
+    'Inherits from':
+        'يرث من',
+    'Changed here':
+        'تم تغييره هنا',
+    'Reset to base':
+        'إعادة إلى الأساس',
+    'Detach from base':
+        'فصل عن الأساس',
+    'Elements of the base report cannot be deleted; hide them with Visible when: false':
+        'لا يمكن حذف عناصر تقرير الأساس؛ أخفها بشرط الظهور: false',
+    'Bands of the base report cannot be removed':
+        'لا يمكن إزالة أشرطة تقرير الأساس',
+    'Elements of the base report cannot be renamed':
+        'لا يمكن إعادة تسمية عناصر تقرير الأساس',
+    'Base reports inherit from each other: {0}':
+        'تقارير الأساس يرث بعضها من بعض: {0}',
+    'Base report "{0}" is missing; its last copy is used':
+        'تقرير الأساس "{0}" غير موجود؛ تُستخدم آخر نسخة منه',
+    'Base report "{0}" is damaged; its last copy is used: {1:m}':
+        'تقرير الأساس "{0}" تالف؛ تُستخدم آخر نسخة منه: {1:m}',
+    'The report has errors; its base "{0}" was not updated':
+        'في التقرير أخطاء؛ لم يُحدَّث أساسه "{0}"',
+    'The report keeps its own file "{0}" instead of the base':
+        'يحتفظ التقرير بملفه "{0}" بدلاً من ملف الأساس',
+    'Element "{0}" is now "{1}", because the base has that name':
+        'صار اسم العنصر "{0}" هو "{1}" لأن الأساس يستخدم ذلك الاسم',
     'Invalid value': 'قيمة غير صالحة',
     'Report structure': 'بنية التقرير',
     'Not supported': 'غير مدعوم',
@@ -469,6 +643,17 @@ class ReportDesignerStrings {
     'Group Footer': 'تذييل المجموعة',
     'Page Footer': 'تذييل الصفحة',
     'Report Summary': 'ملخص التقرير',
+    'Child': 'شريط تابع',
+    'Add child band': 'إضافة شريط تابع',
+    'Child if hidden': 'التابع عند الإخفاء',
+    'A child band goes below another band: add that one first':
+        'الشريط التابع يأتي أسفل شريط آخر: أضف ذلك الشريط أولًا',
+    'Column width': 'عرض العمود',
+    'Print at bottom': 'الطباعة أسفل الصفحة',
+    'Column gap': 'المسافة بين الأعمدة',
+    'Fill first': 'التعبئة أولًا',
+    'across': 'عرضيًا',
+    'down': 'إلى الأسفل',
     'Report header': 'رأس التقرير',
     'Page header': 'رأس الصفحة',
     'Group header': 'رأس المجموعة',
@@ -605,7 +790,20 @@ class ReportDesignerStrings {
     'Vertical align': 'المحاذاة العمودية',
     'Direction': 'الاتجاه',
     'Can grow': 'يتمدد',
+    'En': 'الإنجليزية',
+    'Ca': 'الكتالونية',
+    'Es': 'الإسبانية',
+    'Fr': 'الفرنسية',
+    'De': 'الألمانية',
+    'Ar': 'العربية',
+    'Can leave the band': 'يمكنه تجاوز الشريط',
     'Can shrink': 'ينكمش',
+    'Stretch to band': 'تمديد إلى ارتفاع الشريط',
+    'Hide zeros': 'إخفاء الأصفار',
+    'Border left': 'الإطار الأيسر',
+    'Border top': 'الإطار العلوي',
+    'Border right': 'الإطار الأيمن',
+    'Border bottom': 'الإطار السفلي',
     'Word wrap': 'التفاف النص',
     'Padding': 'الحشوة',
     'Line spacing': 'تباعد الأسطر',
@@ -845,8 +1043,8 @@ class ReportDesignerStrings {
         'صورة. استورد PNG أو JPEG فتُحفظ داخل التقرير.',
     'One row for every record. Bind each column to a field.':
         'صف لكل سجل. اربط كل عمود بحقل.',
-    'A Code 128 barcode from a number or a field.':
-        'باركود Code 128 من رقم أو من حقل.',
+    'A Code 128, Code 39 or EAN-13 barcode from a number or a field.':
+        'باركود Code 128, Code 39, EAN-13 من رقم أو من حقل.',
     'A square code for a link, a reference, or a field.':
         'رمز مربّع لرابط أو مرجع أو حقل.',
     'A straight rule for separators and underlines.':
@@ -877,6 +1075,24 @@ class ReportDesignerStrings {
     'PDF document': 'مستند PDF',
     'Excel workbook': 'مصنف Excel',
     'Word document': 'مستند Word',
+    'Rich Text': 'نص منسق',
+    'Formatted text from a field of the data that holds a .docx or RTF, such as the notes of a line.':
+        'نص منسق من حقل في البيانات يحتوي على ملف .docx أو RTF، مثل ملاحظات السطر.',
+    'Field with the .docx or RTF, such as {{item.notes}}':
+        'الحقل الذي فيه ملف .docx أو RTF، مثل {{item.notes}}',
+    'A small report inside this one. Double-click it to edit what it prints.':
+        'تقرير صغير داخل هذا التقرير. انقر عليه نقرًا مزدوجًا لتحرير ما يطبعه.',
+    'Edit content…': 'تحرير المحتوى…',
+    'Back to the report': 'العودة إلى التقرير',
+    'This subreport cannot be read': 'تعذرت قراءة هذا التقرير الفرعي',
+    'Prints inside': 'يطبع داخل',
+    'Level must be a whole number': 'يجب أن يكون المستوى عددًا صحيحًا',
+    'There is no detail band above to print this one inside':
+        'لا يوجد شريط تفاصيل أعلاه ليطبع هذا الشريط داخله',
+    'The detail band above has a table: nothing can print inside its rows. Use texts instead of a table':
+        'شريط التفاصيل أعلاه فيه جدول: لا يمكن طباعة شيء داخل صفوفه. استخدم نصوصًا بدلًا من الجدول',
+    'A list cannot print inside the rows of a table':
+        'لا يمكن طباعة قائمة داخل صفوف جدول',
     'Align left': 'محاذاة لليسار',
     'Align centers': 'توسيط أفقي',
     'Align right': 'محاذاة لليمين',
@@ -990,6 +1206,16 @@ class ReportDesignerStrings {
     'Rows by one field, columns by another, with a total.':
         'صفوف بحسب حقل وأعمدة بحسب حقل آخر، مع إجمالي.',
     'Subreport': 'تقرير فرعي',
+    'A .docx or .rtf printed with its own formatting, over the pages it needs.':
+        'ملف ‎.docx أو ‎.rtf يُطبع بتنسيقه الخاص على ما يلزم من صفحات.',
+    'Embedded document name, or {{expression}} with a .docx or RTF':
+        'اسم مستند مضمّن، أو {{تعبير}} يعطي ملف ‎.docx أو RTF',
+    'Import Word document…':
+        'استيراد مستند Word…',
+    'Replace Word document…':
+        'استبدال مستند Word…',
+    'The chosen file is not a Word document (.docx or .rtf)':
+        'الملف المختار ليس مستند Word ‏(.docx أو .rtf)',
     'A child template stored in the same report file.':
         'قالب فرعي محفوظ في ملف التقرير نفسه.',
     'Row field': 'حقل الصفوف',

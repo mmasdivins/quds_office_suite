@@ -1,5 +1,65 @@
 /// German texts of the report designer, by the English ones.
 const Map<String, String> reportDesignerGerman = <String, String>{
+  'Line {0}: {1:m}': 'Zeile {0}: {1:m}',
+  'Line {0}': 'Zeile {0}',
+  '"{0}" has no property "{1}"': '„{0}“ hat keine Eigenschaft „{1}“',
+  '"{0}" has no "{1}" to change': '„{0}“ hat kein änderbares „{1}“',
+  'There is no element "{0}"': 'Es gibt kein Element „{0}“',
+  'There is no table "{0}"': 'Es gibt keine Tabelle „{0}“',
+  'There is no "{0}" in the report script': 'Im Berichtsskript gibt es kein „{0}“',
+  '"{0}" is not declared; write "var {1} = …"': '„{0}“ ist nicht deklariert; schreiben Sie „var {1} = …“',
+  'To change the variable, write "Variables.{0} = …"': 'Zum Ändern der Variable „Variables.{0} = …“ schreiben',
+  '{0}() takes {1} values, not {2}': '{0}() nimmt {1} Werte, nicht {2}',
+  '"{0}" has cells 0 to {1}': '„{0}“ hat die Zellen 0 bis {1}',
+  'A cell has no "{0}" to change': 'Eine Zelle hat kein änderbares „{0}“',
+  '"{0}" cannot be changed': '„{0}“ lässt sich nicht ändern',
+  'The data cannot be changed': 'Die Daten lassen sich nicht ändern',
+  'Functions belong in the report script': 'Funktionen gehören in das Berichtsskript',
+  'Function "{0}" is declared twice': 'Die Funktion „{0}“ ist doppelt deklariert',
+  '"{0}" is a reserved name': '„{0}“ ist ein reservierter Name',
+  '"{0}" is a function of the reports': '„{0}“ ist schon eine Funktion der Berichte',
+  'This does nothing; assign it or call a function': 'Das bewirkt nichts; weisen Sie es zu oder rufen Sie eine Funktion auf',
+  'A statement is missing': 'Eine Anweisung fehlt',
+  'Data, variables, and bands to drag onto the report': 'Daten, Variablen und Bänder zum Ziehen auf den Bericht',
+  'Add tables with the Data button': 'Tabellen über die Schaltfläche „Daten“ hinzufügen',
+  'This band always prints at the same place': 'Dieses Band wird immer an derselben Stelle gedruckt',
+  'That section already has a band of this kind': 'Dieser Abschnitt hat schon ein solches Band',
+  'Bands of the base report cannot be moved': 'Bänder des Basisberichts lassen sich nicht verschieben',
+  'This band does not repeat "{0}", so only one value prints': 'Dieses Band wiederholt „{0}“ nicht, daher wird nur ein Wert gedruckt',
+  'This table repeats "{0}", not "{1}"': 'Diese Tabelle wiederholt „{0}“, nicht „{1}“',
+  'Scripts': 'Skripte',
+  'Edit scripts': 'Skripte bearbeiten',
+  'See, write, and check the scripts of the report': 'Die Skripte des Berichts sehen, schreiben und prüfen',
+  'Editable field': 'Ausfüllbares Feld',
+  'A box that the reader of the PDF can fill in.': 'Ein Feld, das man in der PDF-Datei ausfüllen kann.',
+  'Check box': 'Kontrollkästchen',
+  'A box that the reader of the PDF can tick.': 'Ein Kästchen, das man in der PDF-Datei ankreuzen kann.',
+  'Editable in PDF': 'In PDF ausfüllbar',
+  'Check box in PDF': 'Kontrollkästchen in PDF',
+  'Ticked when': 'Angekreuzt, wenn',
+  'never': 'nie',
+  'Check and run': 'Prüfen und ausführen',
+  'Only those with a script': 'Nur die mit Skript',
+  'Discard the changes to the scripts?': 'Änderungen an den Skripten verwerfen?',
+  'Keep editing': 'Weiter bearbeiten',
+  'Discard': 'Verwerfen',
+  'Save': 'Speichern',
+  'Cancel': 'Abbrechen',
+  'Help': 'Hilfe',
+  'Search': 'Suchen',
+  'Statements': 'Anweisungen',
+  'Functions': 'Funktionen',
+  'No mistakes in what is written. "Check and run" also runs the scripts with the preview data.': 'Im Text sind keine Fehler. „Prüfen und ausführen“ führt die Skripte auch mit den Vorschaudaten aus.',
+  'The scripts ran with the preview data without problems.': 'Die Skripte liefen mit den Vorschaudaten ohne Probleme.',
+  'Declare a variable': 'Variable deklarieren',
+  'Condition': 'Bedingung',
+  'Repeat for each row': 'Für jede Zeile wiederholen',
+  'Repeat with a counter': 'Mit Zähler wiederholen',
+  'Repeat while it is true': 'Wiederholen, solange es stimmt',
+  'Function of the report script': 'Funktion des Berichtsskripts',
+  'Add a message to the warnings': 'Meldung zu den Warnungen hinzufügen',
+  'Comment': 'Kommentar',
+  'Ctrl+Space shows what can be written at the cursor.': 'Strg+Leertaste zeigt, was an der Schreibmarke möglich ist.',
   'Problems': 'Probleme',
   'Unreadable file': 'Datei nicht lesbar',
   'Formula error': 'Fehler in der Formel',
@@ -129,6 +189,17 @@ const Map<String, String> reportDesignerGerman = <String, String>{
   'Group Footer': 'Gruppenfuß',
   'Page Footer': 'Seitenfuß',
   'Report Summary': 'Berichtsende',
+  'Child': 'Unterband',
+  'Add child band': 'Unterband hinzufügen',
+  'Child if hidden': 'Unterband trotzdem',
+  'A child band goes below another band: add that one first':
+      'Ein Unterband steht unter einem anderen Band: zuerst dieses hinzufügen',
+  'Column width': 'Spaltenbreite',
+  'Print at bottom': 'Am Seitenende drucken',
+  'Column gap': 'Spaltenabstand',
+  'Fill first': 'Zuerst füllen',
+  'across': 'quer',
+  'down': 'nach unten',
   'Report header': 'Berichtskopf',
   'Page header': 'Seitenkopf',
   'Group header': 'Gruppenkopf',
@@ -263,7 +334,20 @@ const Map<String, String> reportDesignerGerman = <String, String>{
   'Vertical align': 'Vertikal',
   'Direction': 'Schreibrichtung',
   'Can grow': 'Kann wachsen',
+  'En': 'Englisch',
+  'Ca': 'Katalanisch',
+  'Es': 'Spanisch',
+  'Fr': 'Französisch',
+  'De': 'Deutsch',
+  'Ar': 'Arabisch',
+  'Can leave the band': 'Darf über das Band hinausgehen',
   'Can shrink': 'Kann schrumpfen',
+  'Stretch to band': 'An Bandhöhe anpassen',
+  'Hide zeros': 'Nullen ausblenden',
+  'Border left': 'Rahmen links',
+  'Border top': 'Rahmen oben',
+  'Border right': 'Rahmen rechts',
+  'Border bottom': 'Rahmen unten',
   'Word wrap': 'Zeilenumbruch',
   'Padding': 'Innenabstand',
   'Line spacing': 'Zeilenabstand',
@@ -500,8 +584,8 @@ const Map<String, String> reportDesignerGerman = <String, String>{
       'Ein Bild. Importieren Sie PNG oder JPEG; es wird im Bericht gespeichert.',
   'One row for every record. Bind each column to a field.':
       'Eine Zeile je Datensatz. Verbinden Sie jede Spalte mit einem Feld.',
-  'A Code 128 barcode from a number or a field.':
-      'Ein Barcode (Code 128) aus einer Zahl oder einem Feld.',
+  'A Code 128, Code 39 or EAN-13 barcode from a number or a field.':
+      'Ein Barcode (Code 128, Code 39, EAN-13) aus einer Zahl oder einem Feld.',
   'A square code for a link, a reference, or a field.':
       'Ein quadratischer Code für einen Link, ein Zeichen oder ein Feld.',
   'A straight rule for separators and underlines.':
@@ -532,6 +616,25 @@ const Map<String, String> reportDesignerGerman = <String, String>{
   'PDF document': 'PDF-Dokument',
   'Excel workbook': 'Excel-Arbeitsmappe',
   'Word document': 'Word-Dokument',
+  'Rich Text': 'Formatierter Text',
+  'Formatted text from a field of the data that holds a .docx or RTF, such as the notes of a line.':
+      'Formatierter Text aus einem Datenfeld mit einer .docx oder RTF, zum Beispiel die Bemerkungen einer Zeile.',
+  'Field with the .docx or RTF, such as {{item.notes}}':
+      'Feld mit der .docx oder RTF, zum Beispiel {{item.notes}}',
+  'A small report inside this one. Double-click it to edit what it prints.':
+      'Ein kleiner Bericht in diesem. Ein Doppelklick öffnet seinen Inhalt.',
+  'Edit content…': 'Inhalt bearbeiten…',
+  'Back to the report': 'Zurück zum Bericht',
+  'This subreport cannot be read':
+      'Dieser Unterbericht kann nicht gelesen werden',
+  'Prints inside': 'Druckt innerhalb von',
+  'Level must be a whole number': 'Die Ebene muss eine ganze Zahl sein',
+  'There is no detail band above to print this one inside':
+      'Darüber gibt es kein Detailband, in dem dieses drucken könnte',
+  'The detail band above has a table: nothing can print inside its rows. Use texts instead of a table':
+      'Das Detailband darüber hat eine Tabelle: In ihren Zeilen kann nichts drucken. Texte statt einer Tabelle verwenden',
+  'A list cannot print inside the rows of a table':
+      'Eine Liste kann nicht in den Zeilen einer Tabelle drucken',
   'Align left': 'Links ausrichten',
   'Align centers': 'Horizontal zentrieren',
   'Align right': 'Rechts ausrichten',
@@ -646,6 +749,16 @@ const Map<String, String> reportDesignerGerman = <String, String>{
   'Rows by one field, columns by another, with a total.':
       'Zeilen nach einem Feld, Spalten nach einem anderen, mit Summe.',
   'Subreport': 'Unterbericht',
+  'A .docx or .rtf printed with its own formatting, over the pages it needs.':
+      'Eine .docx- oder .rtf-Datei mit ihrer eigenen Formatierung, über so viele Seiten wie nötig.',
+  'Embedded document name, or {{expression}} with a .docx or RTF':
+      'Name eines eingebetteten Dokuments oder {{Ausdruck}} mit einer .docx oder RTF',
+  'Import Word document…':
+      'Word-Dokument importieren …',
+  'Replace Word document…':
+      'Word-Dokument ersetzen …',
+  'The chosen file is not a Word document (.docx or .rtf)':
+      'Die gewählte Datei ist kein Word-Dokument (.docx oder .rtf)',
   'A child template stored in the same report file.':
       'Eine weitere Vorlage in derselben Datei.',
   'Row field': 'Zeilenfeld',
@@ -836,4 +949,111 @@ const Map<String, String> reportDesignerGerman = <String, String>{
   'The GeoJSON has no polygons': 'Das GeoJSON hat keine Flächen',
   'The .dbf file is too small': 'Die .dbf-Datei ist zu klein',
   'Expected a JSON object': 'Ein JSON-Objekt wird erwartet',
+  'Script': 'Skript',
+  'Before print': 'Vor dem Druck',
+  'After print': 'Nach dem Druck',
+  'Report script': 'Berichtsskript',
+  'Base report':
+      'Basisbericht',
+  'Inherits from':
+      'Erbt von',
+  'Changed here':
+      'Hier geändert',
+  'Reset to base':
+      'Auf Basis zurücksetzen',
+  'Detach from base':
+      'Von der Basis lösen',
+  'Elements of the base report cannot be deleted; hide them with Visible when: false':
+      'Elemente des Basisberichts lassen sich nicht löschen; „Sichtbar wenn: false“ blendet sie aus',
+  'Bands of the base report cannot be removed':
+      'Bänder des Basisberichts lassen sich nicht entfernen',
+  'Elements of the base report cannot be renamed':
+      'Elemente des Basisberichts lassen sich nicht umbenennen',
+  'Base reports inherit from each other: {0}':
+      'Basisberichte erben voneinander: {0}',
+  'Base report "{0}" is missing; its last copy is used':
+      'Der Basisbericht „{0}“ fehlt; seine letzte Kopie wird verwendet',
+  'Base report "{0}" is damaged; its last copy is used: {1:m}':
+      'Der Basisbericht „{0}“ ist beschädigt; seine letzte Kopie wird verwendet: {1:m}',
+  'The report has errors; its base "{0}" was not updated':
+      'Der Bericht hat Fehler; seine Basis „{0}“ wurde nicht aktualisiert',
+  'The report keeps its own file "{0}" instead of the base':
+      'Der Bericht behält seine eigene Datei „{0}“ statt der Basis',
+  'Element "{0}" is now "{1}", because the base has that name':
+      'Das Element „{0}“ heißt jetzt „{1}“, weil die Basis den Namen verwendet',
+  'SQL query':
+      'SQL-Abfrage',
+  'Connection':
+      'Verbindung',
+  'Parameters':
+      'Parameter',
+  'Run query':
+      'Abfrage ausführen',
+  '+ New SQL table': '+ Neue SQL-Tabelle',
+  'Edit SQL': 'SQL bearbeiten',
+  'Unknown language "{0}" for dates: use {1}':
+      'Unbekannte Sprache „{0}“ für Datumsangaben: {1} verwenden',
+  'Rotation can be 0, 90, 180 or 270; using {0}':
+      'Die Drehung kann 0, 90, 180 oder 270 sein; {0} wird verwendet',
+  'A turned text cannot be filled in; it prints as text':
+      'Ein gedrehter Text kann nicht ausgefüllt werden; er wird als Text gedruckt',
+  'Year that the week belongs to':
+      'Jahr, zu dem die Woche gehört',
+  'Week of the year (ISO 8601)':
+      'Kalenderwoche (ISO 8601)',
+  'Create table':
+      'Tabelle erstellen',
+  'Put it on the page':
+      'Auf die Seite setzen',
+  'Name of the table':
+      'Name der Tabelle',
+  'The query has changed: run it again to see its rows.':
+      'Die Abfrage wurde geändert: Führen Sie sie erneut aus, um die Zeilen zu sehen.',
+  'Run the query to see its rows and choose the columns.':
+      'Führen Sie die Abfrage aus, um die Zeilen zu sehen und die Spalten zu wählen.',
+  'New parameters. The report will ask for them before printing. Give a value to try the query:':
+      'Neue Parameter. Der Bericht fragt vor dem Drucken danach. Geben Sie einen Wert an, um die Abfrage zu testen:',
+  'Table from a query':
+      'Tabelle aus einer Abfrage',
+  'Write a SELECT and put its rows on the page':
+      'Ein SELECT schreiben und seine Zeilen auf die Seite setzen',
+  '+ Table from SQL':
+      '+ Tabelle aus SQL',
+  'Table from SQL':
+      'Tabelle aus SQL',
+  'Language of dates':
+      'Sprache der Datumsangaben',
+  'Rotation':
+      'Drehung',
+  'Reading data…': 'Daten werden gelesen…',
+  'Press "Run query" to see the rows and columns of the query.': 'Drücken Sie „Abfrage ausführen“, um die Zeilen und Spalten zu sehen.',
+  'The query gives no rows.': 'Die Abfrage liefert keine Zeilen.',
+  'New SQL table':
+      'Neue SQL-Tabelle',
+  'Rows come from the SQL query':
+      'Die Zeilen stammen aus der SQL-Abfrage',
+  'Reading data':
+      'Daten werden gelesen',
+  'The query failed':
+      'Die Abfrage ist fehlgeschlagen',
+  'Showing the first {0} rows':
+      'Die ersten {0} Zeilen werden angezeigt',
+  'Only one query can run':
+      'Es kann nur eine Abfrage ausgeführt werden',
+  'The query is empty':
+      'Die Abfrage ist leer',
+  'A query starts with SELECT or WITH':
+      'Eine Abfrage beginnt mit SELECT oder WITH',
+  'Queries can only read data: {0} is not allowed':
+      'Abfragen dürfen nur lesen: {0} ist nicht erlaubt',
+  'The query has no connection':
+      'Die Abfrage hat keine Verbindung',
+  'Unknown connection "{0}"':
+      'Unbekannte Verbindung „{0}“',
+  'Parameter :{0} is not a variable of the report':
+      'Der Parameter :{0} ist keine Variable des Berichts',
+  'Column "{0}" needs an alias: letters, digits and _':
+      'Die Spalte „{0}“ braucht einen Alias: Buchstaben, Ziffern und _',
+  'Column "{0}" is there twice':
+      'Die Spalte „{0}“ kommt doppelt vor',
 };

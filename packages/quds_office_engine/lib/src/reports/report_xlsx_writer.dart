@@ -35,8 +35,8 @@ class ReportXlsxWriter {
     for (int c = 0; c < columns.count; c++) {
       sheet.colWidth(c, _excelWidth(columns.widths[c]));
     }
-    sheet.oddHeader = _bandPlainText(t.band(ReportBandKind.pageHeader));
-    sheet.oddFooter = _bandPlainText(t.band(ReportBandKind.pageFooter));
+    sheet.oddHeader = _bandPlainText(t, ReportBandKind.pageHeader);
+    sheet.oddFooter = _bandPlainText(t, ReportBandKind.pageFooter);
     final _Writer w = _Writer(book, sheet, columns, t);
     ReportFlowEntry? previous;
     for (final ReportFlowEntry entry in layout.flow) {
@@ -57,7 +57,9 @@ class ReportXlsxWriter {
     return book.build();
   }
 
-  static String? _bandPlainText(ReportBand? band) {
+  static String? _bandPlainText(ReportTemplate t, ReportBandKind kind) {
+    final ReportBand? host = t.band(kind);
+    final ReportBand? band = host == null ? null : t.merged(host);
     if (band == null) {
       return null;
     }

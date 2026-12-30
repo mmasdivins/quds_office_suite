@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -13,6 +14,7 @@ import 'report_completion_popup.dart';
 import 'report_design_layout.dart';
 import 'report_designer_controller.dart';
 import 'report_designer_strings.dart';
+import 'report_drag_item.dart';
 import 'report_element_painter.dart';
 import 'report_layout_painter.dart';
 import 'report_pinch_zoom.dart';
@@ -25,6 +27,7 @@ class ReportCanvasContextHit {
     required this.globalPosition,
     this.elementId,
     this.band,
+    this.section = 0,
   });
 
   /// globalPosition API.
@@ -35,6 +38,9 @@ class ReportCanvasContextHit {
 
   /// Band under the pointer.
   final ReportBandKind? band;
+
+  /// Data section of [band].
+  final int section;
 }
 
 /// Band canvas of the report designer.
@@ -82,7 +88,51 @@ class ReportDesignerCanvas extends LeafRenderObjectWidget {
   }
 }
 
-enum _Drag { none, move, resize, band, marquee, create, pan, caret }
+enum _Drag { none, move, resize, band, bandMove, marquee, create, pan, caret }
+
+/// Where something that is dragged would go, in document points.
+class _Drop {
+  const _Drop({
+    this.slot,
+    this.at = Offset.zero,
+    this.ghost,
+    this.line,
+    this.position,
+    this.section,
+    this.tableId,
+    this.column = 0,
+    this.after = false,
+    this.richTextId,
+    this.outline,
+  });
+
+  /// Rich Text that gets a new source, and where it is.
+  final String? richTextId;
+  final Rect? outline;
+
+  /// Band that takes it.
+  final ReportDesignSlot? slot;
+
+  /// Left top corner of the new element.
+  final Offset at;
+
+  /// Outline of the new element.
+  final Rect? ghost;
+
+  /// Line where a band or a table column goes.
+  final Rect? line;
+
+  /// Place of a new data section.
+  final int? position;
+
+  /// Data section of a new group band.
+  final int? section;
+
+  /// Table that gets a column, next to [column].
+  final String? tableId;
+  final int column;
+  final bool after;
+}
 
 /// RenderBox behind [ReportDesignerCanvas].
 class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
@@ -137,6 +187,15 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
   Offset _downDoc = Offset.zero;
   Offset _lastLocal = Offset.zero;
   Rect? _rubber;
+  _Drop? _drop;
+
+  /// Where the moved elements are on the document. They can be over another
+  /// band, which their own position cannot say.
+  final Map<String, Rect> _moved = <String, Rect>{};
+
+  Timer? _scroller;
+  Offset _scrollBy = Offset.zero;
+  VoidCallback? _scrolled;
   var _additive = false;
   ReportDesignSlot? _createSlot;
   ReportDesignSlot? _bandSlot;
@@ -195,6 +254,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
 
   @override
   void detach() {
+    _stopScroll();
     _controller.removeListener(_onChanged);
     PaintingBinding.instance.systemFonts.removeListener(_onSystemFonts);
     super.detach();
@@ -339,6 +399,8 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
         return _cursorForHandle(_handle);
       case _Drag.band:
         return SystemMouseCursors.resizeUpDown;
+      case _Drag.bandMove:
+        return SystemMouseCursors.grabbing;
       case _Drag.pan:
         return SystemMouseCursors.grabbing;
       case _Drag.create:
@@ -373,6 +435,12 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     }
     if (layout.hit(doc, slop: 4 / _scale) != null) {
       return SystemMouseCursors.move;
+    }
+    final ReportDesignSlot? slot = layout.slotAtY(doc.dy);
+    if (slot != null &&
+        slot.caption.contains(doc) &&
+        _isData(slot.band.kind)) {
+      return SystemMouseCursors.grab;
     }
     return SystemMouseCursors.basic;
   }
@@ -529,7 +597,8 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
         ReportCanvasContextHit(
           globalPosition: e.position,
           elementId: hit?.$2.id,
-          band: hit?.$1.band.kind ?? layout.slotAtY(doc.dy)?.band.kind,
+          band: (hit?.$1 ?? layout.slotAtY(doc.dy))?.band.kind,
+          section: (hit?.$1 ?? layout.slotAtY(doc.dy))?.band.section ?? 0,
         ),
       );
       return;
@@ -547,7 +616,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       final (ReportDesignSlot, ReportElement)? f = layout.find(editing);
       if (f != null &&
           f.$2 is ReportTextElement &&
-          layout.elementRect(f.$1, f.$2).contains(doc)) {
+          _editBox(layout, f.$1, f.$2 as ReportTextElement).contains(doc)) {
         _placeCaret(layout, f.$1, f.$2 as ReportTextElement, doc, _shift);
         _drag = _Drag.caret;
         return;
@@ -581,7 +650,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       _controller.beginGesture();
       _drag = _Drag.band;
       _bandSlot = edge;
-      _controller.selectBand(edge.band.kind);
+      _controller.selectBand(edge.band.kind, section: edge.band.section);
       return;
     }
     final (ReportDesignSlot, ReportElement)? hit = layout.hit(
@@ -594,6 +663,10 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       if (taps >= 2 && !additive && hit.$2 is ReportTextElement) {
         _controller.beginTextEdit(id);
         _placeCaret(layout, hit.$1, hit.$2 as ReportTextElement, doc, false);
+        return;
+      }
+      if (taps >= 2 && !additive && hit.$2 is ReportSubreportElement) {
+        _controller.openSubreport(id);
         return;
       }
       if (additive) {
@@ -616,9 +689,12 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     final ReportDesignSlot? slot = layout.slotAtY(doc.dy);
     _additive = _additiveKey;
     if (!_additive) {
-      _controller.selectBand(slot?.band.kind);
+      _controller.selectBand(slot?.band.kind, section: slot?.band.section);
     }
     if (slot != null && slot.caption.contains(doc)) {
+      _drag = _Drag.bandMove;
+      _bandSlot = slot;
+      _downDoc = doc;
       return;
     }
     _drag = _Drag.marquee;
@@ -673,8 +749,9 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     return g <= 0 ? v : (v / g).roundToDouble() * g;
   }
 
-  void _onMove(PointerMoveEvent e) {
-    final Offset local = e.localPosition;
+  void _onMove(PointerMoveEvent e) => _dragTo(e.localPosition);
+
+  void _dragTo(Offset local) {
     final Offset doc = _toDoc(local);
     switch (_drag) {
       case _Drag.none:
@@ -698,6 +775,17 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
         markNeedsPaint();
       case _Drag.move:
         _applyMove(doc);
+        final ReportDesignSlot? over = _layout.bodyNear(doc.dy);
+        _drop = _startRects.isEmpty || over == null
+            ? null
+            : _Drop(slot: over);
+        _autoScroll(local, () => _dragTo(_lastLocal));
+      case _Drag.bandMove:
+        if (_drop != null || (doc - _downDoc).distance * _scale > 5) {
+          _drop = _bandDrop(_bandSlot!.band.kind, doc);
+          _autoScroll(local, () => _dragTo(_lastLocal));
+          markNeedsPaint();
+        }
       case _Drag.resize:
         _applyResize(doc);
       case _Drag.band:
@@ -729,6 +817,9 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       snap = Offset(dx, dy);
     }
     delta += snap;
+    for (final MapEntry<String, Rect> entry in _startRects.entries) {
+      _moved[entry.key] = entry.value.shift(delta);
+    }
     _controller.gestureSetRects(<String, ReportRect>{
       for (final MapEntry<String, Rect> entry in _startRects.entries)
         entry.key: ReportRect(
@@ -805,7 +896,11 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     if (_controller.snapToGrid) {
       h = _grid(h);
     }
-    _controller.gestureSetBandHeight(slot.band.kind, h < 0 ? 0 : h);
+    _controller.gestureSetBandHeight(
+      slot.band.kind,
+      h < 0 ? 0 : h,
+      section: slot.band.section,
+    );
   }
 
   void _onUp(PointerEvent e) {
@@ -816,6 +911,16 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       case _Drag.resize:
       case _Drag.band:
         _controller.endGesture();
+      case _Drag.bandMove:
+        final ReportDesignSlot? slot = _bandSlot;
+        final _Drop? drop = _drop;
+        if (slot != null && drop != null && e is PointerUpEvent) {
+          _controller.moveBand(
+            slot.band.kind,
+            slot.band.section,
+            drop.position ?? 0,
+          );
+        }
       case _Drag.create:
         final Rect? rect = _rubber;
         final ReportDesignSlot? slot = _createSlot;
@@ -829,6 +934,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
               rect.width,
               rect.height,
             ),
+            section: slot.band.section,
           );
           if (!_shift) {
             _controller.tool = ReportDesignTool.select;
@@ -853,7 +959,14 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       case _Drag.caret:
         break;
     }
+    _endDrag();
+  }
+
+  void _endDrag() {
+    _stopScroll();
     _drag = _Drag.none;
+    _drop = null;
+    _moved.clear();
     _frozen = null;
     _rubber = null;
     _createSlot = null;
@@ -863,27 +976,354 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     markNeedsPaint();
   }
 
+  /// Puts the moved elements into the band under the pointer. Elements of
+  /// several bands go each to the band under its own center.
   void _finishMove() {
     final ReportDesignLayout? frozen = _frozen;
-    if (frozen == null || _startRects.length != 1) {
+    if (frozen == null || _moved.isEmpty) {
       return;
     }
-    final String id = _startRects.keys.first;
-    final (ReportDesignSlot, ReportElement)? f = frozen.find(id);
-    if (f == null) {
+    final Map<String, ReportDesignSlot> from = <String, ReportDesignSlot>{
+      for (final String id in _moved.keys)
+        if (frozen.find(id) case (final ReportDesignSlot slot, _)) id: slot,
+    };
+    final ReportDesignSlot? under = from.values.toSet().length == 1
+        ? _drop?.slot
+        : null;
+    for (final MapEntry<String, ReportDesignSlot> entry in from.entries) {
+      final Rect r = _moved[entry.key]!;
+      final ReportDesignSlot? target = under ?? frozen.bodyNear(r.center.dy);
+      if (target == null || identical(target.band, entry.value.band)) {
+        continue;
+      }
+      _controller.gestureMoveToBand(
+        entry.key,
+        target.band.kind,
+        r.top - target.body.top,
+        section: target.band.section,
+      );
+    }
+  }
+
+  /// Stops what the pointer is dragging, and undoes it. Returns whether it
+  /// was dragging something.
+  bool cancelDrag() {
+    if (_drag == _Drag.none && _drop == null) {
+      return false;
+    }
+    switch (_drag) {
+      case _Drag.move:
+      case _Drag.resize:
+      case _Drag.band:
+        _controller.cancelGesture();
+      case _:
+        break;
+    }
+    _endDrag();
+    return true;
+  }
+
+  // ------------------------------------------------------- drag and drop
+
+  static bool _isData(ReportBandKind kind) =>
+      kind == ReportBandKind.groupHeader ||
+      kind == ReportBandKind.detail ||
+      kind == ReportBandKind.groupFooter;
+
+  /// Scrolls while the pointer is near the top or bottom edge, and calls
+  /// [again] after each step.
+  void _autoScroll(Offset local, VoidCallback again) {
+    const double edge = 32;
+    final double y = local.dy;
+    final double by = y < ruler + edge
+        ? (y - ruler - edge) / 3
+        : y > size.height - edge
+        ? (y - size.height + edge) / 3
+        : 0;
+    if (by == 0) {
+      _stopScroll();
       return;
     }
-    final Rect r = frozen.elementRect(f.$1, f.$2);
-    final ReportDesignSlot? target = frozen.bodyNear(r.center.dy);
-    if (target == null || identical(target.band, f.$1.band)) {
-      return;
+    _scrollBy = Offset(0, by.clamp(-16, 16).toDouble());
+    _scrolled = again;
+    _scroller ??= Timer.periodic(const Duration(milliseconds: 16), (_) {
+      final Offset before = _scroll;
+      _scroll += _scrollBy;
+      _clampScroll();
+      if (_scroll != before) {
+        _scrolled?.call();
+        markNeedsPaint();
+      }
+    });
+  }
+
+  void _stopScroll() {
+    _scroller?.cancel();
+    _scroller = null;
+    _scrolled = null;
+  }
+
+  /// Vertical extents of the data sections.
+  List<(double, double)> _sectionExtents(ReportDesignLayout layout) {
+    final Map<int, (double, double)> out = <int, (double, double)>{};
+    for (final ReportDesignSlot s in layout.slots) {
+      final ReportBand host = layout.template.hostOf(s.band);
+      if (_isData(host.kind)) {
+        out[host.section] = (
+          out[host.section]?.$1 ?? s.caption.top,
+          s.body.bottom,
+        );
+      }
     }
-    _controller.gestureMoveToBand(
-      id,
-      target.band.kind,
-      r.top - target.body.top,
+    return out.values.toList();
+  }
+
+  _Drop _bandDrop(ReportBandKind kind, Offset doc) {
+    final ReportDesignLayout layout = _layout;
+    Rect line(double y) => Rect.fromLTWH(0, y, layout.width, 0);
+    int order(ReportDesignSlot s) =>
+        layout.template.hostOf(s.band).kind.index;
+    if (kind == ReportBandKind.child) {
+      final ReportDesignSlot? slot = layout.bodyNear(doc.dy);
+      return slot == null
+          ? _Drop(line: line(0))
+          : _Drop(
+              line: line(slot.body.bottom),
+              position: layout.slots.indexOf(slot),
+            );
+    }
+    if (!_isData(kind)) {
+      // Only one place: after the bands that come before it.
+      var y = 0.0;
+      for (final ReportDesignSlot s in layout.slots) {
+        if (order(s) < kind.index) {
+          y = s.body.bottom;
+        }
+      }
+      return _Drop(line: line(y));
+    }
+    final List<(double, double)> sections = _sectionExtents(layout);
+    if (sections.isEmpty) {
+      var y = 0.0;
+      for (final ReportDesignSlot s in layout.slots) {
+        if (order(s) < ReportBandKind.groupHeader.index) {
+          y = s.body.bottom;
+        }
+      }
+      return _Drop(line: line(y), position: 0, section: 0);
+    }
+    if (kind == ReportBandKind.detail) {
+      final int at = sections
+          .where(((double, double) s) => (s.$1 + s.$2) / 2 < doc.dy)
+          .length;
+      return _Drop(
+        line: line(at == 0 ? sections.first.$1 : sections[at - 1].$2),
+        position: at,
+      );
+    }
+    var at = sections.indexWhere(((double, double) s) => doc.dy < s.$2);
+    at = at < 0 ? sections.length - 1 : at;
+    return _Drop(
+      line: line(
+        kind == ReportBandKind.groupHeader ? sections[at].$1 : sections[at].$2,
+      ),
+      position: at,
+      section: layout.template.sections[at].index,
     );
   }
+
+  /// Column of [table] at [x], and whether it is on its second half in
+  /// reading order, with the line where a new column goes.
+  (int, bool, Rect)? _columnAt(
+    ReportDesignLayout layout,
+    ReportTableElement table,
+    Rect box,
+    double x,
+  ) {
+    final List<double> widths = table.resolvedColumnWidths();
+    if (widths.isEmpty) {
+      return null;
+    }
+    final bool rtl = layout.template.isRtl;
+    final double total = widths.reduce((double a, double b) => a + b);
+    final double at = (rtl ? box.left + total - x : x - box.left)
+        .clamp(0, total - 0.01)
+        .toDouble();
+    var start = 0.0;
+    var i = 0;
+    while (i < widths.length - 1 && at >= start + widths[i]) {
+      start += widths[i++];
+    }
+    final bool after = at > start + widths[i] / 2;
+    final double edge = after ? start + widths[i] : start;
+    return (
+      i,
+      after,
+      Rect.fromLTWH(
+        rtl ? box.left + total - edge : box.left + edge,
+        box.top,
+        0,
+        box.height,
+      ),
+    );
+  }
+
+  _Drop? _dropFor(ReportDragItem item, Offset local) {
+    if (local.dx < ruler ||
+        local.dy < ruler ||
+        local.dx > size.width ||
+        local.dy > size.height) {
+      return null;
+    }
+    final ReportDesignLayout layout = _layout;
+    final Offset doc = _toDoc(local);
+    switch (item) {
+      case ReportDragBand(:final ReportBandKind kind):
+        return _bandDrop(kind, doc);
+      case ReportDragTool(tool: ReportDesignTool.section):
+        return _bandDrop(ReportBandKind.detail, doc);
+      case ReportDragTable():
+        final ReportDesignSlot? slot = layout.bodyNear(doc.dy);
+        if (slot != null &&
+            slot.band.kind == ReportBandKind.detail &&
+            slot.band.elements.isEmpty) {
+          return _Drop(slot: slot);
+        }
+        return _bandDrop(ReportBandKind.detail, doc);
+      case ReportDragColumn():
+        if (layout.hit(doc) case (_, final ReportTableElement table)) {
+          final (ReportDesignSlot, ReportElement) f = layout.find(table.id)!;
+          final Rect box = layout.elementRect(f.$1, table);
+          final (int, bool, Rect)? column = _columnAt(layout, table, box, doc.dx);
+          if (column != null) {
+            return _Drop(
+              tableId: table.id,
+              column: column.$1,
+              after: column.$2,
+              line: column.$3,
+            );
+          }
+        }
+      case ReportDragTool() || ReportDragField() || ReportDragVariable():
+        break;
+    }
+    if (item is! ReportDragTool) {
+      if (layout.hit(doc) case (
+        final ReportDesignSlot over,
+        final ReportWordElement word,
+      ) when ReportDesignerController.isRichText(word)) {
+        return _Drop(
+          slot: over,
+          richTextId: word.id,
+          outline: layout.elementRect(over, word),
+        );
+      }
+    }
+    final ReportDesignSlot? slot = layout.bodyNear(doc.dy);
+    if (slot == null) {
+      return _Drop(at: doc);
+    }
+    var at = Offset(doc.dx, math.max(0, doc.dy - slot.body.top));
+    if (_controller.snapToGrid) {
+      at = Offset(_grid(at.dx), _grid(at.dy));
+    }
+    final Size ghost = item is ReportDragTool
+        ? const Size(25 * _mm, 7 * _mm)
+        : const Size(35 * _mm, 6 * _mm);
+    return _Drop(
+      slot: slot,
+      at: at,
+      ghost: Rect.fromLTWH(
+        layout.template.mirrored ? at.dx - ghost.width : at.dx,
+        slot.body.top + at.dy,
+        ghost.width,
+        ghost.height,
+      ),
+    );
+  }
+
+  /// Shows where [item] would go at [local]. Returns whether it can be
+  /// dropped there.
+  bool dragOver(ReportDragItem item, Offset local) {
+    _drop = _dropFor(item, local);
+    if (_drop == null) {
+      _stopScroll();
+    } else {
+      _autoScroll(local, () => _drop = _dropFor(item, local));
+    }
+    markNeedsPaint();
+    return _drop != null;
+  }
+
+  /// Adds [item] at [local]. Returns whether that is on the canvas.
+  bool drop(ReportDragItem item, Offset local) {
+    final _Drop? drop = _dropFor(item, local);
+    _endDrag();
+    if (drop == null) {
+      return false;
+    }
+    final ReportDesignSlot? slot = drop.slot;
+    _controller.insertItem(
+      item,
+      band: slot?.band.kind,
+      section: slot?.band.section ?? drop.section,
+      left: drop.ghost == null ? null : drop.at.dx,
+      top: drop.ghost == null ? null : drop.at.dy,
+      position: drop.position,
+      tableId: drop.tableId,
+      column: drop.column,
+      after: drop.after,
+      richTextId: drop.richTextId,
+    );
+    return true;
+  }
+
+  void _paintDrop(Canvas canvas, _Drop drop) {
+    final Color accent = _theme.selectionStroke;
+    if (drop.outline case final Rect outline) {
+      canvas.drawRect(
+        _toLocalRect(outline),
+        Paint()..color = accent.withValues(alpha: 0.22),
+      );
+      return;
+    }
+    if (drop.slot case final ReportDesignSlot slot
+        // Moving something inside of its band needs no hint.
+        when _drag != _Drag.move ||
+            _startBandTop.values.any((double y) => y != slot.body.top)) {
+      final Rect body = _toLocalRect(slot.body);
+      canvas.drawRect(body, Paint()..color = accent.withValues(alpha: 0.08));
+      canvas.drawRect(
+        body,
+        Paint()
+          ..color = accent
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
+      );
+    }
+    if (drop.ghost case final Rect ghost) {
+      canvas.drawRect(
+        _toLocalRect(ghost),
+        Paint()..color = accent.withValues(alpha: 0.22),
+      );
+    }
+    if (drop.line case final Rect line) {
+      final Rect r = _toLocalRect(line);
+      canvas.drawLine(
+        r.topLeft,
+        r.bottomRight,
+        Paint()
+          ..color = accent
+          ..strokeWidth = 3,
+      );
+    }
+  }
+
+  Rect _rectOf(
+    ReportDesignLayout layout,
+    ReportDesignSlot slot,
+    ReportElement e,
+  ) => _moved[e.id] ?? layout.elementRect(slot, e);
 
   void _placeCaret(
     ReportDesignLayout layout,
@@ -897,13 +1337,29 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     _controller.textEditor.setCaret(index, extend: extend);
   }
 
-  (TextPainter, Offset) _editPainter(
+  /// A turned text is written straight, as wide as its lines are.
+  Rect _editBox(
     ReportDesignLayout layout,
     ReportDesignSlot slot,
     ReportTextElement e,
   ) {
     final Rect r = layout.elementRect(slot, e);
-    final Rect content = r.deflate(e.padding);
+    if (e.rotation % 180 == 0) {
+      return r;
+    }
+    final double left = math.max(
+      0,
+      math.min(r.left, layout.width - r.height),
+    );
+    return Rect.fromLTWH(left, r.top, r.height, r.width);
+  }
+
+  (TextPainter, Offset) _editPainter(
+    ReportDesignLayout layout,
+    ReportDesignSlot slot,
+    ReportTextElement e,
+  ) {
+    final Rect content = _editBox(layout, slot, e).deflate(e.padding);
     final TextPainter tp = _painter.textPainter(
       layout.template,
       e,
@@ -956,6 +1412,9 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     _paintDocument(canvas, layout);
     canvas.restore();
     _paintSelection(canvas, layout);
+    if (_drop case final _Drop drop) {
+      _paintDrop(canvas, drop);
+    }
     _paintRulers(canvas, layout, o);
     _paintCompletion(canvas, layout);
     if (layout.slots.isEmpty) {
@@ -1025,6 +1484,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       if (bg.alpha > 0) {
         canvas.drawRect(slot.body, Paint()..color = Color(bg.argb));
       }
+      _paintColumns(canvas, slot, t);
       canvas.drawLine(
         slot.body.bottomLeft,
         slot.body.bottomRight,
@@ -1040,13 +1500,17 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
           layout,
           slot,
           e,
-          layout.elementRect(slot, e),
+          _rectOf(layout, slot, e),
           _controller.images,
           shapes: _controller.shapes,
+          documents: _controller.documents,
           hideText: e.id == editing,
           fonts: _controller.effectiveFonts,
           data: _controller.mockData,
         );
+        if (_controller.isInherited(e)) {
+          _paintInherited(canvas, _rectOf(layout, slot, e), 6 / s);
+        }
       }
     }
     if (editing != null) {
@@ -1073,6 +1537,31 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     }
   }
 
+  /// Shades the columns after the first one, where the next rows print.
+  void _paintColumns(Canvas canvas, ReportDesignSlot slot, ReportTemplate t) {
+    final ReportBand host = t.hostOf(slot.band);
+    if (!t.usesColumns(host)) {
+      return;
+    }
+    final double width = t.columnWidthOf(host);
+    final double step = width + host.columnGap;
+    final Paint fill = Paint()..color = const Color(0x144472C4);
+    final Paint edge = Paint()
+      ..color = const Color(0x884472C4)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1 / _scale;
+    for (int i = 0; i < host.columns; i++) {
+      final double left = t.mirrored
+          ? t.pageWidth - t.margins.right - i * step - width
+          : t.margins.left + i * step;
+      final Rect r = Rect.fromLTWH(left, slot.body.top, width, slot.body.height);
+      if (i > 0) {
+        canvas.drawRect(r, fill);
+      }
+      canvas.drawRect(r, edge);
+    }
+  }
+
   static const Map<ReportBandKind, Color> _captionFill =
       <ReportBandKind, Color>{
         ReportBandKind.reportHeader: Color(0xFFE6EDF7),
@@ -1082,7 +1571,12 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
         ReportBandKind.groupFooter: Color(0xFFFFF2DC),
         ReportBandKind.pageFooter: Color(0xFFE8F3E6),
         ReportBandKind.reportSummary: Color(0xFFE6EDF7),
+        ReportBandKind.child: Color(0xFFEFEFEF),
       };
+
+  /// Caption color of a band of [kind].
+  static Color bandColor(ReportBandKind kind) =>
+      _captionFill[kind] ?? const Color(0xFFEDEDED);
 
   /// English name of a band of [kind] (`Page Header`).
   static String bandName(ReportBandKind kind) => switch (kind) {
@@ -1093,6 +1587,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     ReportBandKind.groupFooter => 'Group Footer',
     ReportBandKind.pageFooter => 'Page Footer',
     ReportBandKind.reportSummary => 'Report Summary',
+    ReportBandKind.child => 'Child',
   };
 
   /// Caption text for [band] in the language of [strings].
@@ -1109,6 +1604,8 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       if (band.groupBy != null) '${note('group', 'Group by')}: ${band.groupBy}',
       if (band.sortBy != null) '${note('sort', 'Sort by')}: ${band.sortBy}',
       if (band.filter != null) '${note('filter', 'Filter')}: ${band.filter}',
+      if (band.printAtBottom) note('at bottom', 'Print at bottom'),
+      if (band.columns > 1) '${note('columns', 'Columns')}: ${band.columns}',
     ];
     return notes.isEmpty ? name : '$name  ·  ${notes.join('  ·  ')}';
   }
@@ -1120,19 +1617,28 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
   ) {
     final bool selected =
         _controller.selection.isEmpty &&
-        _controller.selectedBand == slot.band.kind;
+        identical(_controller.currentBand, slot.band);
     canvas.drawRect(
       slot.caption,
       Paint()
         ..color = selected
             ? _theme.selectionStroke.withValues(alpha: 0.22)
-            : (_captionFill[slot.band.kind] ?? const Color(0xFFEDEDED)),
+            : bandColor(layout.template.hostOf(slot.band).kind),
     );
-    final String label = captionOf(slot.band, _controller.strings);
+    // A list inside another one is indented under it, and so is a child band.
+    final ReportBand host = layout.template.hostOf(slot.band);
+    final int depth =
+        (_isData(host.kind) ? layout.template.depthOf(host.section) : 0) +
+        (slot.band.kind == ReportBandKind.child ? 1 : 0);
+    final bool mirrored = layout.template.mirrored;
+    final String label =
+        '${depth == 0 ? '' : (mirrored ? '┘ ' : '└ ')}'
+        '${captionOf(slot.band, _controller.strings)}';
     final TextPainter tp = _label(label, 7.5, const Color(0xFF374151), true);
-    final double x = layout.template.mirrored
-        ? slot.caption.right - 6 - tp.width
-        : slot.caption.left + 6;
+    final double indent = 6 + depth * 14;
+    final double x = mirrored
+        ? slot.caption.right - indent - tp.width
+        : slot.caption.left + indent;
     tp.paint(
       canvas,
       Offset(x, slot.caption.top + (slot.caption.height - tp.height) / 2),
@@ -1177,7 +1683,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       return;
     }
     final ReportTextElement e = f.$2 as ReportTextElement;
-    final Rect r = layout.elementRect(f.$1, e);
+    final Rect r = _editBox(layout, f.$1, e);
     final double s = _scale;
     final (Color back, Color ink) = _editColors(layout, f.$1, e);
     final (TextPainter tp, Offset origin) = _editPainter(layout, f.$1, e);
@@ -1259,6 +1765,18 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
     _popup.paint(canvas, rect, r, _controller.completionIndex, _theme);
   }
 
+  /// Marks an element of the base report: a folded corner of [size].
+  static void _paintInherited(Canvas canvas, Rect box, double size) {
+    canvas.drawPath(
+      Path()
+        ..moveTo(box.right - size, box.top)
+        ..lineTo(box.right, box.top)
+        ..lineTo(box.right, box.top + size)
+        ..close(),
+      Paint()..color = const Color(0xFF7C4DBC),
+    );
+  }
+
   void _paintSelection(Canvas canvas, ReportDesignLayout layout) {
     final List<String> sel = _controller.selection;
     if (sel.isEmpty || _controller.editingId != null) {
@@ -1269,7 +1787,7 @@ class RenderReportDesigner extends RenderBox implements MouseTrackerAnnotation {
       if (f == null) {
         continue;
       }
-      final Rect r = _toLocalRect(layout.elementRect(f.$1, f.$2));
+      final Rect r = _toLocalRect(_rectOf(layout, f.$1, f.$2));
       TransformHandles(r).paint(
         canvas,
         strokeColor: _theme.handleStroke,

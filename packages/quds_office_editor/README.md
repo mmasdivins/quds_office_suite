@@ -161,6 +161,8 @@ reflow the page. Page assembly (merge, split, stamp, crop) belongs to
 - inspector for properties, variables, images and fonts;
 - expression autocomplete that knows the current data schema;
 - named elements that a host can fill from code;
+- reports that inherit from a base report (`loadDerived`, `baseResolver`);
+- detail bands inside of others, child bands, rows in columns, subreports, and Rich Text (`.docx` or RTF) from the data;
 - live, paginated preview and PDF/XLSX/DOCX export;
 - Arabic and English templates with images and fonts stored in the `.qrep`.
 

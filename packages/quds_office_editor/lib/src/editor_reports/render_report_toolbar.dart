@@ -18,6 +18,12 @@ enum ReportToolbarIcon {
   /// Picture.
   image,
 
+  /// Page of text with a folded corner.
+  word,
+
+  /// richText API.
+  richText,
+
   /// Table grid.
   table,
 
@@ -66,8 +72,20 @@ enum ReportToolbarIcon {
   /// A signing stroke.
   signature,
 
+  /// Text box with a cursor.
+  field,
+
+  /// Box with a tick.
+  checkBox,
+
+  /// Angle brackets (scripts).
+  scripts,
+
   /// Document gallery (templates).
   templates,
+
+  /// A list with an arrow out of it (fields to drag).
+  fields,
 
   /// Braces with an x (template variables).
   variables,
@@ -608,6 +626,28 @@ class RenderReportToolbar extends RenderBox implements MouseTrackerAnnotation {
           fill,
         );
         canvas.drawCircle(p(11, 5.5), 1.3, fill);
+      case ReportToolbarIcon.word:
+        canvas.drawPath(
+          Path()
+            ..moveTo(l + 2.5, t + 1.5)
+            ..lineTo(l + 10, t + 1.5)
+            ..lineTo(l + 13.5, t + 5)
+            ..lineTo(l + 13.5, t + 14.5)
+            ..lineTo(l + 2.5, t + 14.5)
+            ..close(),
+          stroke,
+        );
+        line(10, 1.5, 10, 5);
+        line(10, 5, 13.5, 5);
+        line(4.5, 7.5, 6, 12);
+        line(6, 12, 8, 8.5);
+        line(8, 8.5, 10, 12);
+        line(10, 12, 11.5, 7.5);
+      case ReportToolbarIcon.richText:
+        canvas.drawRect(Rect.fromLTWH(l + 1.5, t + 1.5, 13, 13), stroke);
+        bar(4, 4, 5, 2);
+        line(4, 8.5, 12, 8.5);
+        line(4, 11.5, 9.5, 11.5);
       case ReportToolbarIcon.table:
         canvas.drawRect(Rect.fromLTWH(l + 1.5, t + 2.5, 13, 11), stroke);
         bar(1.5, 2.5, 13, 3);
@@ -735,6 +775,19 @@ class RenderReportToolbar extends RenderBox implements MouseTrackerAnnotation {
           stroke,
         );
         line(1, 13, 15, 13);
+      case ReportToolbarIcon.field:
+        canvas.drawRect(Rect.fromLTWH(l + 1, t + 4, 14, 8), stroke);
+        line(4, 6, 4, 10);
+      case ReportToolbarIcon.checkBox:
+        canvas.drawRect(Rect.fromLTWH(l + 2.5, t + 2.5, 11, 11), stroke);
+        line(5, 8, 7.2, 10.5);
+        line(7.2, 10.5, 11.2, 5.5);
+      case ReportToolbarIcon.scripts:
+        line(5, 4, 1.5, 8);
+        line(1.5, 8, 5, 12);
+        line(11, 4, 14.5, 8);
+        line(14.5, 8, 11, 12);
+        line(9.3, 3, 6.7, 13);
       case ReportToolbarIcon.templates:
         canvas.drawRect(Rect.fromLTWH(l + 1.5, t + 1.5, 9, 11), stroke);
         canvas.drawRect(
@@ -745,6 +798,13 @@ class RenderReportToolbar extends RenderBox implements MouseTrackerAnnotation {
         line(7, 7, 12.5, 7);
         line(7, 9.5, 12.5, 9.5);
         line(7, 12, 10.5, 12);
+      case ReportToolbarIcon.fields:
+        for (final double y in <double>[3, 7, 11]) {
+          line(1.5, y, 7, y);
+        }
+        line(8, 11, 14, 5);
+        line(10, 5, 14, 5);
+        line(14, 5, 14, 9);
       case ReportToolbarIcon.variables:
         canvas.drawPath(
           Path()

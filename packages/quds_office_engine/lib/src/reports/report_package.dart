@@ -10,7 +10,10 @@ import '../opc/zip/zip_writer.dart';
 import 'report_data.dart';
 import 'report_font_file.dart';
 import 'report_fonts.dart';
+import 'report_inheritance.dart';
 import 'report_template_manifest.dart';
+import 'report_word_content.dart';
+import 'report_xml.dart';
 
 /// Thrown when `.qrep` bytes are neither a valid package nor plain XML.
 class ReportPackageException implements Exception {
@@ -61,8 +64,12 @@ enum ReportImageFormat {
 /// fonts/Cairo/regular.ttf embedded TrueType faces, used as fontFamily="Cairo"
 /// fonts/Cairo/bold.ttf
 /// shapes/districts.qmap   embedded region outlines for a shape map
+/// documents/terms.docx    embedded Word document, <Element type="WordDocument"
+///                         src="terms"/>
 /// data/sample.json        design-time data shown by the designer (optional)
 /// template.json           catalog details when the file is a template
+/// base/base.json          name of the base report and the files taken from it
+/// base/layout.xml         the base layout when the report was saved
 /// ```
 ///
 /// Image keys are the file stems under `images/`; an `<Image>` element whose
@@ -77,12 +84,15 @@ class ReportPackage {
     Map<String, Uint8List>? images,
     Map<String, ReportFontFiles>? fonts,
     Map<String, Uint8List>? shapes,
+    Map<String, Uint8List>? documents,
     this.sampleData,
     this.template,
     Map<String, String>? subreports,
+    this.base,
   }) : images = images ?? <String, Uint8List>{},
        fonts = fonts ?? <String, ReportFontFiles>{},
        shapes = shapes ?? <String, Uint8List>{},
+       documents = documents ?? <String, Uint8List>{},
        subreports = subreports ?? <String, String>{};
 
   /// Parses `.qrep` bytes: a package ZIP or a legacy plain-XML template.
@@ -108,9 +118,12 @@ class ReportPackage {
     }
     final Map<String, Uint8List> images = <String, Uint8List>{};
     final Map<String, Uint8List> shapes = <String, Uint8List>{};
+    final Map<String, Uint8List> documents = <String, Uint8List>{};
     final Map<String, String> subreports = <String, String>{};
     Map<String, Object?>? sample;
     ReportTemplateManifest? template;
+    String? baseXml;
+    Map<String, Object?>? baseInfo;
     final Map<String, _FontSlots> faces = <String, _FontSlots>{};
     for (final ZipEntry entry in zip.entries) {
       if (entry.isDirectory) {
@@ -167,6 +180,21 @@ class ReportPackage {
         }
         continue;
       }
+      if (entry.fileName == baseLayoutEntry || entry.fileName == baseEntry) {
+        try {
+          final String text = _text(_read(zip, entry.fileName));
+          if (entry.fileName == baseLayoutEntry) {
+            baseXml = text;
+          } else {
+            baseInfo = jsonDecode(text) as Map<String, Object?>;
+          }
+        } on FormatException {
+          throw ReportPackageException('${entry.fileName} is damaged');
+        } on TypeError {
+          throw ReportPackageException('${entry.fileName} is damaged');
+        }
+        continue;
+      }
       final String? shapeKey = _shapeKey(entry.fileName);
       if (shapeKey != null) {
         final Uint8List data = _read(zip, entry.fileName);
@@ -180,6 +208,17 @@ class ReportPackage {
           );
         }
         shapes[shapeKey] = data;
+        continue;
+      }
+      final String? documentKey = _documentKey(entry.fileName);
+      if (documentKey != null) {
+        final Uint8List data = _read(zip, entry.fileName);
+        if (!ReportWordContent.isDocument(data)) {
+          throw ReportPackageException(
+            '${entry.fileName} is not a Word document',
+          );
+        }
+        documents[documentKey] = data;
         continue;
       }
       final String? sub = _subreportKey(entry.fileName);
@@ -207,22 +246,72 @@ class ReportPackage {
     } on FormatException {
       throw const ReportPackageException('$layoutEntry is not UTF-8');
     }
+    final Map<String, ReportFontFiles> fonts = <String, ReportFontFiles>{
+      for (final MapEntry<String, _FontSlots> f in faces.entries)
+        f.key: ReportFontFiles(
+          regular: f.value.regular,
+          bold: f.value.bold,
+          italic: f.value.italic,
+          boldItalic: f.value.boldItalic,
+        ),
+    };
     return ReportPackage(
       xml: xml,
       images: images,
       shapes: shapes,
-      fonts: <String, ReportFontFiles>{
-        for (final MapEntry<String, _FontSlots> f in faces.entries)
-          f.key: ReportFontFiles(
-            regular: f.value.regular,
-            bold: f.value.bold,
-            italic: f.value.italic,
-            boldItalic: f.value.boldItalic,
-          ),
-      },
+      documents: documents,
+      fonts: fonts,
       sampleData: sample,
       template: template,
       subreports: subreports,
+      base: _base(
+        baseXml,
+        baseInfo,
+        images,
+        shapes,
+        documents,
+        subreports,
+        fonts,
+      ),
+    );
+  }
+
+  static ReportBase? _base(
+    String? xml,
+    Map<String, Object?>? info,
+    Map<String, Uint8List> images,
+    Map<String, Uint8List> shapes,
+    Map<String, Uint8List> documents,
+    Map<String, String> subreports,
+    Map<String, ReportFontFiles> fonts,
+  ) {
+    if (xml == null && info == null) {
+      return null;
+    }
+    final Object? report = info?['report'];
+    if (xml == null || report is! String) {
+      throw const ReportPackageException('$baseEntry is damaged');
+    }
+    if (!QudsReportXmlParser().parse(xml).readable) {
+      throw const ReportPackageException('$baseLayoutEntry is damaged');
+    }
+    Map<String, T> inherited<T>(String kind, Map<String, T> own) {
+      final Object? names = info![kind];
+      return <String, T>{
+        if (names is List<Object?>)
+          for (final Object? name in names)
+            if (own[name] case final T file) name! as String: file,
+      };
+    }
+
+    return ReportBase(
+      report: report,
+      xml: xml,
+      images: inherited('images', images),
+      shapes: inherited('shapes', shapes),
+      documents: inherited('documents', documents),
+      subreports: inherited('subreports', subreports),
+      fonts: inherited('fonts', fonts),
     );
   }
 
@@ -235,6 +324,10 @@ class ReportPackage {
   /// Folder holding embedded shape layers (`shapes/<name>.qmap`).
   static const String shapesFolder = 'shapes/';
 
+  /// Folder holding embedded Word documents (`documents/<name>.docx`, or
+  /// `.rtf`).
+  static const String documentsFolder = 'documents/';
+
   /// Folder holding embedded fonts
   /// (`fonts/<family>/regular.ttf|bold.ttf|italic.ttf|boldItalic.ttf`).
   static const String fontsFolder = 'fonts/';
@@ -244,6 +337,12 @@ class ReportPackage {
 
   /// Child report templates (`subreports/<name>.xml`).
   static const String subreportsFolder = 'subreports/';
+
+  /// Layout of the base report when this one was saved.
+  static const String baseLayoutEntry = 'base/layout.xml';
+
+  /// Name of the base report, and the files that are still those of it.
+  static const String baseEntry = 'base/base.json';
 
   /// Content of the leading `mimetype` entry.
   static const String mimeType = 'application/vnd.quds.qrep+zip';
@@ -260,6 +359,9 @@ class ReportPackage {
   /// Embedded shape layers by name (`shape="name"` on a shape map).
   final Map<String, Uint8List> shapes;
 
+  /// Embedded Word documents by name (`src="name"` on a Word document).
+  final Map<String, Uint8List> documents;
+
   /// Child templates by name (`subreports/<name>.xml`).
   final Map<String, String> subreports;
 
@@ -273,6 +375,9 @@ class ReportPackage {
   /// Catalog details ([ReportTemplateManifest.entry]) when this file is a
   /// template; null for an ordinary report.
   final ReportTemplateManifest? template;
+
+  /// The report this one inherits from ([ReportInheritance]), or null.
+  final ReportBase? base;
 
   /// Whether [bytes] start with a ZIP local-file header.
   static bool isPackage(Uint8List bytes) =>
@@ -394,6 +499,21 @@ class ReportPackage {
       }
       zip.addFile('$shapesFolder$key.qmap', shapes[key]!);
     }
+    final List<String> documentNames = documents.keys.toList()..sort();
+    for (final String key in documentNames) {
+      if (!isValidKey(key)) {
+        throw ReportPackageException('Invalid document name "$key"');
+      }
+      final Uint8List data = documents[key]!;
+      if (!ReportWordContent.isDocument(data)) {
+        throw ReportPackageException('Document "$key" is not a Word document');
+      }
+      zip.addFile(
+        '$documentsFolder$key.${ReportWordContent.isRtf(data) ? 'rtf' : 'docx'}',
+        data,
+        store: true,
+      );
+    }
     final List<String> families = fonts.keys.toList()..sort();
     for (final String family in families) {
       if (!isValidFontFamily(family)) {
@@ -428,6 +548,24 @@ class ReportPackage {
     if (manifest != null) {
       zip.addFile(ReportTemplateManifest.entry, utf8.encode(manifest.encode()));
     }
+    final ReportBase? parent = base;
+    if (parent != null) {
+      zip
+        ..addFile(
+          baseEntry,
+          utf8.encode(
+            const JsonEncoder.withIndent('  ').convert(<String, Object?>{
+              'report': parent.report,
+              'images': ReportBase.unchanged(images, parent.images),
+              'shapes': ReportBase.unchanged(shapes, parent.shapes),
+              'documents': ReportBase.unchanged(documents, parent.documents),
+              'subreports': ReportBase.unchanged(subreports, parent.subreports),
+              'fonts': ReportBase.unchanged(fonts, parent.fonts),
+            }),
+          ),
+        )
+        ..addFile(baseLayoutEntry, utf8.encode(parent.xml));
+    }
     return zip.close();
   }
 
@@ -461,6 +599,17 @@ class ReportPackage {
     if (key.isEmpty || key.contains('/')) {
       return null;
     }
+    return isValidKey(key) ? key : null;
+  }
+
+  static String? _documentKey(String fileName) {
+    final int dot = fileName.lastIndexOf('.');
+    if (!fileName.startsWith(documentsFolder) ||
+        dot <= documentsFolder.length ||
+        !const <String>{'.docx', '.rtf'}.contains(fileName.substring(dot))) {
+      return null;
+    }
+    final String key = fileName.substring(documentsFolder.length, dot);
     return isValidKey(key) ? key : null;
   }
 

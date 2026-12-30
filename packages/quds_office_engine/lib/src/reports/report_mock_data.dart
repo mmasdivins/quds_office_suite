@@ -3,6 +3,7 @@ library;
 
 import 'report_expression.dart';
 import 'report_template.dart';
+import 'report_xml.dart';
 
 /// Builds plausible data for every binding a template uses, so a designer can
 /// preview pagination, grouping, and totals before real data exists.
@@ -27,15 +28,59 @@ abstract final class ReportMockData {
     }
     final List<String> fields = b.rowFields.toList()..sort();
     for (final String set in b.datasets) {
+      if (b.nested.containsKey(set)) {
+        continue;
+      }
       _put(data, set.split('.'), <Map<String, Object?>>[
         for (int i = 0; i < rows; i++)
           _row(fields, i, b.groupFields, template.isRtl, today),
       ]);
     }
+    // Lists inside rows, the outer ones first.
+    final List<String> inner = b.nested.keys.toList()
+      ..sort(
+        (String x, String y) =>
+            x.split('.').length.compareTo(y.split('.').length),
+      );
+    for (final String path in inner) {
+      final List<String> own = b.nested[path]!.toList()..sort();
+      var i = 0;
+      _fill(
+        data,
+        path.split('.'),
+        () => <Map<String, Object?>>[
+          for (int k = 0; k < 3; k++)
+            _row(own, i++, b.groupFields, template.isRtl, today),
+        ],
+      );
+    }
     return data;
   }
 
-  /// Data-set paths (without a `Data.` prefix) used by [template].
+  /// Puts [rows] at [path] in every row of the lists on the way.
+  static void _fill(
+    Object? into,
+    List<String> path,
+    List<Map<String, Object?>> Function() rows,
+  ) {
+    switch (into) {
+      case final List<Object?> list:
+        for (final Object? row in list) {
+          _fill(row, path, rows);
+        }
+      case final Map<String, Object?> map when path.length == 1:
+        map[path.first] = rows();
+      case final Map<String, Object?> map:
+        _fill(
+          map.putIfAbsent(path.first, () => <String, Object?>{}),
+          path.sublist(1),
+          rows,
+        );
+    }
+  }
+
+  /// Data-set paths (without a `Data.` prefix) used by [template]. A list
+  /// inside the rows of another has the path of both: `orders.lines`.
   static List<String> datasets(ReportTemplate template) =>
       _Bindings.of(template).datasets.toList();
 
@@ -251,11 +296,15 @@ abstract final class ReportMockData {
 }
 
 class _Bindings {
-  _Bindings._(this._t);
+  _Bindings._(this._t, this._open);
 
-  factory _Bindings.of(ReportTemplate t) => _Bindings._(t).._collect();
+  factory _Bindings.of(ReportTemplate t) =>
+      _Bindings._(t, <String>{}).._collect();
 
   final ReportTemplate _t;
+
+  /// Subreports being read, one inside another.
+  final Set<String> _open;
   final Set<String> scalars = <String>{};
   final Set<String> rowFields = <String>{};
   final Set<String> groupFields = <String>{};
@@ -271,12 +320,132 @@ class _Bindings {
     'group',
   };
 
+  /// Fields of the lists inside rows, by path (`orders.lines`).
+  final Map<String, Set<String>> nested = <String, Set<String>>{};
+
+  /// Row paths of the band that is read, from its own to the outermost.
+  List<String?> _rows = const <String?>[null];
+  ReportBand? _band;
+
+  static final RegExp _inRow = RegExp(
+    r'^(?:item|row|record)\.',
+    caseSensitive: false,
+  );
+
+  /// Adds the data set [source] of an element in the band that is read.
+  /// What the element shows next are its fields.
+  void _dataset(String? source) {
+    if (source == null || source.trim().isEmpty) {
+      return;
+    }
+    final String set = source.trim();
+    final String path = _t.rowPath(_band!, dataSet: set) ?? set;
+    if (_inRow.hasMatch(set) && !_inRow.hasMatch(path)) {
+      nested.putIfAbsent(path, () => <String>{});
+      _rows = <String?>[path, ..._rows.skip(1)];
+    }
+    datasets.add(_stripData(path));
+  }
+
+  /// Keeps [path], or the field that it is of a list inside rows.
+  void _add(String path) {
+    final List<String> parts = path.split('.');
+    final bool own = _rowNames.contains(parts.first.toLowerCase());
+    var up = 0;
+    while (!own &&
+        up < parts.length &&
+        up + 1 < _rows.length &&
+        parts[up].toLowerCase() == 'parent') {
+      up++;
+    }
+    if (!own && up == 0) {
+      _paths.add(path);
+      return;
+    }
+    final List<String> rest = parts.sublist(own ? 1 : up);
+    if (rest.isEmpty) {
+      return;
+    }
+    final Set<String>? fields = nested[_rows[up]];
+    if (fields == null) {
+      _paths.add('item.${rest.join('.')}');
+    } else {
+      fields.add(rest.first);
+    }
+  }
+
+  void _subreport(ReportSubreportElement e) {
+    final String? xml = _t.subreports[e.templateName.trim()];
+    if (xml == null || xml.isEmpty || !_open.add(e.templateName.trim())) {
+      _expr(e.dataSet);
+      return;
+    }
+    // It prints the list as `items`, or the fields of a single record.
+    final _Bindings inner = _Bindings._(
+      QudsReportXmlParser().parse(xml).template..subreports.addAll(
+        _t.subreports,
+      ),
+      _open,
+    ).._collect();
+    _open.remove(e.templateName.trim());
+    if (e.dataSet?.trim().isNotEmpty ?? false) {
+      _dataset(e.dataSet);
+      for (final String field in inner.rowFields) {
+        _add('item.$field');
+      }
+      return;
+    }
+    final bool inRow = _rows.first != null;
+    for (final String path in inner.scalars) {
+      _add(inRow ? 'item.$path' : path);
+    }
+    for (final String set in inner.datasets) {
+      if (inner.nested.containsKey(set)) {
+        continue;
+      }
+      final List<String?> before = _rows;
+      _dataset(inRow ? 'item.$set' : set);
+      for (final String field in inner.rowFields) {
+        _add('item.$field');
+      }
+      _rows = before;
+    }
+  }
+
+  List<String?> _rowsOf(ReportBand own) {
+    final ReportBand band = _t.hostOf(own);
+    final List<String?> out = <String?>[_t.rowPath(band)];
+    if (band.kind == ReportBandKind.detail ||
+        band.kind == ReportBandKind.groupHeader ||
+        band.kind == ReportBandKind.groupFooter) {
+      for (
+        int? p = _t.parentSection(band.section);
+        p != null;
+        p = _t.parentSection(p)
+      ) {
+        out.add(_t.rowPath(_t.bandIn(ReportBandKind.detail, p)!));
+      }
+    }
+    return out;
+  }
+
   void _collect() {
     for (final ReportBand band in _t.bands) {
-      final String? set = band.dataSet;
-      if (set != null && set.trim().isNotEmpty) {
-        datasets.add(_stripData(set.trim()));
+      if (band.kind != ReportBandKind.detail) {
+        continue;
       }
+      final String? path = _t.rowPath(band);
+      if (path == null) {
+        continue;
+      }
+      datasets.add(path);
+      if (_inRow.hasMatch(band.dataSet!.trim()) && !_inRow.hasMatch(path)) {
+        nested.putIfAbsent(path, () => <String>{});
+      }
+    }
+    for (final ReportBand band in _t.bands) {
+      _band = band;
+      _rows = _rowsOf(band);
       _expr(band.groupBy, groupKey: true);
       _expr(band.filter);
       _expr(band.visibleWhen);
@@ -291,7 +460,9 @@ class _Bindings {
           // Invalid sort specs are reported by validation, not here.
         }
       }
+      final List<String?> bandRows = _rows;
       for (final ReportElement e in band.elements) {
+        _rows = bandRows;
         _expr(e.visibleWhen);
         switch (e) {
           case ReportTextElement(:final String text):
@@ -300,15 +471,16 @@ class _Bindings {
             if (source.contains('{{')) {
               _text(source);
             }
+          case ReportWordElement(:final String source):
+            if (source.contains('{{')) {
+              _text(source);
+            }
           case ReportBarcodeElement(:final String data):
             _text(data);
           case ReportShapeElement():
-            break;
+            _expr(e.checkedWhen);
           case ReportChartElement():
-            final String? chartSet = e.dataSet;
-            if (chartSet != null && chartSet.trim().isNotEmpty) {
-              datasets.add(_stripData(chartSet.trim()));
-            }
+            _dataset(e.dataSet);
             _text(e.title);
             _expr(e.category);
             for (final ReportChartSeries s in e.series) {
@@ -320,20 +492,14 @@ class _Bindings {
               _expr(p.value);
             }
           case ReportCrosstabElement():
-            final String? crossSet = e.dataSet;
-            if (crossSet != null && crossSet.trim().isNotEmpty) {
-              datasets.add(_stripData(crossSet.trim()));
-            }
+            _dataset(e.dataSet);
             _expr(e.rowField);
             _expr(e.columnField);
             _expr(e.valueField);
           case ReportSubreportElement():
-            _expr(e.dataSet);
+            _subreport(e);
           case ReportTableElement():
-            final String? tableSet = e.dataSet;
-            if (tableSet != null && tableSet.trim().isNotEmpty) {
-              datasets.add(_stripData(tableSet.trim()));
-            }
+            _dataset(e.dataSet);
             for (final ReportTableColumn c in e.columns) {
               _text(c.header);
             }
@@ -402,7 +568,9 @@ class _Bindings {
       for (final ReportExpression x in ReportTemplateText.parse(
         source,
       ).expressions) {
-        _walk(x.root, _paths);
+        final List<String> found = <String>[];
+        _walk(x.root, found);
+        found.forEach(_add);
       }
     } on ReportExpressionException {
       // Malformed placeholders are reported by validation, not here.
@@ -417,7 +585,7 @@ class _Bindings {
       final ReportExpression x = ReportExpression.parse(source);
       final List<String> found = <String>[];
       _walk(x.root, found);
-      _paths.addAll(found);
+      found.forEach(_add);
       if (groupKey) {
         for (final String p in found) {
           final List<String> parts = p.split('.');

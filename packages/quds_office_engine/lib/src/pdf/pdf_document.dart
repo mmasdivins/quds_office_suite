@@ -58,6 +58,11 @@ class PdfAcroField {
     this.exportOn = 'Yes',
     this.multiline = false,
     this.radio = false,
+    this.fontSize = 11,
+    this.alignment = 0,
+    this.background = 0xFFFFFFFF,
+    this.color,
+    this.font,
   });
 
   /// Fully qualified field name.
@@ -98,6 +103,22 @@ class PdfAcroField {
 
   /// Radio button (circle) vs checkbox.
   final bool radio;
+
+  /// Size of the text, points.
+  final double fontSize;
+
+  /// 0 left, 1 centered, 2 right.
+  final int alignment;
+
+  /// Color behind the text, ARGB.
+  final int background;
+
+  /// Color of the text, ARGB. Null is one that reads on [background].
+  final int? color;
+
+  /// Font of the first look. Null takes one of the document; once the reader
+  /// changes the text, their program draws it in Helvetica.
+  final SfntFont? font;
 }
 
 /// Native PDF 1.7 compiler.
@@ -472,25 +493,38 @@ class PdfDocument {
         if (field.name.isEmpty) {
           continue;
         }
+        PdfAppearanceBundle button({required bool on}) => PdfAppearance.button(
+          startId: nextId,
+          width: field.width,
+          height: field.height,
+          on: on,
+          radio: field.radio,
+        );
         final PdfAppearanceBundle ap = field.type == 'Btn'
-            ? PdfAppearance.button(
-                startId: nextId,
-                width: field.width,
-                height: field.height,
-                on: field.checked,
-                radio: field.radio,
-              )
+            ? button(on: true)
             : PdfAppearance.text(
                 startId: nextId,
                 width: field.width,
                 height: field.height,
                 text: field.value,
-                colorArgb: 0xFFFFFFFF,
-                font: apFont,
+                colorArgb: field.background,
+                font: field.font ?? apFont,
+                fontSize: field.fontSize,
                 rtl: _acroRtl(field.value),
+                alignment: field.alignment,
+                inkArgb: field.color,
+                centered: !field.multiline,
               );
         nextId = ap.nextId;
-        for (final PdfAppearanceObj obj in ap.objects) {
+        // A button needs both looks: the viewer switches between them.
+        final PdfAppearanceBundle? off = field.type == 'Btn'
+            ? button(on: false)
+            : null;
+        nextId = off?.nextId ?? nextId;
+        for (final PdfAppearanceObj obj in <PdfAppearanceObj>[
+          ...ap.objects,
+          ...?off?.objects,
+        ]) {
           objects.add(_PdfObj.encoded(obj.id, obj.body));
         }
         if (ap.needAppearances) {
@@ -502,7 +536,7 @@ class PdfDocument {
         objects.add(
           _PdfObj(
             widgetId,
-            _acroWidgetDict(field, page, pageIds[i], ap.formId),
+            _acroWidgetDict(field, page, pageIds[i], ap.formId, off?.formId),
           ),
         );
       }
@@ -515,6 +549,7 @@ class PdfDocument {
         _PdfObj(
           acroFormId,
           '<</Fields [$kids]/NeedAppearances ${needAppearances ? 'true' : 'false'}'
+          '/DR <</Font <</Helv $helveticaId 0 R>>>>'
           '/DA (/Helv 11 Tf 0 g)>>',
         ),
       );
@@ -850,11 +885,20 @@ class PdfDocument {
     return false;
   }
 
+  static String _acroInk(int? argb) {
+    if (argb == null) {
+      return '0 g';
+    }
+    String part(int shift) => _n(((argb >> shift) & 0xFF) / 255);
+    return '${part(16)} ${part(8)} ${part(0)} rg';
+  }
+
   String _acroWidgetDict(
     PdfAcroField field,
     PdfPage page,
     int pageId,
     int apId,
+    int? offId,
   ) {
     final double llx = field.x;
     final double lly = page.height - (field.y + field.height);
@@ -863,11 +907,11 @@ class PdfDocument {
     final String rect = '${_n(llx)} ${_n(lly)} ${_n(urx)} ${_n(ury)}';
     final StringBuffer buf = StringBuffer(
       '<</Type /Annot/Subtype /Widget/FT /${field.type}'
-      '/T ${_pdfString(field.name)}/Rect [$rect]/P $pageId 0 R/F 4'
-      '/AP <</N $apId 0 R>>',
+      '/T ${_pdfString(field.name)}/Rect [$rect]/P $pageId 0 R/F 4',
     );
     if (field.type == 'Btn') {
       final String on = _sanitizeName(field.exportOn);
+      buf.write('/AP <</N <</$on $apId 0 R/Off $offId 0 R>>>>');
       buf.write(field.checked ? '/V /$on/AS /$on' : '/V /Off/AS /Off');
       if (field.radio) {
         buf.write('/Ff 32768');
@@ -875,6 +919,7 @@ class PdfDocument {
         buf.write('/Ff 0');
       }
     } else if (field.type == 'Ch') {
+      buf.write('/AP <</N $apId 0 R>>');
       buf.write('/V ${_pdfString(field.value)}');
       if (field.options.isNotEmpty) {
         buf.write('/Opt [');
@@ -884,6 +929,11 @@ class PdfDocument {
         buf.write(']');
       }
     } else {
+      buf.write(
+        '/AP <</N $apId 0 R>>'
+        '/DA (/Helv ${_n(field.fontSize)} Tf ${_acroInk(field.color)})'
+        '${field.alignment == 0 ? '' : '/Q ${field.alignment}'}',
+      );
       buf.write('/V ${_pdfString(field.value)}');
       if (field.multiline) {
         buf.write('/Ff 4096');

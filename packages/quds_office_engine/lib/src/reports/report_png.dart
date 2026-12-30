@@ -47,15 +47,23 @@ Uint8List encodeMatrixPng(List<List<bool>> matrix) {
   return encodeRgbaPng(side, side, rgba);
 }
 
-/// Black bars on white, one pixel wide per module and [barHeight] tall.
-Uint8List encodeBarcodePng(List<bool> modules, {int barHeight = 40}) {
-  final int width = modules.isEmpty ? 1 : modules.length;
-  final int height = barHeight < 1 ? 1 : barHeight;
+/// Black bars on white, one pixel wide per module and [barHeight] tall. With
+/// [upright], the code reads upwards.
+Uint8List encodeBarcodePng(
+  List<bool> modules, {
+  int barHeight = 40,
+  bool upright = false,
+}) {
+  final int length = modules.isEmpty ? 1 : modules.length;
+  final int thickness = barHeight < 1 ? 1 : barHeight;
+  final int width = upright ? thickness : length;
+  final int height = upright ? length : thickness;
   final Uint8List rgba = Uint8List(width * height * 4);
   for (int y = 0; y < height; y++) {
     for (int x = 0; x < width; x++) {
       final int i = (y * width + x) * 4;
-      final bool dark = x < modules.length && modules[x];
+      final int at = upright ? length - 1 - y : x;
+      final bool dark = at < modules.length && modules[at];
       rgba[i] = dark ? 0 : 255;
       rgba[i + 1] = dark ? 0 : 255;
       rgba[i + 2] = dark ? 0 : 255;

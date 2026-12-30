@@ -146,6 +146,65 @@ class Barcode extends Widget {
   }
 }
 
+/// Code 39 modules (bars = true), including quiet zones.
+///
+/// Wide bars are two and a half times as wide as narrow ones, so a narrow
+/// bar is two modules.
+class Code39Encoder {
+  /// Code39Encoder API.
+  const Code39Encoder();
+
+  static const String _alphabet =
+      r'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%*';
+
+  /// Nine bars and spaces for each character; `1` is a wide one.
+  static const List<String> _codes = <String>[
+    '000110100', '100100001', '001100001', '101100000', '000110001', //
+    '100110000', '001110000', '000100101', '100100100', '001100100',
+    '100001001', '001001001', '101001000', '000011001', '100011000',
+    '001011000', '000001101', '100001100', '001001100', '000011100',
+    '100000011', '001000011', '101000010', '000010011', '100010010',
+    '001010010', '000000111', '100000110', '001000110', '000010110',
+    '110000001', '011000001', '111000000', '010010001', '110010000',
+    '011010000', '010000101', '110000100', '011000100', '010101000',
+    '010100010', '010001010', '000101010', '010010100',
+  ];
+
+  /// [data] as it is encoded: Code 39 has no lower case.
+  static String normalize(String data) => data.toUpperCase();
+
+  /// Encodes [data] between its start and stop characters.
+  List<bool> encode(String data) {
+    final String text = normalize(data);
+    final List<bool> out = List<bool>.filled(20, false, growable: true);
+    void add(int code) {
+      for (int i = 0; i < 9; i++) {
+        out.addAll(
+          List<bool>.filled(_codes[code][i] == '1' ? 5 : 2, i.isEven),
+        );
+      }
+    }
+
+    add(43);
+    for (final String c in text.split('')) {
+      final int code = _alphabet.indexOf(c);
+      if (code < 0 || code == 43) {
+        throw ArgumentError.value(
+          data,
+          'data',
+          r'Code 39 allows A-Z, 0-9, spaces and - . $ / + %',
+        );
+      }
+      out.addAll(const <bool>[false, false]);
+      add(code);
+    }
+    out.addAll(const <bool>[false, false]);
+    add(43);
+    out.addAll(List<bool>.filled(20, false));
+    return out;
+  }
+}
+
 /// EAN-13 modules (bars = true), including quiet zones.
 class Ean13Encoder {
   /// Ean13Encoder API.

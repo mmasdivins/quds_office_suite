@@ -15,6 +15,7 @@ class ReportFormatDefaults {
     this.decimalSeparator = '.',
     this.groupSeparator = ',',
     this.arabicDigits = false,
+    this.language = 'en',
   });
 
   /// Pattern for `System.CurrentDate` and bare dates.
@@ -35,6 +36,9 @@ class ReportFormatDefaults {
   /// Emit Arabic-Indic digits (٠١٢٣٤٥٦٧٨٩).
   final bool arabicDigits;
 
+  /// Language of the names of months and days ([ReportFormatter.languages]).
+  final String language;
+
   /// copyWith API.
   ReportFormatDefaults copyWith({
     String? datePattern,
@@ -43,6 +47,7 @@ class ReportFormatDefaults {
     String? decimalSeparator,
     String? groupSeparator,
     bool? arabicDigits,
+    String? language,
   }) {
     return ReportFormatDefaults(
       datePattern: datePattern ?? this.datePattern,
@@ -51,6 +56,7 @@ class ReportFormatDefaults {
       decimalSeparator: decimalSeparator ?? this.decimalSeparator,
       groupSeparator: groupSeparator ?? this.groupSeparator,
       arabicDigits: arabicDigits ?? this.arabicDigits,
+      language: language?.trim().toLowerCase() ?? this.language,
     );
   }
 }
@@ -67,7 +73,10 @@ class ReportFormatDefaults {
 /// | `integer` | `1,251` |
 /// | `percent`, `percent:1` | `12.5%` |
 /// | `date`, `date:dd/MM/yyyy` | `10/10/2026` |
-/// | `dateAr:d MMMM yyyy` | `10 أكتوبر 2026` (Arabic names) |
+/// | `date:d MMMM yyyy` | `10 October 2026`, in the language of the report |
+/// | `dateCa:d 'de' MMMM` | `10 d'octubre` (any of [languages]) |
+/// | `dateAr:d MMMM yyyy` | `10 أكتوبر 2026` |
+/// | `date:ww` | `41` (ISO 8601 week of the year) |
 /// | `time`, `datetime` | `14:30` |
 /// | `tafqeet:LYD` | Arabic words |
 /// | `words:USD` | English words |
@@ -92,6 +101,18 @@ class ReportFormatter {
     final int colon = s.indexOf(':');
     final String kind = (colon < 0 ? s : s.substring(0, colon)).toLowerCase();
     final String arg = colon < 0 ? '' : s.substring(colon + 1).trim();
+    if (kind.length == 6 && kind.startsWith('date')) {
+      final String language = kind.substring(4);
+      if (languages.containsKey(language)) {
+        return _digits(
+          formatDate(
+            _asDate(value),
+            arg.isEmpty ? defaults.datePattern : arg,
+            language: language,
+          ),
+        );
+      }
+    }
     switch (kind) {
       case 'currency':
       case 'money':
@@ -119,14 +140,6 @@ class ReportFormatter {
       case 'date':
         return _digits(
           formatDate(_asDate(value), arg.isEmpty ? defaults.datePattern : arg),
-        );
-      case 'datear':
-        return _digits(
-          formatDate(
-            _asDate(value),
-            arg.isEmpty ? defaults.datePattern : arg,
-            arabic: true,
-          ),
         );
       case 'time':
         return _digits(
@@ -211,58 +224,154 @@ class ReportFormatter {
         : body;
   }
 
-  /// Date pattern tokens: `yyyy yy MMMM MMM MM M dd d EEEE EEE HH H hh h mm m
-  /// ss s a`. Text in single quotes is literal. [arabic] spells month and
-  /// day names in Arabic and writes `ص`/`م` for AM/PM.
-  String formatDate(DateTime date, String pattern, {bool arabic = false}) {
-    const List<String> arMonths = <String>[
-      'يناير',
-      'فبراير',
-      'مارس',
-      'أبريل',
-      'مايو',
-      'يونيو',
-      'يوليو',
-      'أغسطس',
-      'سبتمبر',
-      'أكتوبر',
-      'نوفمبر',
-      'ديسمبر',
-    ];
-    const List<String> arDays = <String>[
-      'الاثنين',
-      'الثلاثاء',
-      'الأربعاء',
-      'الخميس',
-      'الجمعة',
-      'السبت',
-      'الأحد',
-    ];
-    const List<String> months = <String>[
-      'January',
-      'February',
-      'March',
-      'April',
-      'May',
-      'June',
-      'July',
-      'August',
-      'September',
-      'October',
-      'November',
-      'December',
-    ];
-    const List<String> days = <String>[
-      'Monday',
-      'Tuesday',
-      'Wednesday',
-      'Thursday',
-      'Friday',
-      'Saturday',
-      'Sunday',
-    ];
+  /// Names of the months and days (from Monday), full and short, by language.
+  static const Map<
+    String,
+    ({
+      List<String> months,
+      List<String> shortMonths,
+      List<String> days,
+      List<String> shortDays,
+    })
+  >
+  languages = {
+    'en': (
+      months: <String>[
+        'January', 'February', 'March', 'April', 'May', 'June', 'July', //
+        'August', 'September', 'October', 'November', 'December',
+      ],
+      shortMonths: <String>[
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', //
+        'Oct', 'Nov', 'Dec',
+      ],
+      days: <String>[
+        'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', //
+        'Saturday', 'Sunday',
+      ],
+      shortDays: <String>['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+    ),
+    'ca': (
+      months: <String>[
+        'gener', 'febrer', 'març', 'abril', 'maig', 'juny', 'juliol', //
+        'agost', 'setembre', 'octubre', 'novembre', 'desembre',
+      ],
+      shortMonths: <String>[
+        'gen.', 'febr.', 'març', 'abr.', 'maig', 'juny', 'jul.', 'ag.', //
+        'set.', 'oct.', 'nov.', 'des.',
+      ],
+      days: <String>[
+        'dilluns', 'dimarts', 'dimecres', 'dijous', 'divendres', //
+        'dissabte', 'diumenge',
+      ],
+      shortDays: <String>['dl.', 'dt.', 'dc.', 'dj.', 'dv.', 'ds.', 'dg.'],
+    ),
+    'es': (
+      months: <String>[
+        'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', //
+        'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+      ],
+      shortMonths: <String>[
+        'ene.', 'feb.', 'mar.', 'abr.', 'may.', 'jun.', 'jul.', 'ago.', //
+        'sept.', 'oct.', 'nov.', 'dic.',
+      ],
+      days: <String>[
+        'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', //
+        'domingo',
+      ],
+      shortDays: <String>[
+        'lun.', 'mar.', 'mié.', 'jue.', 'vie.', 'sáb.', 'dom.', //
+      ],
+    ),
+    'fr': (
+      months: <String>[
+        'janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', //
+        'août', 'septembre', 'octobre', 'novembre', 'décembre',
+      ],
+      shortMonths: <String>[
+        'janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', //
+        'sept.', 'oct.', 'nov.', 'déc.',
+      ],
+      days: <String>[
+        'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', //
+        'dimanche',
+      ],
+      shortDays: <String>[
+        'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.', 'dim.', //
+      ],
+    ),
+    'de': (
+      months: <String>[
+        'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', //
+        'August', 'September', 'Oktober', 'November', 'Dezember',
+      ],
+      shortMonths: <String>[
+        'Jan.', 'Feb.', 'März', 'Apr.', 'Mai', 'Juni', 'Juli', 'Aug.', //
+        'Sept.', 'Okt.', 'Nov.', 'Dez.',
+      ],
+      days: <String>[
+        'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', //
+        'Samstag', 'Sonntag',
+      ],
+      shortDays: <String>['Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.', 'So.'],
+    ),
+    'ar': (
+      months: _arMonths,
+      shortMonths: _arMonths,
+      days: _arDays,
+      shortDays: _arDays,
+    ),
+  };
+
+  static const List<String> _arMonths = <String>[
+    'يناير',
+    'فبراير',
+    'مارس',
+    'أبريل',
+    'مايو',
+    'يونيو',
+    'يوليو',
+    'أغسطس',
+    'سبتمبر',
+    'أكتوبر',
+    'نوفمبر',
+    'ديسمبر',
+  ];
+
+  static const List<String> _arDays = <String>[
+    'الاثنين',
+    'الثلاثاء',
+    'الأربعاء',
+    'الخميس',
+    'الجمعة',
+    'السبت',
+    'الأحد',
+  ];
+
+  /// ISO 8601 week of [date], from 1 to 53, and the year it belongs to: the
+  /// first days of January can be in the last week of the year before.
+  static ({int week, int year}) weekOf(DateTime date) {
+    // The Thursday of a week decides its year.
+    final DateTime thursday = DateTime.utc(
+      date.year,
+      date.month,
+      date.day + 4 - date.weekday,
+    );
+    final int day = thursday.difference(DateTime.utc(thursday.year)).inDays;
+    return (week: day ~/ 7 + 1, year: thursday.year);
+  }
+
+  static final RegExp _elided = RegExp(r'(^|[^\p{L}])de $', unicode: true);
+
+  /// Date pattern tokens: `yyyy yy MMMM MMM MM M dd d EEEE EEE ww w HH H hh h
+  /// mm m ss s a`. Text in single quotes is literal. [language] is that of
+  /// the names, by default the one of [defaults]; Arabic also writes `ص`/`م`
+  /// for AM/PM. In Catalan, `'de' MMMM` gives `d'abril`.
+  String formatDate(DateTime date, String pattern, {String? language}) {
+    final String code = language ?? defaults.language;
+    final names = languages[code] ?? languages['en']!;
+    final bool arabic = code == 'ar';
     String two(int n) => n.toString().padLeft(2, '0');
-    final StringBuffer out = StringBuffer();
+    StringBuffer out = StringBuffer();
     var i = 0;
     while (i < pattern.length) {
       final String ch = pattern[i];
@@ -289,18 +398,27 @@ class ReportFormatter {
                 : date.year.toString().padLeft(run, '0'),
           );
         case 'M':
-          out.write(switch (run) {
+          final String month = switch (run) {
             1 => '${date.month}',
             2 => two(date.month),
-            _ when arabic => arMonths[date.month - 1],
-            3 => months[date.month - 1].substring(0, 3),
-            _ => months[date.month - 1],
-          });
+            3 => names.shortMonths[date.month - 1],
+            _ => names.months[date.month - 1],
+          };
+          if (code == 'ca' && run > 2 && 'ao'.contains(month[0])) {
+            final String before = out.toString();
+            if (_elided.hasMatch(before)) {
+              out = StringBuffer(before.substring(0, before.length - 2))
+                ..write("'");
+            }
+          }
+          out.write(month);
         case 'd':
           out.write(run == 1 ? '${date.day}' : two(date.day));
         case 'E':
-          final String day = (arabic ? arDays : days)[date.weekday - 1];
-          out.write(run <= 3 && !arabic ? day.substring(0, 3) : day);
+          out.write((run <= 3 ? names.shortDays : names.days)[date.weekday - 1]);
+        case 'w':
+          final int week = weekOf(date).week;
+          out.write(run == 1 ? '$week' : two(week));
         case 'H':
           out.write(run == 1 ? '${date.hour}' : two(date.hour));
         case 'h':

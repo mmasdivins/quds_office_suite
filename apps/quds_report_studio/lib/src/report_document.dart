@@ -13,11 +13,46 @@ class ReportDocument extends ChangeNotifier {
     : controller = controller ?? ReportDesignerController() {
     _savedXml = this.controller.toXml();
     _savedAssets = _assetSignature();
-    this.controller.addListener(_onEdit);
+    this.controller
+      ..baseResolver = _findBase
+      ..addListener(_onEdit);
   }
 
   /// Designer state shared with [QudsReportDesigner].
   final ReportDesignerController controller;
+
+  /// Folder of the file being opened, where its base is looked for too.
+  String? _folder;
+
+  /// Reads the base report stored at the path [report], or the file of that
+  /// name next to the open report, so that a folder of reports can be moved.
+  Uint8List? _findBase(String report) {
+    if (kIsWeb) {
+      return null;
+    }
+    final String? folder = _folder;
+    for (final String path in <String>[
+      report,
+      if (folder != null) '$folder${Platform.pathSeparator}${baseName(report)}',
+    ]) {
+      try {
+        return File(path).readAsBytesSync();
+      } on FileSystemException {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  /// Starts a report that inherits from the one at [path].
+  Future<void> newFromBase(String path) async {
+    final Uint8List bytes = await File(path).readAsBytes();
+    _folder = File(path).parent.path;
+    controller
+      ..mockData = null
+      ..loadDerived(bytes, report: path, name: _stem(baseName(path)));
+    _markClean(name: 'Untitled');
+  }
 
   String? _path;
   String _name = 'Untitled';
@@ -100,6 +135,7 @@ class ReportDocument extends ChangeNotifier {
   /// `controller.loadDiagnostics`.
   void loadBytes(Uint8List bytes, {String? path, required String name}) {
     controller.mockData = null;
+    _folder = path == null || kIsWeb ? null : File(path).parent.path;
     controller.loadPackage(bytes);
     _markClean(path: path, name: _stem(name));
   }

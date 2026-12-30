@@ -208,6 +208,30 @@ class ReportStudioPageState extends State<ReportStudioPage> {
     }
   }
 
+  Future<void> _newFromBase() async {
+    if (!await confirmDiscard()) {
+      return;
+    }
+    final FilePickerResult? result = await FilePicker.platform.pickFiles(
+      dialogTitle: _s.t('Choose the base report'),
+      type: FileType.custom,
+      allowedExtensions: const <String>['qrep', 'xml'],
+    );
+    final String? path = result?.files.firstOrNull?.path;
+    if (path == null) {
+      return;
+    }
+    try {
+      await _doc.newFromBase(path);
+    } on Exception catch (e) {
+      _cannot(
+        'Cannot open {name}: {error}',
+        ReportDocument.baseName(path),
+        _reason(e),
+      );
+    }
+  }
+
   Future<void> _open() async {
     if (!await confirmDiscard()) {
       return;
@@ -336,6 +360,20 @@ class ReportStudioPageState extends State<ReportStudioPage> {
       return null;
     }
     return (name: file.name, bytes: bytes);
+  }
+
+  Future<({String name, Uint8List bytes})?> _pickDocument() async {
+    final FilePickerResult? result = await FilePicker.platform.pickFiles(
+      dialogTitle: _s.t('Import Word document'),
+      type: FileType.custom,
+      allowedExtensions: const <String>['docx', 'rtf'],
+      withData: true,
+    );
+    final PlatformFile? file = result?.files.firstOrNull;
+    final Uint8List? bytes = file?.bytes;
+    return file == null || bytes == null
+        ? null
+        : (name: file.name, bytes: bytes);
   }
 
   Future<List<({String name, Uint8List bytes})>?> _pickFonts() async {
@@ -560,6 +598,7 @@ class ReportStudioPageState extends State<ReportStudioPage> {
                   onInspectorWidthChanged: widget.settings.setInspectorWidth,
                   onExport: _export,
                   onPickImage: _pickImage,
+                  onPickDocument: _pickDocument,
                   onPickFont: _pickFonts,
                   onPickData: _pickData,
                   onPickShape: _pickShape,
@@ -852,6 +891,12 @@ class ReportStudioPageState extends State<ReportStudioPage> {
           menuChildren: _templateMenus(),
           child: Text(_s.t('New from template')),
         ),
+        if (!kIsWeb)
+          MenuItemButton(
+            leadingIcon: const Icon(Icons.account_tree_outlined, size: 18),
+            onPressed: _newFromBase,
+            child: Text(_s.t('New from base report…')),
+          ),
         const Divider(height: 8),
         MenuItemButton(
           leadingIcon: const Icon(Icons.folder_open_outlined, size: 18),

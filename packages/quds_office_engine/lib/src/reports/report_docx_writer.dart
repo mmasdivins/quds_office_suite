@@ -16,6 +16,7 @@ import 'report_fonts.dart';
 import 'report_layout.dart';
 import 'report_template.dart';
 import 'report_units.dart';
+import 'report_value.dart';
 
 /// Flow-based Word export.
 ///
@@ -71,8 +72,15 @@ class ReportDocxWriter {
     }
     bodyWriter.flush();
 
-    final ReportBand? headerBand = t.band(ReportBandKind.pageHeader);
-    final ReportBand? footerBand = t.band(ReportBandKind.pageFooter);
+    ReportBand? pageBand(ReportBandKind kind) =>
+        layout.printed == null
+        ? switch (t.band(kind)) {
+            final ReportBand b => t.merged(b),
+            null => null,
+          }
+        : layout.printed![kind];
+    final ReportBand? headerBand = pageBand(ReportBandKind.pageHeader);
+    final ReportBand? footerBand = pageBand(ReportBandKind.pageFooter);
     final _Part? header = headerBand == null
         ? null
         : _bandPart('/word/header1.xml', headerBand, layout, ids);
@@ -269,6 +277,8 @@ class ReportDocxWriter {
         e.height,
       );
       switch (e) {
+        case ReportTextElement() when e.rotation % 180 != 0:
+          break;
         case ReportTextElement():
           final bool rtl = switch (e.direction) {
             ReportTextDirection.rtl => true,
@@ -278,7 +288,7 @@ class ReportDocxWriter {
           items.add(
             _Para(
               rect: rect,
-              runs: _runs(e.text, e.format),
+              runs: _runs(e.text, e.format, hideZeros: e.hideZeros),
               font: ReportFontSpec(
                 family: e.style.fontFamily ?? t.defaultFont,
                 size: e.style.fontSize ?? t.defaultFontSize,
@@ -314,6 +324,7 @@ class ReportDocxWriter {
         case ReportChartElement():
         case ReportCrosstabElement():
         case ReportSubreportElement():
+        case ReportWordElement():
           break;
       }
     }
@@ -337,7 +348,11 @@ class ReportDocxWriter {
   }
 
   /// Splits [template] into literal text and `PAGE` / `NUMPAGES` fields.
-  List<_Run> _runs(String template, String? format) {
+  List<_Run> _runs(
+    String template,
+    String? format, {
+    bool hideZeros = false,
+  }) {
     if (!template.contains('{{')) {
       return <_Run>[_Run.text(template)];
     }
@@ -361,14 +376,10 @@ class ReportDocxWriter {
                 path == 'system.pagecount') {
               out.add(_Run.field('NUMPAGES', '${scope.system.totalPages}'));
             } else {
-              out.add(
-                _Run.text(
-                  engine.formatter.format(
-                    engine.evaluate(expression, scope),
-                    f ?? format,
-                  ),
-                ),
-              );
+              final ReportValue v = engine.evaluate(expression, scope);
+              if (!hideZeros || !QudsExpressionEngine.isZero(v)) {
+                out.add(_Run.text(engine.formatter.format(v, f ?? format)));
+              }
             }
         }
       }
@@ -595,6 +606,9 @@ class _BlockWriter {
     final List<_Item> list = <_Item>[];
     for (final ReportFlowItem f in flow) {
       switch (f) {
+        case ReportFlowText() when f.rotation % 180 != 0:
+          // Word would print it straight, one letter below the other.
+          break;
         case ReportFlowText():
           list.add(
             _Para(

@@ -5,6 +5,24 @@ All notable changes to `quds_reports` are documented here.
 The version matches `quds_office_engine`. A report API addition lands in both
 packages together.
 
+## Unreleased
+
+- Reports can inherit from a base report (`ReportInheritance`, `baseResolver`).
+- Reports can have scripts that run while they print (`ReportTemplate.script`, `beforePrint` and
+  `afterPrint`).
+- Tables of a report can take their rows from a SQL query (`ReportSqlConnector`, `loadQueries`).
+- Texts and shapes can be fields of the PDF that its reader fills in or ticks (`editable`,
+  `checkedWhen`).
+- Word documents inside a report (`ReportWordElement`, `setDocument`).
+- Lists inside of lists (`<Detail level="1">`, `Parent`), and subreports with the height of their
+  content.
+- `stretch`, `borderSides`, `hideZeros` and Code 39 barcodes.
+- Totals at the bottom of the page (`printAtBottom`).
+- Turned texts and barcodes (`rotation`), texts that leave their band (`overhang`), dates in Catalan,
+  Spanish, French and German, and the week of the year (`WEEK`, `WEEKYEAR`).
+- Rows in columns (`columns`), child bands (`<Child>`) and RTF in Word documents.
+- `validate()` also finds wrong properties, elements and variables in the scripts.
+
 ## 1.5.0
 
 Same report surface as `quds_office_engine` 1.5.0.

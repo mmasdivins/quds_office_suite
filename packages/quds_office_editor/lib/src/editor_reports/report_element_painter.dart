@@ -1,13 +1,15 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/painting.dart';
 import 'package:quds_office_engine/pdf_widgets.dart'
-    show Code128Encoder, QrEncoder;
+    show QrEncoder;
 import 'package:quds_office_engine/quds_office_engine.dart';
 
 import 'report_design_layout.dart';
+import 'report_designer_controller.dart';
 import 'report_layout_painter.dart';
 
 /// Paints template elements on the band canvas: text with its placeholders
@@ -21,7 +23,7 @@ class ReportElementPainter {
   final ReportLayoutPainter raster;
 
   final Map<String, TextPainter> _text = <String, TextPainter>{};
-  final Map<String, List<bool>?> _code128 = <String, List<bool>?>{};
+  final Map<String, List<bool>?> _bars = <String, List<bool>?>{};
   final Map<String, List<List<bool>>?> _qr = <String, List<List<bool>>?>{};
   final Map<String, Uint8List?> _decoded = <String, Uint8List?>{};
   final Map<String, List<ReportPrimitive>> _charts =
@@ -36,6 +38,9 @@ class ReportElementPainter {
   static const Color bindingColor = Color(0xFF1565C0);
 
   static const Color _guide = Color(0x55808080);
+
+  /// Marks what the reader of the PDF can change.
+  static final Paint _editableFill = Paint()..color = const Color(0x1F1E88E5);
   static final RegExp _binding = RegExp(r'\{\{.*?\}\}', dotAll: true);
 
   /// Fallback faces for template fonts the host has not loaded.
@@ -53,6 +58,7 @@ class ReportElementPainter {
     Rect r,
     Map<String, Uint8List> images, {
     Map<String, Uint8List> shapes = const <String, Uint8List>{},
+    Map<String, Uint8List> documents = const <String, Uint8List>{},
     bool hideText = false,
     ReportFontRegistry? fonts,
     Map<String, Object?>? data,
@@ -61,19 +67,28 @@ class ReportElementPainter {
     switch (e) {
       case ReportTextElement():
         _paintText(canvas, t, e, r, hideText: hideText);
+        if (e.editable) {
+          canvas.drawRect(r, _editableFill);
+        }
       case ReportTableElement():
         _paintTable(canvas, t, slot.band, e, r);
       case ReportImageElement():
         _paintImage(canvas, t, e, r, images);
+      case ReportWordElement():
+        _paintWord(canvas, t, e, r, fonts ?? _defaultFonts, documents);
       case ReportBarcodeElement():
         _paintBarcode(canvas, t, e, r);
       case ReportShapeElement():
         _paintShape(canvas, layout, e, r);
+        if (e.isCheckBox) {
+          canvas.drawRect(r, _editableFill);
+        }
       case ReportChartElement():
         _paintChart(canvas, t, e, r, fonts ?? _defaultFonts, shapes, data);
       case ReportCrosstabElement():
-      case ReportSubreportElement():
         _paintFrame(canvas, r, e.displayName);
+      case ReportSubreportElement():
+        _paintFrame(canvas, r, 'Subreport · ${e.templateName}');
     }
   }
 
@@ -233,23 +248,53 @@ class ReportElementPainter {
     Rect r,
     String? background,
     String? borderColor,
-    double borderWidth,
-  ) {
+    double borderWidth, [
+    Set<ReportBorderSide>? sides,
+  ]) {
     final ReportColor bg = t.resolveColor(background, ReportColor.transparent);
     if (bg.alpha > 0) {
       canvas.drawRect(r, Paint()..color = Color(bg.argb));
     }
-    if (borderWidth > 0 && borderColor != null) {
-      canvas.drawRect(
-        r,
-        Paint()
-          ..color = Color(t.resolveColor(borderColor, ReportColor.black).argb)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = borderWidth,
-      );
-    } else {
+    if (!_border(canvas, t, r, borderColor, borderWidth, sides)) {
       _guideOutline(canvas, r);
     }
+  }
+
+  /// Border as it prints. False when there is none.
+  bool _border(
+    Canvas canvas,
+    ReportTemplate t,
+    Rect r,
+    String? color,
+    double width,
+    Set<ReportBorderSide>? sides,
+  ) {
+    if (width <= 0) {
+      return false;
+    }
+    final Paint paint = Paint()
+      ..color = Color(t.resolveColor(color, t.textColor).argb)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width;
+    if (sides == null || sides.length == ReportBorderSide.values.length) {
+      canvas.drawRect(r, paint);
+      return true;
+    }
+    _guideOutline(canvas, r);
+    paint.strokeCap = StrokeCap.square;
+    for (final ReportBorderSide side in sides) {
+      final (Offset a, Offset b) = switch (side) {
+        ReportBorderSide.top => (r.topLeft, r.topRight),
+        ReportBorderSide.bottom => (r.bottomLeft, r.bottomRight),
+        _ when (side == ReportBorderSide.left) != t.mirrored => (
+          r.topLeft,
+          r.bottomLeft,
+        ),
+        _ => (r.topRight, r.bottomRight),
+      };
+      canvas.drawLine(a, b, paint);
+    }
+    return true;
   }
 
   void _paintText(
@@ -259,11 +304,19 @@ class ReportElementPainter {
     Rect r, {
     required bool hideText,
   }) {
-    _box(canvas, t, r, e.background, e.borderColor, e.borderWidth);
+    _box(
+      canvas,
+      t,
+      r,
+      e.background,
+      e.borderColor,
+      e.borderWidth,
+      e.borderSides,
+    );
     if (hideText) {
       return;
     }
-    final Rect content = r.deflate(e.padding);
+    final Rect content = _straight(r, e.rotation).deflate(e.padding);
     final TextPainter tp = textPainter(t, e, e.text, content.width);
     final double slack = content.height - tp.height;
     final double dy = switch (e.verticalAlign) {
@@ -273,8 +326,23 @@ class ReportElementPainter {
     };
     canvas.save();
     canvas.clipRect(r.inflate(0.5));
+    _turn(canvas, r, e.rotation);
     tp.paint(canvas, Offset(content.left, content.top + dy));
     canvas.restore();
+  }
+
+  /// [r] before a turn of [rotation] degrees around its center.
+  static Rect _straight(Rect r, int rotation) => rotation % 180 == 0
+      ? r
+      : Rect.fromCenter(center: r.center, width: r.height, height: r.width);
+
+  static void _turn(Canvas canvas, Rect r, int rotation) {
+    if (rotation != 0) {
+      canvas
+        ..translate(r.center.dx, r.center.dy)
+        ..rotate(-rotation * math.pi / 180)
+        ..translate(-r.center.dx, -r.center.dy);
+    }
   }
 
   void _cellText(
@@ -502,17 +570,126 @@ class ReportElementPainter {
       );
       canvas.restore();
     }
-    if (e.borderWidth > 0 && e.borderColor != null) {
-      canvas.drawRect(
-        r,
-        Paint()
-          ..color = Color(t.resolveColor(e.borderColor, ReportColor.black).argb)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = e.borderWidth,
-      );
-    } else {
+    if (!_border(
+      canvas,
+      t,
+      r,
+      e.borderColor,
+      e.borderWidth,
+      e.borderSides,
+    )) {
       _guideOutline(canvas, r);
     }
+  }
+
+  /// Laid-out documents by element.
+  final Map<
+    String,
+    ({
+      Uint8List docx,
+      double width,
+      ReportFontRegistry fonts,
+      List<ReportPrimitive> primitives,
+      double height,
+    })
+  >
+  _documents = {};
+
+  /// The start of the document, as much as the box shows. The `{{ }}` in it
+  /// stay as they are, like those of the texts.
+  void _paintWord(
+    Canvas canvas,
+    ReportTemplate t,
+    ReportWordElement e,
+    Rect r,
+    ReportFontRegistry fonts,
+    Map<String, Uint8List> documents,
+  ) {
+    final ReportColor bg = t.resolveColor(
+      e.background,
+      ReportColor.transparent,
+    );
+    if (bg.alpha > 0) {
+      canvas.drawRect(r, Paint()..color = Color(bg.argb));
+    }
+    final Uint8List? docx = documents[e.source.trim()];
+    final double width = math.max(10, e.width - 2 * e.padding);
+    if (docx != null) {
+      var hit = _documents[e.id];
+      if (hit == null ||
+          !identical(hit.docx, docx) ||
+          hit.width != width ||
+          !identical(hit.fonts, fonts)) {
+        List<ReportPrimitive> primitives = const <ReportPrimitive>[];
+        var height = 0.0;
+        try {
+          final ReportWordContent content = ReportWordContent.layout(
+            docx,
+            width: width,
+            shaper: ReportTextShaper(fonts),
+          );
+          primitives = content.primitives;
+          height = content.height;
+        } on ReportWordException {
+          // The preview says so.
+        }
+        if (_documents.length > 100) {
+          _documents.clear();
+        }
+        _documents[e.id] = hit = (
+          docx: docx,
+          width: width,
+          fonts: fonts,
+          primitives: primitives,
+          height: height,
+        );
+      }
+      final double shown = r.height - e.padding;
+      canvas.save();
+      canvas.clipRect(r);
+      canvas.translate(r.left + e.padding, r.top + e.padding);
+      raster.paintPrimitives(
+        canvas,
+        fonts,
+        hit.primitives.where((ReportPrimitive p) => p.bounds.top < shown),
+      );
+      canvas.restore();
+      if (hit.height + 2 * e.padding > r.height + 1) {
+        _continues(canvas, r);
+      }
+    } else {
+      canvas.drawRect(r, Paint()..color = const Color(0xFFF1F3F5));
+      final String source = e.source.trim();
+      _caption(
+        canvas,
+        r,
+        source.isEmpty || source.length > 40
+            ? (ReportDesignerController.isRichText(e)
+                  ? 'Rich Text'
+                  : 'Word document')
+            : source,
+      );
+    }
+    if (!_border(
+      canvas,
+      t,
+      r,
+      e.borderColor,
+      e.borderWidth,
+      e.borderSides,
+    )) {
+      _guideOutline(canvas, r);
+    }
+  }
+
+  /// Marks a box whose content goes on below it.
+  void _continues(Canvas canvas, Rect r) {
+    final Path arrow = Path()
+      ..moveTo(r.right - 14, r.bottom - 9)
+      ..lineTo(r.right - 4, r.bottom - 9)
+      ..lineTo(r.right - 9, r.bottom - 3)
+      ..close();
+    canvas.drawPath(arrow, Paint()..color = const Color(0xFF1E88E5));
   }
 
   static Rect _fit(ReportImageFit fit, Rect r, double iw, double ih) {
@@ -573,6 +750,18 @@ class ReportElementPainter {
     ReportBarcodeElement e,
     Rect r,
   ) {
+    canvas.save();
+    _turn(canvas, r, e.rotation);
+    _paintCode(canvas, t, e, _straight(r, e.rotation));
+    canvas.restore();
+  }
+
+  void _paintCode(
+    Canvas canvas,
+    ReportTemplate t,
+    ReportBarcodeElement e,
+    Rect r,
+  ) {
     final ReportColor bg = t.resolveColor(
       e.background,
       ReportColor.transparent,
@@ -623,12 +812,20 @@ class ReportElementPainter {
       _guideOutline(canvas, r);
       return;
     }
-    final List<bool>? modules = _code128.putIfAbsent(data, () {
+    final List<bool>? modules = _bars.putIfAbsent('${e.symbology.name} $data', () {
       if (data.isEmpty) {
         return null;
       }
       try {
-        return const Code128Encoder().encodeWithQuietZone(data);
+        return encodeReportBarcode(
+          e.symbology,
+          // The value is not known yet: any code shows how it looks.
+          !data.contains('{{') || e.symbology == ReportBarcodeType.code128
+              ? data
+              : e.symbology == ReportBarcodeType.ean13
+              ? '123456789012'
+              : '12345678',
+        );
       } on Object {
         return null;
       }

@@ -293,9 +293,14 @@ class RenderReportInspector extends RenderBox
   double _scroll = 0;
   Offset? _hover;
   double _editScrollX = 0;
+  double _editScrollY = 0;
+  (String?, int, int) _editStamp = (null, 0, 0);
   final ReportCompletionPopup _popup = ReportCompletionPopup();
   Rect? _popupRect;
   (Offset, Offset)? _editCaret;
+
+  /// Top of the caret while a property is being edited.
+  Offset? get editCaret => _editCaret?.$1;
   Offset? _editOrigin;
   final Map<String, TextPainter> _cache = <String, TextPainter>{};
   List<_Row> _rows = <_Row>[];
@@ -663,12 +668,16 @@ class RenderReportInspector extends RenderBox
       'var+' || 'vfolder.add' => Icons.add,
       'vfolder+' => Icons.create_new_folder_outlined,
       'image+' || 'source.import' => Icons.add_photo_alternate_outlined,
-      'font+' => Icons.upload_file,
+      'font+' || 'document.import' => Icons.upload_file,
+      'document.replace' => Icons.find_replace,
+      'document.remove' => Icons.delete_outline,
       'data.row+' => Icons.playlist_add,
       'data.col+' => Icons.view_column_outlined,
       'data.calc+' => Icons.functions,
       'data.import' => Icons.file_upload_outlined,
       'data.reset' => Icons.restart_alt,
+      'data.sql.run' => Icons.play_arrow,
+      'script.edit' || 'subreport.edit' => Icons.open_in_new,
       _ => key.endsWith('+') ? Icons.add : Icons.bolt_outlined,
     };
   }
@@ -687,6 +696,8 @@ class RenderReportInspector extends RenderBox
         return Icons.brush_outlined;
       case 'Image':
         return Icons.image_outlined;
+      case 'Word document' || 'Rich Text':
+        return Icons.description_outlined;
       case 'Barcode':
         return Icons.qr_code_2;
       case 'Shape':
@@ -695,6 +706,8 @@ class RenderReportInspector extends RenderBox
         return Icons.bar_chart;
       case 'Data' || 'Sample data':
         return Icons.dataset_outlined;
+      case 'Columns':
+        return Icons.view_column_outlined;
       case 'Table':
         return Icons.table_chart_outlined;
       case 'Band':
@@ -1333,11 +1346,18 @@ class RenderReportInspector extends RenderBox
     final TextPainter tp = _editPainter(p, _multilineWidth);
     final double h = math.max(
       rowHeight,
-      math.min(tp.height, 8 * tp.preferredLineHeight) + 12,
+      math.min(
+            tp.height,
+            math.min(_maxEditLines * tp.preferredLineHeight, size.height / 2),
+          ) +
+          12,
     );
     tp.dispose();
     return h;
   }
+
+  /// Longer texts scroll with the caret.
+  static const int _maxEditLines = 16;
 
   double get _multilineWidth => size.width - _pad - _labelWidth - 14;
 
@@ -2166,6 +2186,35 @@ class RenderReportInspector extends RenderBox
     }
   }
 
+  /// Scrolls to the end of a multi-line editor that grew out of view. Only
+  /// after typing or moving the caret, so that the wheel still works.
+  void _keepEditorVisible(double max) {
+    final String? key = _controller.editingProperty;
+    final (String?, int, int) stamp = key == null
+        ? (null, 0, 0)
+        : (
+            key,
+            _controller.propertyEditor.formulaBar.length,
+            _controller.propertyEditor.caretIndex,
+          );
+    if (stamp == _editStamp) {
+      return;
+    }
+    _editStamp = stamp;
+    for (final _Row row in _rows) {
+      if (key != null &&
+          _marks(row, key) &&
+          row.rect.height > rowHeight &&
+          row.rect.bottom > size.height) {
+        _scroll = (_scroll + row.rect.bottom - size.height + 4)
+            .clamp(0, max)
+            .toDouble();
+        _buildRows();
+        return;
+      }
+    }
+  }
+
   // ------------------------------------------------------------ paint
 
   @override
@@ -2186,6 +2235,7 @@ class RenderReportInspector extends RenderBox
       _markSeen = mark;
       _scrollToMark(mark);
     }
+    _keepEditorVisible(max.toDouble());
     _editCaret = null;
     _editOrigin = null;
     canvas.save();
@@ -2394,18 +2444,23 @@ class RenderReportInspector extends RenderBox
               : (ReportToolbarIcon.chart, 'Chart'),
         ReportCrosstabElement() => (ReportToolbarIcon.chart, 'Crosstab'),
         ReportSubreportElement() => (ReportToolbarIcon.text, 'Subreport'),
+        final ReportWordElement w => (
+          ReportToolbarIcon.word,
+          ReportDesignerController.isRichText(w)
+              ? 'Rich Text'
+              : 'Word document',
+        ),
       };
       return (
         icon,
         band.isEmpty ? _s.t(kind) : '${_s.t(kind)} · ${_s.t(band)}',
       );
     }
-    final ReportBandKind? band = _controller.selectedBand;
-    if (band != null && _controller.template.band(band) != null) {
-      final int n = _controller.template.band(band)!.elements.length;
+    if (_controller.currentBand case final ReportBand band) {
+      final int n = band.elements.length;
       return (
         ReportToolbarIcon.sameHeight,
-        '${_s.t(_spaced(band.xmlName))} · ${_s.count(n, 'element')}',
+        '${_s.t(_spaced(band.kind.xmlName))} · ${_s.count(n, 'element')}',
       );
     }
     final ReportTemplate t = _controller.template;
@@ -3051,7 +3106,21 @@ class RenderReportInspector extends RenderBox
       }
       dx = 2 - _editScrollX;
     }
-    final double dy = multi ? 4 : (text.height - tp.height) / 2;
+    if (!multi || tp.height <= text.height - 8) {
+      _editScrollY = 0;
+    } else {
+      final double view = text.height - 8;
+      final double bottom = caret.dy + tp.preferredLineHeight;
+      if (bottom - _editScrollY > view) {
+        _editScrollY = bottom - view;
+      } else if (caret.dy < _editScrollY) {
+        _editScrollY = caret.dy;
+      }
+      _editScrollY = _editScrollY.clamp(0, tp.height - view);
+    }
+    final double dy = multi
+        ? 4 - _editScrollY
+        : (text.height - tp.height) / 2;
     final Rect phys = _physical(text);
     final Offset origin = Offset(phys.left + dx, phys.top + dy);
     _editOrigin = origin;

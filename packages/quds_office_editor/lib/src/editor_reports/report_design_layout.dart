@@ -44,6 +44,15 @@ class ReportDesignLayout {
       );
       y += h;
     }
+    // The page goes on under what leaves its band.
+    for (final ReportDesignSlot s in slots) {
+      for (final ReportElement e in s.band.elements) {
+        final double bottom = s.body.top + e.y + e.height;
+        if (e.overhang && bottom > y) {
+          y = bottom;
+        }
+      }
+    }
     return ReportDesignLayout._(template, slots, y);
   }
 
@@ -70,7 +79,7 @@ class ReportDesignLayout {
     var h = band.height;
     for (final ReportElement e in band.elements) {
       final double bottom = e.y + visualHeight(t, band, e);
-      if (bottom > h) {
+      if (bottom > h && !e.overhang) {
         h = bottom;
       }
     }

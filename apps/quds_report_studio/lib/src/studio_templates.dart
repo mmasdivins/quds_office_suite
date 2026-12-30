@@ -136,6 +136,7 @@ class StudioTemplates extends ChangeNotifier {
       images: package.images,
       fonts: package.fonts,
       sampleData: package.sampleData,
+      base: package.base,
       template: ReportTemplateManifest(
         id: id,
         title: title,

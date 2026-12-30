@@ -4,6 +4,68 @@ All notable changes to `quds_office_engine` are documented here.
 
 ## Unreleased
 
+- Report texts and barcodes can be turned (`rotation`: 90 reads upwards, 180, or 270 downwards) in
+  the preview, PDF files and pictures. Text turned by a quarter wraps at the height of its box and is
+  left out of Word files; Excel files have it straight.
+- A report text with `overhang` can end below its band without making it taller, such as a line up
+  the margin of the page.
+- Reports have a language for the names of months and days (`<Formats language="ca">`: `en`, `ca`,
+  `es`, `fr`, `de`, `ar`), and `dateCa:`, `dateEs:`… give one format its own.
+- `WEEK` and `WEEKYEAR` give the week of the year (ISO 8601), and `w` and `ww` do in date formats.
+- Reports can inherit from a base report. `ReportInheritance.derive` starts one, and
+  `QudsReportEngine.fromPackage` with a `baseResolver` brings it up to date: each property that
+  the report did not change is that of the base as it is now, over any number of levels. The
+  report holds a copy of its base, so it opens without it, too.
+- `QudsReportEngine.toPackage` keeps the subreports of the package.
+- Reports can have scripts: one for the report (`ReportTemplate.script`) and `beforePrint` and
+  `afterPrint` on bands and elements. They change texts, colors, sizes and visibility for each row,
+  keep running totals and declare functions for `{{ }}`. They cannot use files or the network, and
+  one that does not end is stopped.
+- Tables of a report can take their rows from a SQL query (`ReportDataTable.sql` and
+  `connection`). The host runs it with a `ReportSqlConnector`, and
+  `QudsReportEngine.loadQueries` fills the data. `:name` takes a variable of the report.
+- A report text with `editable` is a field of the PDF that its reader can fill in, and a shape with
+  `editable` is a check box; `checkedWhen` tells whether it starts ticked. PDF/A, Excel and Word
+  print them as before.
+- Reports can print Word documents (`ReportWordElement`, `<WordDocument src="terms"/>`) with their
+  fonts, lists, tables and pictures, over as many pages as they need and without cutting a line. The
+  `.docx` is stored in the report (`ReportPackage.documents`), where its `{{ }}` are evaluated, or
+  comes from the data.
+- Detail bands can print inside each row of another one, over any number of levels
+  (`ReportBand.level`, `<Detail level="1" dataSet="item.lines">`): orders, their lines and the lots of
+  each line. `Parent` is the row around the current one, in expressions and scripts. A list can also
+  come from a table of its own, with a filter such as `item.order = Parent.id`. Headers are repeated
+  on the next page, a list without rows prints nothing, and a row does not stay at the end of a page
+  without the start of its list.
+- Subreports take the height of what they print, and not a whole page, and go on over the pages they
+  need. `Parent` is the row they print in, and they see the variables of the report around them.
+- `SUM(item.lines.amount)` and `COUNT(item.lines)` in a row are those of its own list.
+- A `WordDocument` whose expression has no value prints nothing, and one that gives plain text prints
+  it. With `canShrink`, its band does not keep the space.
+- Texts, Word documents, rectangles and vertical lines with `stretch` are as tall as the tallest
+  element of their band, so the boxes of a row end together.
+- `borderSides="left bottom"` draws the border of a text, picture or Word document on some sides only.
+- `hideZeros` on a text or a cell prints nothing for a placeholder that gives zero.
+- Rows of a detail band can print side by side, as on a sheet of labels (`columns`, `columnWidth`,
+  `columnGap`), across the page or down it (`columnOrder="down"`).
+- Child bands (`<Child>`, `ReportBandKind.child`) print right below the band they follow, with its
+  data and a condition of their own. `printChildWhenHidden` prints them without it. **Breaking** for a
+  `switch` over `ReportBandKind`, which has a new value.
+- `printAtBottom` on a group footer, the report summary or a detail band sends it to the bottom of the
+  page, above the page footer, or of the next page when it does not fit. Bands that follow each other
+  go together.
+- Word documents of a report can be RTF, too: a field with RTF text, or a stored `.rtf`.
+- `readWordRtf` keeps indents and the space between lines and paragraphs, and with `listText` the
+  bullets and numbers of lists.
+- Barcodes of Code 39 (`symbology="code39"`, `Code39Encoder`).
+- Texts with runs print their background and border.
+- The first detail band of a report no longer prints the group bands of a later one.
+- Bold italic text of a report is no longer drawn too thick in PDF files.
+- `ReportScriptRuntime.check` finds mistakes in the scripts without running them, and
+  `QudsReportEngine.validate` reports them: unknown elements and properties, variables that are not
+  declared, and functions with too many values.
+- PDF form fields: check boxes have a look for each state, and texts keep their size, color, font
+  and alignment (`PdfAcroField`).
 - Word documents keep their embedded objects, as equations and tables of other programs are. Before,
   a saved file had only a broken link of them, and other programs did not open it. They are pictures
   now (`OfficeVisual.object`), seen on pages and in PDF and OpenDocument files, that can be resized,

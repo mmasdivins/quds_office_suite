@@ -4,6 +4,54 @@ All notable changes to `quds_office_editor` are documented here.
 
 ## Unreleased
 
+- **Table from SQL** in the report designer makes a table from a `SELECT` in one window
+  (`showReportQueryEditor`, `ReportDesignerController.editQuery`): the query, the values of its new
+  parameters, the first rows, and which columns to print under what title. **Edit SQL** opens the same
+  window.
+- The report designer turns texts and barcodes (**Rotation**), lets a text leave its band, and sets the
+  language of dates.
+- The report designer edits reports that inherit from a base report
+  (`ReportDesignerController.loadDerived` and `baseResolver`). Inherited elements have a mark in
+  their corner and can be changed, hidden and reset to the base, but not deleted or renamed.
+- `ReportDesignerController.fromPackage` keeps the shape layers and subreports of the package.
+- The report designer edits the scripts of the report, its bands and its elements, with completion.
+  Texts of several lines in the inspector show up to 16 lines and scroll with the caret.
+- **Scripts** in the toolbar of the report designer opens an editor with all scripts of the report
+  (`showReportScriptEditor`): a list of where they are, colors, line numbers, completion, a list of
+  what can be used, and **Check and run**, which looks for mistakes and runs them with the preview
+  data.
+- The report designer has the tools **Editable field** and **Check box** for PDF files that can be
+  filled in.
+- **Fields** in the toolbar of the report designer shows a panel with the data, the variables and the
+  bands, to drag onto the report (`ReportFieldPanel`, `ReportDesignerController.insertItem`). A column
+  dropped on a band prints its row, or its sum where there are no rows; on a table it becomes a
+  column; a whole table becomes a table. Tools can be dragged too, and so can the fields of the data
+  explorer. Escape stops a drag.
+- Data sections and group bands are moved by dragging their caption (`moveBand`).
+- Detail bands can print inside another one: **Prints inside** in the inspector, or a list such as
+  `orders.lines` dragged from **Fields** onto the report. Their captions are indented, and a band
+  moves with those inside of it.
+- Subreports are made and edited in the designer: a double-click, or **Edit content…**, opens the
+  content, and **Back to the report** goes back (`openSubreport`, `closeSubreport`).
+- The report designer has the tool **Rich Text**, for a `.docx` that comes from the data, such as the
+  notes of an order. A column is dropped on it to choose it.
+- The report designer has **Stretch to band**, **Hide zeros**, and a switch for each side of a border.
+- Child bands are added from the menu of a band or from **Fields**, and moved by their caption
+  (`addChildBand`). They are removed with the band they belong to.
+- Detail bands have **Columns**, and the canvas shades where the next rows go.
+- Totals go to the bottom of the page with **Print at bottom**.
+- **Rich Text** and **Word document** take RTF.
+- RTF that is pasted keeps its indents and the space between lines and paragraphs.
+- EAN-13 and Code 39 barcodes look on the canvas as they print, and so does a border without a color.
+- Elements can be dragged to a band above theirs, and several at once to another band. The canvas
+  scrolls at its edges.
+- In reports with several detail bands, each one is selected, edited and removed on its own. Before,
+  it was always the first.
+- The report designer has the tool **Word document**, which shows and prints a `.docx` stored in the
+  report (`QudsReportDesigner.onPickDocument`).
+- The report designer edits tables that are filled by a SQL query
+  (`ReportDesignerController.sqlConnectors`), runs them and takes their columns. Their rows are not
+  saved in the report.
 - Equations and tables of other programs in Word documents are seen, and are still there after
   saving. Pictures of old Word documents are seen, too.
 - Several pictures in a paragraph, Chinese and Japanese text and very long words go on in the next

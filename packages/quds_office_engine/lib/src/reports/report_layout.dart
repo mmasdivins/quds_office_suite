@@ -70,7 +70,16 @@ final class ReportTextPrimitive extends ReportPrimitive {
     required this.rtl,
     this.underline = false,
     this.link,
+    this.whole = false,
+    this.rotation = 0,
   });
+
+  /// Degrees counterclockwise around the center of [bounds]: 0, 90, 180 or
+  /// 270. [contentRect] and the lines are those before the turn.
+  final int rotation;
+
+  /// Part of a line that no page break may cut.
+  final bool whole;
 
   /// Full logical text.
   final String text;
@@ -129,6 +138,66 @@ final class ReportTextPrimitive extends ReportPrimitive {
       _ => contentRect.left,
     };
   }
+}
+
+/// Form field of a PDF file.
+///
+/// It paints nothing. What the element prints as text or as a tick follows
+/// it, with the same [elementId], for the preview and for paper.
+final class ReportFieldPrimitive extends ReportPrimitive {
+  /// ReportFieldPrimitive API.
+  const ReportFieldPrimitive({
+    required super.bounds,
+    super.elementId,
+    super.band,
+    required this.name,
+    this.checkBox = false,
+    this.checked = false,
+    this.value = '',
+    this.multiline = false,
+    this.fontSize = 11,
+    this.align = ReportTextAlign.left,
+    this.background,
+  });
+
+  /// Name of the element. The PDF writer adds a number to repeated ones.
+  final String name;
+
+  /// Check box instead of text.
+  final bool checkBox;
+
+  /// Whether the check box starts ticked.
+  final bool checked;
+
+  /// Text to start with.
+  final String value;
+
+  /// Whether the text may have several lines.
+  final bool multiline;
+
+  /// Points.
+  final double fontSize;
+
+  /// Physical alignment.
+  final ReportTextAlign align;
+
+  /// Color behind the text. Null is white.
+  final ReportColor? background;
+
+  /// This field with other [bounds].
+  ReportFieldPrimitive at(ReportRect bounds) => ReportFieldPrimitive(
+    bounds: bounds,
+    elementId: elementId,
+    band: band,
+    name: name,
+    checkBox: checkBox,
+    checked: checked,
+    value: value,
+    multiline: multiline,
+    fontSize: fontSize,
+    align: align,
+    background: background,
+  );
 }
 
 /// Rectangle, rounded rectangle, or ellipse.
@@ -299,7 +368,11 @@ final class ReportImagePrimitive extends ReportPrimitive {
     required this.imageRect,
     this.cropTop = 0,
     this.cropHeight = 1,
+    this.whole = false,
   });
+
+  /// Moves to the next page instead of being cut, when it fits there.
+  final bool whole;
 
   /// PNG or JPEG bytes.
   final Uint8List bytes;
@@ -325,7 +398,11 @@ final class ReportBarcodePrimitive extends ReportPrimitive {
     required this.color,
     this.modules = const <bool>[],
     this.matrix = const <List<bool>>[],
+    this.rotation = 0,
   });
+
+  /// Degrees counterclockwise: 0, 90, 180 or 270.
+  final int rotation;
 
   /// symbology API.
   final ReportBarcodeType symbology;
@@ -340,7 +417,13 @@ final class ReportBarcodePrimitive extends ReportPrimitive {
   final List<List<bool>> matrix;
 
   /// Dark module rectangles in page coordinates.
-  Iterable<ReportRect> get darkRects sync* {
+  Iterable<ReportRect> get darkRects => rotation == 0
+      ? _dark(bounds)
+      : _dark(
+          bounds.straight(rotation),
+        ).map((ReportRect r) => bounds.turn(r, rotation));
+
+  Iterable<ReportRect> _dark(ReportRect bounds) sync* {
     if (symbology == ReportBarcodeType.qr) {
       final int n = matrix.length;
       if (n == 0) {
@@ -528,7 +611,11 @@ final class ReportFlowText extends ReportFlowItem {
     this.underline = false,
     this.background,
     this.spans = const <ReportFlowSpan>[],
+    this.rotation = 0,
   });
+
+  /// Degrees counterclockwise: 0, 90, 180 or 270.
+  final int rotation;
 
   /// text API.
   final String text;
@@ -643,7 +730,12 @@ class ReportDocumentLayout {
     required this.warnings,
     required this.fonts,
     this.flow = const <ReportFlowEntry>[],
+    this.printed,
   });
+
+  /// Page header and footer as the scripts of the report left them the first
+  /// time they printed, with their values filled in. Null without scripts.
+  final Map<ReportBandKind, ReportBand>? printed;
 
   /// Logical band / table-row stream (see [ReportFlowEntry]).
   final List<ReportFlowEntry> flow;

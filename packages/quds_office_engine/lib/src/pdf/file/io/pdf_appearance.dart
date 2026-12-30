@@ -63,6 +63,9 @@ abstract final class PdfAppearance {
     SfntFont? font,
     double fontSize = 11,
     bool rtl = false,
+    int alignment = 0,
+    int? inkArgb,
+    bool centered = false,
   }) {
     final double w = width < 1 ? 1 : width;
     final double h = height < 1 ? 1 : height;
@@ -83,6 +86,9 @@ abstract final class PdfAppearance {
         fontSize,
         rtl,
         colorArgb,
+        alignment: alignment,
+        inkArgb: inkArgb,
+        centered: centered,
       );
       if (shaped != null) {
         return _identityForm(
@@ -344,7 +350,7 @@ abstract final class PdfAppearance {
     final escaped = PdfCanvas.escapeLatin(text);
     final String ops =
         '${_pdfRgb(colorArgb)} 0 0 ${_n(width)} ${_n(height)} re f\n'
-        'BT /F2 ${_n(fontSize)} Tf 0 0 0 rg 1 0 0 -1 2 ${_n(height - 3)} Tm '
+        'BT /F2 ${_n(fontSize)} Tf 0 0 0 rg 1 0 0 1 2 3 Tm '
         '($escaped) Tj ET\n';
     return PdfAppearanceBundle(
       formId: formId,
@@ -454,8 +460,11 @@ abstract final class PdfAppearance {
     double height,
     double fontSize,
     bool rtl,
-    int colorArgb,
-  ) {
+    int colorArgb, {
+    int alignment = 0,
+    int? inkArgb,
+    bool centered = false,
+  }) {
     final double size = fontSize.clamp(6, height < 8 ? height : height - 2);
     final FontMetrics metrics = FontMetrics(font: font, fontSizePoints: size);
     final List<BrokenLine> lines = LineBreaker.breakLines(
@@ -479,14 +488,21 @@ abstract final class PdfAppearance {
     }
     final Set<int> cps = <int>{};
     final List<_ApGlyph> glyphs = <_ApGlyph>[];
-    var y = 2.0;
+    // Viewers center the text of a field with one line.
+    var y = centered && lines.length == 1 && height > size * 1.2
+        ? (height - size * 1.2) / 2
+        : 2.0;
     for (final BrokenLine line in lines) {
       if (y + size > height) {
         break;
       }
       final bool lineRtl =
           rtl || line.glyphs.any((ShapedGlyph g) => g.level.isOdd);
-      var x = lineRtl ? width - 2 - line.width : 2.0;
+      var x = switch (alignment) {
+        1 => (width - line.width) / 2,
+        2 => width - 2 - line.width,
+        _ => lineRtl ? width - 2 - line.width : 2.0,
+      };
       final double baseline = y + size * 0.8;
       for (final ShapedGlyph g in line.glyphs) {
         if (g.codePoint < 32 || Uax9Bidi.isInvisibleFormat(g.codePoint)) {
@@ -518,7 +534,9 @@ abstract final class PdfAppearance {
       glyphs: glyphs,
       codePoints: cps,
       fillHex: (colorArgb & 0xFFFFFF).toRadixString(16).padLeft(6, '0'),
-      inkHex: _inkFor(colorArgb),
+      inkHex: inkArgb == null
+          ? _inkFor(colorArgb)
+          : (inkArgb & 0xFFFFFF).toRadixString(16).padLeft(6, '0'),
     );
   }
 

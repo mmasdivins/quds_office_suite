@@ -91,9 +91,10 @@ class ReportPdfWriter {
     }
     final Set<SfntFont> realBold = Set<SfntFont>.identity();
     for (final ReportFontFamily f in fonts.families) {
-      final SfntFont? b = f.bold;
-      if (b != null) {
-        realBold.add(b);
+      for (final SfntFont? b in <SfntFont?>[f.bold, f.boldItalic]) {
+        if (b != null) {
+          realBold.add(b);
+        }
       }
     }
 
@@ -103,7 +104,12 @@ class ReportPdfWriter {
     );
     final Map<Uint8List, PdfRaster?> rasters =
         LinkedHashMap<Uint8List, PdfRaster?>.identity();
+    // PDF/A does not allow the font of the fields: their text is printed.
+    final bool forms = !options.pdfA;
+    final Set<String> fieldNames = <String>{};
     for (final ReportPageLayout page in layout.pages) {
+      final List<PdfAcroField> fields = <PdfAcroField>[];
+      ReportFieldPrimitive? field;
       final PdfCanvas canvas = PdfCanvas(layout.pageWidth, layout.pageHeight);
       final List<PdfEmbeddedImage> images = <PdfEmbeddedImage>[];
       final _PagePainter painter = _PagePainter(
@@ -115,7 +121,25 @@ class ReportPdfWriter {
         rasters: rasters,
       );
       final List<PdfLinkAnnot> links = <PdfLinkAnnot>[];
-      for (final ReportPrimitive p in page.primitives) {
+      for (int i = 0; i < page.primitives.length; i++) {
+        final ReportPrimitive p = page.primitives[i];
+        if (forms && p is ReportFieldPrimitive) {
+          field = p;
+          final ReportPrimitive? next = i + 1 < page.primitives.length
+              ? page.primitives[i + 1]
+              : null;
+          final ReportTextPrimitive? text =
+              next is ReportTextPrimitive && next.elementId == p.elementId
+              ? next
+              : null;
+          fields.add(_field(p, doc.pages.length, fieldNames, fonts, text));
+          continue;
+        }
+        if (field != null && p.elementId == field.elementId) {
+          // The field shows it.
+          continue;
+        }
+        field = null;
         painter.paint(p);
         if (p is ReportTextPrimitive) {
           final String? uri = p.link;
@@ -140,12 +164,60 @@ class ReportPdfWriter {
           content: canvas.toStream(),
           images: images,
           links: links,
+          acroFields: fields,
         ),
       );
     }
     return doc.save(
       faces: embedded.values.toList(growable: false),
       options: options,
+    );
+  }
+
+  /// [p] with a name that is not in [names] yet: two fields with one name
+  /// would always have the same value.
+  static PdfAcroField _field(
+    ReportFieldPrimitive p,
+    int page,
+    Set<String> names,
+    ReportFontRegistry fonts,
+    ReportTextPrimitive? text,
+  ) {
+    // A period separates the levels of a field name.
+    final String base = p.name.trim().isEmpty
+        ? (p.checkBox ? 'check' : 'field')
+        : p.name.trim().replaceAll('.', '_');
+    var name = base;
+    for (int n = 2; !names.add(name); n++) {
+      name = '${base}_$n';
+    }
+    return PdfAcroField(
+      name: name,
+      type: p.checkBox ? 'Btn' : 'Tx',
+      x: p.bounds.left,
+      y: p.bounds.top,
+      width: p.bounds.width,
+      height: p.bounds.height,
+      pageIndex: page,
+      value: p.value,
+      checked: p.checked,
+      multiline: p.multiline,
+      fontSize: p.fontSize,
+      alignment: switch (p.align) {
+        ReportTextAlign.center => 1,
+        ReportTextAlign.right => 2,
+        _ => 0,
+      },
+      background: p.background?.argb ?? 0xFFFFFFFF,
+      color: text?.color.argb,
+      font: text == null || text.text.trim().isEmpty
+          ? null
+          : fonts.faceFor(
+              text.font.family,
+              text.text.trim().runes.first,
+              bold: text.font.bold,
+              italic: text.font.italic,
+            ),
     );
   }
 
@@ -190,6 +262,8 @@ class _PagePainter {
         _polyline(p);
       case ReportImagePrimitive():
         _image(p);
+      case ReportFieldPrimitive():
+        break;
       case ReportBarcodePrimitive():
         canvas.endText();
         final String hex = p.color.hex;
@@ -364,6 +438,14 @@ class _PagePainter {
       canvas.save();
       canvas.clipRect(b.left - 0.5, b.top - 0.5, b.width + 1, b.height + 1);
     }
+    if (p.rotation != 0) {
+      canvas.save();
+      canvas.rotateAround(
+        b.left + b.width / 2,
+        b.top + b.height / 2,
+        -p.rotation.toDouble(),
+      );
+    }
     final String hex = p.color.hex;
     final double size = p.font.size;
     final double top0 = p.firstLineTop;
@@ -399,6 +481,9 @@ class _PagePainter {
         canvas.lineTo(startX + line.width, baseline + size * 0.12);
         canvas.stroke();
       }
+    }
+    if (p.rotation != 0) {
+      canvas.restore();
     }
     if (clip) {
       canvas.restore();

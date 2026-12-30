@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import '../embed/office_theme.dart';
 import 'render_report_toolbar.dart';
 import 'report_designer_controller.dart';
+import 'report_drag_item.dart';
 
 /// One insert tool in the side panel.
 @immutable
@@ -84,6 +85,7 @@ class ReportToolbox extends LeafRenderObjectWidget {
     this.theme = OfficeTheme.light,
     this.onPressed,
     this.onHover,
+    this.onDragStart,
   });
 
   /// Tools, top to bottom, two per row.
@@ -107,6 +109,9 @@ class ReportToolbox extends LeafRenderObjectWidget {
   /// The entry under the pointer, or null when the pointer leaves.
   final ValueChanged<ReportToolboxHover?>? onHover;
 
+  /// The pointer started to drag a tool.
+  final void Function(ReportDragItem item, PointerEvent event)? onDragStart;
+
   /// Panel width, logical pixels.
   static const double width = 92;
 
@@ -120,6 +125,7 @@ class ReportToolbox extends LeafRenderObjectWidget {
         theme: theme,
         onPressed: onPressed,
         onHover: onHover,
+        onDragStart: onDragStart,
       );
 
   @override
@@ -134,7 +140,8 @@ class ReportToolbox extends LeafRenderObjectWidget {
       ..enabled = enabled
       ..theme = theme
       ..onPressed = onPressed
-      ..onHover = onHover;
+      ..onHover = onHover
+      ..onDragStart = onDragStart;
   }
 }
 
@@ -149,6 +156,7 @@ class RenderReportToolbox extends RenderBox implements MouseTrackerAnnotation {
     required this._theme,
     this.onPressed,
     this.onHover,
+    this.onDragStart,
   });
 
   static const double _cell = 32;
@@ -168,10 +176,14 @@ class RenderReportToolbox extends RenderBox implements MouseTrackerAnnotation {
   /// onHover API.
   ValueChanged<ReportToolboxHover?>? onHover;
 
+  /// onDragStart API.
+  void Function(ReportDragItem item, PointerEvent event)? onDragStart;
+
   final Map<String, TextPainter> _labels = <String, TextPainter>{};
   List<Rect> _rects = const <Rect>[];
   int? _hover;
   int? _pressed;
+  Offset _down = Offset.zero;
 
   /// entries API.
   List<ReportToolboxEntry> get entries => _entries;
@@ -390,7 +402,22 @@ class RenderReportToolbox extends RenderBox implements MouseTrackerAnnotation {
     }
     if (event is PointerDownEvent && event.buttons == kPrimaryButton) {
       _pressed = _indexAt(event.localPosition);
+      _down = event.localPosition;
       markNeedsPaint();
+      return;
+    }
+    if (event is PointerMoveEvent) {
+      final int? i = _pressed;
+      if (i != null &&
+          onDragStart != null &&
+          _enabled &&
+          _entries[i].tool != ReportDesignTool.select &&
+          (event.localPosition - _down).distance > 6) {
+        _pressed = null;
+        _setHover(null);
+        markNeedsPaint();
+        onDragStart!(ReportDragTool(_entries[i].tool), event);
+      }
       return;
     }
     if (event is PointerUpEvent) {
@@ -821,6 +848,35 @@ class RenderReportToolboxCard extends RenderBox {
           soft,
         );
         _glyph(canvas, '128', pill.center, 11, accent);
+      case ReportToolbarIcon.field:
+        final Rect box = Rect.fromLTRB(
+          r.left + 8,
+          r.center.dy - 9,
+          r.right - 8,
+          r.center.dy + 9,
+        );
+        canvas.drawRect(box, soft);
+        canvas.drawRect(box, stroke..strokeWidth = 1.2);
+        canvas.drawLine(
+          Offset(box.left + 6, box.top + 4),
+          Offset(box.left + 6, box.bottom - 4),
+          stroke..strokeWidth = 1.4,
+        );
+      case ReportToolbarIcon.checkBox:
+        final Rect tick = Rect.fromCenter(
+          center: r.center,
+          width: 20,
+          height: 20,
+        );
+        canvas.drawRect(tick, soft);
+        canvas.drawRect(tick, stroke..strokeWidth = 1.2);
+        canvas.drawPath(
+          Path()
+            ..moveTo(tick.left + 4, tick.top + 10)
+            ..lineTo(tick.left + 8.5, tick.top + 15)
+            ..lineTo(tick.left + 16, tick.top + 5),
+          stroke..strokeWidth = 1.8,
+        );
       case ReportToolbarIcon.signature:
         final Path wave = Path()
           ..moveTo(r.left + 16, r.center.dy)
@@ -860,6 +916,45 @@ class RenderReportToolboxCard extends RenderBox {
           ..lineTo(frame.right, frame.bottom)
           ..close();
         canvas.drawPath(hill, soft);
+      case ReportToolbarIcon.word:
+        final Rect page = Rect.fromCenter(
+          center: r.center,
+          width: (r.height - 8) * 0.8,
+          height: r.height - 8,
+        );
+        canvas
+          ..drawRect(page, soft)
+          ..drawRect(page, stroke..strokeWidth = 1.2)
+          ..drawRect(
+            Rect.fromLTWH(page.left + 5, page.top + 6, page.width * 0.5, 4),
+            accentFill,
+          );
+        for (double y = page.top + 16; y < page.bottom - 3; y += 6) {
+          canvas.drawLine(
+            Offset(page.left + 5, y),
+            Offset(page.right - 5, y),
+            stroke..strokeWidth = 1.1,
+          );
+        }
+      case ReportToolbarIcon.richText:
+        final Rect box = Rect.fromCenter(
+          center: r.center,
+          width: r.width * 0.8,
+          height: r.height - 8,
+        );
+        canvas
+          ..drawRect(box, stroke..strokeWidth = 1.2)
+          ..drawRect(
+            Rect.fromLTWH(box.left + 5, box.top + 5, box.width * 0.35, 5),
+            accentFill,
+          );
+        for (double y = box.top + 16; y < box.bottom - 3; y += 6) {
+          canvas.drawLine(
+            Offset(box.left + 5, y),
+            Offset(y + 8 < box.bottom ? box.right - 5 : box.center.dx, y),
+            stroke..strokeWidth = 1.1,
+          );
+        }
       case ReportToolbarIcon.table:
         final Rect grid = Rect.fromLTWH(
           r.left + 4,
@@ -978,6 +1073,8 @@ class RenderReportToolboxCard extends RenderBox {
           ..close();
         canvas.drawPath(land, soft);
         canvas.drawPath(land, stroke..strokeWidth = 1.3);
+      case ReportToolbarIcon.fields:
+      case ReportToolbarIcon.scripts:
       case ReportToolbarIcon.templates:
       case ReportToolbarIcon.variables:
       case ReportToolbarIcon.undo:

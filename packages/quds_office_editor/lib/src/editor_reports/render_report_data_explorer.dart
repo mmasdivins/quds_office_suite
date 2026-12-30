@@ -9,6 +9,7 @@ import 'package:quds_office_engine/quds_reports.dart';
 import '../embed/office_theme.dart';
 import 'report_designer_controller.dart';
 import 'report_designer_strings.dart';
+import 'report_drag_item.dart';
 
 /// Part of the data explorer under a context click.
 enum ReportDataArea {
@@ -65,6 +66,7 @@ class ReportDataExplorer extends LeafRenderObjectWidget {
     this.theme = OfficeTheme.light,
     this.onContextMenu,
     this.onActivate,
+    this.onDragStart,
   });
 
   /// controller API.
@@ -79,6 +81,9 @@ class ReportDataExplorer extends LeafRenderObjectWidget {
   /// Pointer down anywhere (focus the designer).
   final VoidCallback? onActivate;
 
+  /// The pointer started to drag a table or a field.
+  final void Function(ReportDragItem item, PointerEvent event)? onDragStart;
+
   @override
   RenderReportDataExplorer createRenderObject(BuildContext context) =>
       RenderReportDataExplorer(
@@ -86,6 +91,7 @@ class ReportDataExplorer extends LeafRenderObjectWidget {
         theme: theme,
         onContextMenu: onContextMenu,
         onActivate: onActivate,
+        onDragStart: onDragStart,
       );
 
   @override
@@ -97,7 +103,8 @@ class ReportDataExplorer extends LeafRenderObjectWidget {
       ..controller = controller
       ..theme = theme
       ..onContextMenu = onContextMenu
-      ..onActivate = onActivate;
+      ..onActivate = onActivate
+      ..onDragStart = onDragStart;
   }
 }
 
@@ -109,6 +116,7 @@ class RenderReportDataExplorer extends RenderBox {
     required this._theme,
     this.onContextMenu,
     this.onActivate,
+    this.onDragStart,
   });
 
   ReportDesignerController _controller;
@@ -119,6 +127,12 @@ class RenderReportDataExplorer extends RenderBox {
 
   /// onActivate API.
   VoidCallback? onActivate;
+
+  /// onDragStart API.
+  void Function(ReportDragItem item, PointerEvent event)? onDragStart;
+
+  ReportDragItem? _dragItem;
+  Offset _dragFrom = Offset.zero;
 
   /// Header strip height.
   static const double headerHeight = 44;
@@ -382,6 +396,10 @@ class RenderReportDataExplorer extends RenderBox {
 
   @override
   void handleEvent(PointerEvent event, covariant BoxHitTestEntry entry) {
+    if (!attached) {
+      // Dragging a field shows the canvas in place of the explorer.
+      return;
+    }
     if (event is PointerSignalEvent) {
       GestureBinding.instance.pointerSignalResolver.register(event, _onSignal);
       return;
@@ -404,6 +422,10 @@ class RenderReportDataExplorer extends RenderBox {
     }
     if (event is PointerDownEvent) {
       onActivate?.call();
+      _dragItem = event.buttons == kPrimaryButton
+          ? _itemAt(event.localPosition, t)
+          : null;
+      _dragFrom = event.localPosition;
       _onDown(event, t);
       return;
     }
@@ -415,9 +437,59 @@ class RenderReportDataExplorer extends RenderBox {
       }
       return;
     }
+    if (event is PointerMoveEvent) {
+      final ReportDragItem? item = _dragItem;
+      if (item != null &&
+          onDragStart != null &&
+          (event.localPosition - _dragFrom).distance > 8) {
+        _dragItem = null;
+        onDragStart!(item, event);
+      }
+      return;
+    }
     if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _dragItem = null;
       _scrollDrag = '';
     }
+  }
+
+  /// Table, column or field at [p] that can be dragged onto the report.
+  ReportDragItem? _itemAt(Offset p, ReportDataTableView shown) {
+    if (_sideBar()?.track.contains(p) ?? false) {
+      return null;
+    }
+    ReportDragItem? column(ReportDataTableView t, int i) =>
+        t.isFields || i < 0 || i >= t.columns.length
+        ? null
+        : ReportDragColumn(t.name, t.columns[i].name);
+    if (_sidebar.contains(p)) {
+      for (final _SideHit h in _sideHits) {
+        final String? name = h.table;
+        if (!_sideView.contains(p) ||
+            !h.rect.contains(p) ||
+            h.action != null ||
+            name == null ||
+            (h.twist > 0 && p.dx < h.twist)) {
+          continue;
+        }
+        for (final ReportDataTableView t in _controller.dataTables) {
+          if (t.name != name) {
+            continue;
+          }
+          if (h.fieldRow >= 0 && h.fieldRow < t.rows.length) {
+            return ReportDragField(t.rows[h.fieldRow][0].displayText);
+          }
+          return h.column >= 0
+              ? column(t, h.column)
+              : (t.isFields ? null : ReportDragTable(t.name));
+        }
+      }
+      return null;
+    }
+    final Rect body = _body(shown);
+    return _grid.contains(p) && p.dy < body.top && p.dx >= body.left
+        ? column(shown, _columnAt(shown, p.dx - body.left + _scroll.dx))
+        : null;
   }
 
   void _onSignal(PointerSignalEvent event) {
@@ -662,6 +734,10 @@ class RenderReportDataExplorer extends RenderBox {
         _controller.beginPropertyEdit('data.field+');
       case 'table+':
         _controller.beginPropertyEdit('data.table+');
+      case 'query+':
+        _controller.editQuery();
+      case 'sql':
+        _controller.editQuery(_controller.dataTable.name);
       default:
         _controller.setProperty('data.$id', '');
     }
@@ -883,6 +959,7 @@ class RenderReportDataExplorer extends RenderBox {
       bold: true,
     ).paint(canvas, const Offset(12, 14));
     _buttons.remove('table+');
+    _buttons.remove('query+');
     _buttons.remove('formula+');
     final List<_SideSpec> specs = _sideSpecs(s);
     final double maxScroll = _sideMaxScroll(specs.length);
@@ -1059,15 +1136,18 @@ class RenderReportDataExplorer extends RenderBox {
           ),
         );
       }
-      out.add(
-        _SideSpec(
-          label: s.t('+ Column'),
-          depth: 2,
-          glyph: _FieldGlyph.text,
-          table: t.name,
-          action: 'col+',
-        ),
-      );
+      // The columns of a query are those of its SELECT.
+      if (!_controller.isQueryTable(t.name)) {
+        out.add(
+          _SideSpec(
+            label: s.t('+ Column'),
+            depth: 2,
+            glyph: _FieldGlyph.text,
+            table: t.name,
+            action: 'col+',
+          ),
+        );
+      }
       out.add(
         _SideSpec(
           label: s.t('+ Formula'),
@@ -1086,6 +1166,16 @@ class RenderReportDataExplorer extends RenderBox {
         action: 'table+',
       ),
     );
+    if (_controller.sqlConnectors.isNotEmpty) {
+      out.add(
+        _SideSpec(
+          label: s.t('+ New SQL table'),
+          depth: 1,
+          glyph: _FieldGlyph.folder,
+          action: 'query+',
+        ),
+      );
+    }
     return out;
   }
 
@@ -1250,21 +1340,28 @@ class RenderReportDataExplorer extends RenderBox {
     final Rect h = Rect.fromLTWH(m.left, 0, m.width, headerHeight);
     canvas.drawLine(h.bottomLeft, h.bottomRight, Paint()..color = _line);
     for (final String k in _buttons.keys.toList()) {
-      if (k != 'table+' && k != 'formula+') {
+      if (k != 'table+' && k != 'query+' && k != 'formula+') {
         _buttons.remove(k);
       }
     }
+    final bool query = _controller.isQueryTable(t.name);
     final bool host = _controller.hasHostData;
     final ReportDesignerStrings s = _controller.strings;
     final List<(String, String)> actions = <(String, String)>[
       if (t.isFields)
         ('field+', s.t('+ Field'))
       else ...<(String, String)>[
-        if (!host) ('row+', s.t('+ Row')),
-        ('col+', s.t('+ Column')),
+        if (query) ...<(String, String)>[
+          ('sql', s.t('Edit SQL')),
+          if (_controller.sqlConnectors.isNotEmpty)
+            ('sql.run', s.t('Run query')),
+        ],
+        if (!host && !query) ('row+', s.t('+ Row')),
+        if (!query) ('col+', s.t('+ Column')),
         ('calc+', s.t('ƒx Column')),
       ],
-      if (_controller.dataPicker != null && !host) ('import', s.t('Import…')),
+      if (_controller.dataPicker != null && !host && !query)
+        ('import', s.t('Import…')),
     ];
     var right = h.right - 10;
     for (final (String id, String label) in actions.reversed) {
@@ -1292,7 +1389,9 @@ class RenderReportDataExplorer extends RenderBox {
         : '${s.count(t.rows.length, 'row')} · '
               '${s.count(t.columns.length, 'column')}';
     final String source = s.t(
-      host
+      query
+          ? 'SQL query'
+          : host
           ? 'host data · read-only'
           : _controller.hasSampleData
           ? 'sample data'
@@ -1311,14 +1410,19 @@ class RenderReportDataExplorer extends RenderBox {
     final Rect g = _grid;
     final Rect body = _body(t);
     canvas.drawRect(g, Paint()..color = _cellFill);
+    final String? query = _controller.isQueryTable(t.name)
+        ? _controller.queryMessage(t.name)
+        : null;
     if (t.columns.isEmpty) {
       final TextPainter tp = _text(
-        _controller.strings.t(
-          t.isFields
-              ? 'No single-value fields. Add one with "+ Field".'
-              : 'This table has no columns yet. Add a column or import a CSV '
-                    'or JSON file.',
-        ),
+        query != null
+            ? _controller.strings.message(query)
+            : _controller.strings.t(
+                t.isFields
+                    ? 'No single-value fields. Add one with "+ Field".'
+                    : 'This table has no columns yet. Add a column or import a CSV '
+                          'or JSON file.',
+              ),
         12.5,
         _muted,
         g.width - 40,
@@ -1427,12 +1531,14 @@ class RenderReportDataExplorer extends RenderBox {
 
     if (t.rows.isEmpty) {
       final TextPainter tp = _text(
-        _controller.strings.t(
-          _controller.hasHostData
-              ? 'The host data has no rows for this table.'
-              : 'No rows yet. Add a row with "+ Row" or import a CSV / JSON '
-                    'file.',
-        ),
+        query != null
+            ? _controller.strings.message(query)
+            : _controller.strings.t(
+                _controller.hasHostData
+                    ? 'The host data has no rows for this table.'
+                    : 'No rows yet. Add a row with "+ Row" or import a CSV / JSON '
+                          'file.',
+              ),
         12.5,
         _muted,
         body.width - 32,

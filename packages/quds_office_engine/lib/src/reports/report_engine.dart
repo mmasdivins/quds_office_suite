@@ -12,9 +12,12 @@ import 'report_font_file.dart';
 import 'report_fonts.dart';
 import 'report_format.dart';
 import 'report_generator.dart';
+import 'report_inheritance.dart';
 import 'report_layout.dart';
 import 'report_package.dart';
 import 'report_pdf_writer.dart';
+import 'report_script.dart';
+import 'report_sql.dart';
 import 'report_template.dart';
 import 'report_value.dart';
 import 'report_xlsx_writer.dart';
@@ -82,6 +85,7 @@ class QudsReportEngine {
     ReportFontRegistry? fonts,
     Map<String, Uint8List>? images,
     Map<String, Uint8List>? shapes,
+    Map<String, Uint8List>? documents,
     this.userName = '',
     this.clock,
     Map<String, ReportFunction>? functions,
@@ -96,6 +100,7 @@ class QudsReportEngine {
        fonts = fonts ?? ReportFontRegistry(),
        images = images ?? <String, Uint8List>{},
        shapes = shapes ?? <String, Uint8List>{},
+       documents = documents ?? <String, Uint8List>{},
        functions = functions ?? <String, ReportFunction>{},
        variables = variables ?? <String, Object?>{};
 
@@ -105,6 +110,7 @@ class QudsReportEngine {
     ReportFontRegistry? fonts,
     Map<String, Uint8List>? images,
     Map<String, Uint8List>? shapes,
+    Map<String, Uint8List>? documents,
     String userName = '',
     DateTime Function()? clock,
     Map<String, ReportFunction>? functions,
@@ -117,6 +123,7 @@ class QudsReportEngine {
       fonts: fonts,
       images: images,
       shapes: shapes,
+      documents: documents,
       userName: userName,
       clock: clock,
       functions: functions,
@@ -132,6 +139,10 @@ class QudsReportEngine {
   /// add to them and win on name clashes ([fonts] is not modified). Throws
   /// [ReportPackageException] for a damaged package and
   /// [ReportTemplateException] when the layout has errors.
+  ///
+  /// A report that inherits from another follows it as it is now when
+  /// [baseResolver] finds it, and else as it was when the report was saved
+  /// ([ReportInheritance.resolve]).
   factory QudsReportEngine.fromPackage(
     Uint8List bytes, {
     ReportFontRegistry? fonts,
@@ -141,22 +152,32 @@ class QudsReportEngine {
     Map<String, ReportFunction>? functions,
     Map<String, Object?>? variables,
     bool strict = false,
+    ReportBaseResolver? baseResolver,
   }) {
-    final ReportPackage package = ReportPackage.decode(bytes);
+    final ReportPackage saved = ReportPackage.decode(bytes);
+    final ReportResolution resolution = baseResolver == null
+        ? (package: saved, diagnostics: const <ReportDiagnostic>[])
+        : ReportInheritance.resolve(saved, baseResolver);
+    final ReportPackage package = resolution.package;
     final ReportParseResult parsed = QudsReportXmlParser().parse(package.xml);
     final ReportTemplate template = parsed.templateOrThrow
-      ..subreports.addAll(package.subreports);
+      ..subreports.addAll(package.subreports)
+      ..base = package.base;
     return QudsReportEngine(
       template,
       fonts: package.fontRegistry(base: fonts),
       images: <String, Uint8List>{...package.images, ...?images},
       shapes: package.shapes,
+      documents: package.documents,
       userName: userName,
       clock: clock,
       functions: functions,
       variables: variables,
       strict: strict,
-      diagnostics: parsed.diagnostics,
+      diagnostics: <ReportDiagnostic>[
+        ...resolution.diagnostics,
+        ...parsed.diagnostics,
+      ],
       embeddedFonts: package.fonts,
       sampleData: package.sampleData,
     );
@@ -173,6 +194,9 @@ class QudsReportEngine {
 
   /// Embedded shape layers (`shape="districts"` on a shape map).
   final Map<String, Uint8List> shapes;
+
+  /// Embedded Word documents (`src="terms"` on a Word document).
+  final Map<String, Uint8List> documents;
 
   /// TrueType files written into [toPackage] (the fonts of a package opened
   /// with [QudsReportEngine.fromPackage]). They must already be in [fonts]
@@ -221,13 +245,32 @@ class QudsReportEngine {
     images: images,
     fonts: embeddedFonts,
     shapes: shapes,
+    documents: documents,
     sampleData: sampleData,
+    subreports: template.subreports,
+    base: template.base,
   ).encode();
 
   /// Static checks: every placeholder parses and calls known functions.
   List<ReportDiagnostic> validate() {
     final QudsExpressionEngine engine = expressions;
     final List<ReportDiagnostic> out = <ReportDiagnostic>[];
+    final Set<String> declared = <String>{};
+    if (template.script.trim().isNotEmpty) {
+      try {
+        declared.addAll(ReportScriptCode.parse(template.script).functions.keys);
+      } on ReportScriptException {
+        // The check below reports it.
+      }
+    }
+    for (final ReportScriptProblem p in ReportScriptRuntime.check(
+      template,
+      knowsFunction: engine.knowsFunction,
+    )) {
+      out.add(ReportDiagnostic(ReportDiagnosticSeverity.error, p.path, '$p'));
+    }
+    bool knows(String name) =>
+        engine.knowsFunction(name) || declared.contains(name.toLowerCase());
     void check(String path, String? source, {bool expression = false}) {
       if (source == null || source.trim().isEmpty) {
         return;
@@ -247,7 +290,7 @@ class QudsReportEngine {
       }
       for (final ReportExpression x in exprs) {
         for (final String fn in ReportExpression.functions(x.root)) {
-          if (!engine.knowsFunction(fn)) {
+          if (!knows(fn)) {
             out.add(
               ReportDiagnostic(
                 ReportDiagnosticSeverity.error,
@@ -301,6 +344,27 @@ class QudsReportEngine {
     }
     for (final ReportBand b in template.bands) {
       final String bp = 'Bands/${b.kind.xmlName}';
+      if (b.kind == ReportBandKind.detail && b.level > 0) {
+        final int? parent = template.parentSection(b.section);
+        final ReportBand? outer = parent == null
+            ? null
+            : template.bandIn(ReportBandKind.detail, parent);
+        final String? problem = outer == null
+            ? 'There is no detail band above to print this one inside'
+            : outer.elements.any((ReportElement e) => e is ReportTableElement)
+            ? 'The detail band above has a table: nothing can print inside '
+                  'its rows. Use texts instead of a table'
+            : null;
+        if (problem != null) {
+          out.add(
+            ReportDiagnostic(
+              ReportDiagnosticSeverity.warning,
+              '$bp@level',
+              problem,
+            ),
+          );
+        }
+      }
       check('$bp@dataSet', b.dataSet, expression: true);
       check('$bp@groupBy', b.groupBy, expression: true);
       check('$bp@filter', b.filter, expression: true);
@@ -321,6 +385,8 @@ class QudsReportEngine {
             check(ep, text);
           case ReportImageElement(:final String source):
             check(ep, source);
+          case ReportWordElement(:final String source):
+            check(ep, source);
           case ReportBarcodeElement(:final String data):
             check(ep, data);
           case ReportTableElement():
@@ -335,7 +401,7 @@ class QudsReportEngine {
               check('$ep/FooterCell[$c]', e.footerCells[c].template);
             }
           case ReportShapeElement():
-            break;
+            check('$ep@checkedWhen', e.checkedWhen, expression: true);
           case ReportChartElement():
             check('$ep@dataSet', e.dataSet, expression: true);
             check('$ep@title', e.title);
@@ -372,6 +438,7 @@ class QudsReportEngine {
       shaper: ReportTextShaper(fonts),
       images: images,
       shapes: shapes,
+      documents: documents,
       now: now,
       userName: userName,
       variableOverrides: <String, ReportValue>{
@@ -398,6 +465,130 @@ class QudsReportEngine {
       engine,
       _generator(engine, clock?.call() ?? DateTime.now()),
     );
+  }
+
+  /// Runs the queries of [ReportTemplate.dataSchema] and returns [data] with
+  /// their rows, ready for an export:
+  ///
+  /// ```dart
+  /// final Map<String, Object?> data = await engine.loadQueries(
+  ///   <String, ReportSqlConnector>{'oracle': connector},
+  ///   data: <String, Object?>{'company': company},
+  /// );
+  /// await engine.exportToPdf(data);
+  /// ```
+  ///
+  /// `:name` in a query takes the value of the report variable `name`, or of
+  /// the single value `Data.name`. Set [variables] first: what scripts change
+  /// comes too late. A table without connection uses the only one there is.
+  ///
+  /// Throws a [ReportSqlException] with the name of the table when a query
+  /// fails, or when it has more than [maxRows] rows, because a report that
+  /// lacks rows without saying so is worse than none. With [onTruncated] the
+  /// first rows are used, and it is called instead.
+  Future<Map<String, Object?>> loadQueries(
+    Map<String, ReportSqlConnector> connectors, {
+    Map<String, Object?>? data,
+    int? maxRows,
+    void Function(String table)? onTruncated,
+  }) async {
+    final ReportData out = ReportData(
+      ReportData.copyMap(data ?? const <String, Object?>{}),
+    );
+    if (!template.dataSchema.tables.any((ReportDataTable t) => t.isQuery)) {
+      return out.values;
+    }
+    final Map<String, Object?> host = (ReportData(
+      this.data.toMap(),
+    )..merge(out.values)).values;
+    final ReportScope scope = _generator(
+      expressions,
+      clock?.call() ?? DateTime.now(),
+    ).baseScope(_record(host));
+    for (final ReportDataTable table in template.dataSchema.tables) {
+      if (!table.isQuery) {
+        continue;
+      }
+      try {
+        final ReportSqlResult result = await runQuery(
+          table,
+          connectors,
+          scope: scope,
+          maxRows: maxRows,
+        );
+        if (result.truncated) {
+          if (onTruncated == null) {
+            throw ReportSqlException(
+              'The query has more than ${result.rows.length} rows',
+            );
+          }
+          onTruncated(table.name);
+        }
+        out.setTable(table.name, result.rows);
+      } on ReportSqlException catch (e) {
+        throw ReportSqlException('${table.name}: ${e.message}');
+      }
+    }
+    return out.values;
+  }
+
+  /// Runs the query of [table] alone. See [loadQueries].
+  Future<ReportSqlResult> runQuery(
+    ReportDataTable table,
+    Map<String, ReportSqlConnector> connectors, {
+    ReportScope? scope,
+    Map<String, Object?>? data,
+    int? maxRows,
+  }) async {
+    final String? problem = ReportSql.check(table.sql);
+    if (problem != null) {
+      throw ReportSqlException(problem);
+    }
+    final String wanted = table.connection.toLowerCase();
+    ReportSqlConnector? connector;
+    for (final MapEntry<String, ReportSqlConnector> e in connectors.entries) {
+      if (e.key.toLowerCase() == wanted ||
+          (wanted.isEmpty && connectors.length == 1)) {
+        connector = e.value;
+      }
+    }
+    if (connector == null) {
+      throw ReportSqlException(
+        wanted.isEmpty
+            ? 'The query has no connection'
+            : 'Unknown connection "${table.connection}"',
+      );
+    }
+    final ReportScope values =
+        scope ??
+        _generator(
+          expressions,
+          clock?.call() ?? DateTime.now(),
+        ).baseScope(_record(data ?? const <String, Object?>{}));
+    final ReportSqlResult result = await connector.run(
+      ReportSql.bind(table.sql, (String name) {
+        final ReportValue? value =
+            values.variables.field(name) ?? values.data.field(name);
+        if (value == null || value is ReportRecord) {
+          throw ReportSqlException(
+            'Parameter :$name is not a variable of the report',
+          );
+        }
+        return value.toDart();
+      }, maxRows: maxRows),
+    );
+    final Set<String> names = <String>{};
+    for (final ({String name, ReportDataType type}) c in result.columns) {
+      if (!ReportData.isValidName(c.name)) {
+        throw ReportSqlException(
+          'Column "${c.name}" needs an alias: letters, digits and _',
+        );
+      }
+      if (!names.add(c.name.toLowerCase())) {
+        throw ReportSqlException('Column "${c.name}" is there twice');
+      }
+    }
+    return result;
   }
 
   ReportRecord _prepare(
@@ -576,6 +767,7 @@ class QudsReportEngine {
       pages: result.pages,
       fonts: result.fonts,
       flow: result.flow,
+      printed: result.printed,
       warnings: <String>[
         'No font registered: only WinAnsi Latin text is drawn (Helvetica)',
         ...result.warnings,
@@ -684,6 +876,15 @@ class QudsReportEngine {
     final ReportImageElement e = elementAs<ReportImageElement>(name);
     final String key = e.name!;
     images[key] = bytes;
+    e.source = key;
+  }
+
+  /// Prints [docx] in Word document element [name]: the bytes are stored in
+  /// [documents] under the element's name.
+  void setDocument(String name, Uint8List docx) {
+    final ReportWordElement e = elementAs<ReportWordElement>(name);
+    final String key = e.name!;
+    documents[key] = docx;
     e.source = key;
   }
 

@@ -3022,7 +3022,9 @@ class ReportChartRenderer {
         strokeWidth: p.strokeWidth,
         lineStyle: p.lineStyle,
       ),
-      ReportImagePrimitive() || ReportBarcodePrimitive() => p,
+      ReportImagePrimitive() ||
+      ReportBarcodePrimitive() ||
+      ReportFieldPrimitive() => p,
     };
   }
 }

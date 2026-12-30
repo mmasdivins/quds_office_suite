@@ -6,6 +6,7 @@ library;
 
 import 'report_data.dart';
 import 'report_format.dart';
+import 'report_inheritance.dart';
 import 'report_units.dart';
 import 'report_value.dart';
 
@@ -30,7 +31,11 @@ enum ReportBandKind {
   pageFooter('PageFooter'),
 
   /// Printed once after the last row.
-  reportSummary('ReportSummary');
+  reportSummary('ReportSummary'),
+
+  /// Printed right below the band it follows, its host, and with the same
+  /// data. A band can have several, which print one below the other.
+  child('Child');
 
   const ReportBandKind(this.xmlName);
 
@@ -64,8 +69,11 @@ enum ReportTextDirection { auto, rtl, ltr }
 /// Image scaling.
 enum ReportImageFit { contain, cover, fill, none }
 
+/// Side of the box of an element, for borders on some sides only.
+enum ReportBorderSide { left, top, right, bottom }
+
 /// Barcode symbology.
-enum ReportBarcodeType { code128, qr, ean13 }
+enum ReportBarcodeType { code128, qr, ean13, code39 }
 
 /// Shape kind.
 enum ReportShapeKind { line, rectangle, roundedRectangle, ellipse }
@@ -75,6 +83,15 @@ enum ReportLineStyle { solid, dashed, dotted }
 
 /// Page orientation.
 enum ReportOrientation { portrait, landscape }
+
+/// In which order the rows of a detail band fill its columns.
+enum ReportColumnOrder {
+  /// From side to side, then the next line.
+  across,
+
+  /// From top to bottom, then the next column.
+  down,
+}
 
 /// Origin of element `x` coordinates.
 enum ReportCoordinateOrigin {
@@ -184,7 +201,17 @@ enum ReportChartAggregate { sum, avg, count, min, max, first, last }
 enum ReportChartSort { none, category, value }
 
 /// Element kind (mirrors `type="…"`).
-enum ReportElementType { text, image, table, barcode, shape, chart, crosstab, subreport }
+enum ReportElementType {
+  text,
+  image,
+  table,
+  barcode,
+  shape,
+  chart,
+  crosstab,
+  subreport,
+  word,
+}
 
 /// Enum value for [name] ignoring case, `-`, and `_`.
 T? reportEnumByName<T extends Enum>(List<T> values, String? name) {
@@ -226,6 +253,35 @@ class ReportRect {
   /// Shifted copy.
   ReportRect translate(double dx, double dy) =>
       ReportRect(left + dx, top + dy, width, height);
+
+  /// The box in which something turned by [rotation] degrees is laid out
+  /// straight: around the same center, and with its sides exchanged after a
+  /// quarter turn.
+  ReportRect straight(int rotation) => rotation % 180 == 0
+      ? this
+      : ReportRect(
+          left + (width - height) / 2,
+          top + (height - width) / 2,
+          height,
+          width,
+        );
+
+  /// Where [r], laid out in [straight], is once it is turned.
+  ReportRect turn(ReportRect r, int rotation) {
+    final double cx = left + width / 2;
+    final double cy = top + height / 2;
+    final double x = r.left + r.width / 2 - cx;
+    final double y = r.top + r.height / 2 - cy;
+    final (double dx, double dy) = switch (rotation) {
+      90 => (y, -x),
+      180 => (-x, -y),
+      270 => (-y, x),
+      _ => (x, y),
+    };
+    final double w = rotation % 180 == 0 ? r.width : r.height;
+    final double h = rotation % 180 == 0 ? r.height : r.width;
+    return ReportRect(cx + dx - w / 2, cy + dy - h / 2, w, h);
+  }
 
   /// True when the point lies inside (edges inclusive).
   bool contains(double x, double y) =>
@@ -567,6 +623,8 @@ sealed class ReportElement {
     this.width = 0,
     this.height = 0,
     this.visibleWhen,
+    this.beforePrint,
+    this.afterPrint,
     Map<String, String>? extraAttributes,
   }) : id = id ?? _nextElementId(),
        extraAttributes = extraAttributes ?? <String, String>{};
@@ -592,11 +650,22 @@ sealed class ReportElement {
   /// Expression; the element is skipped when it evaluates falsy.
   String? visibleWhen;
 
+  /// Script that runs before the element prints; on a table, before each of
+  /// its rows. See `ReportScriptCode`.
+  String? beforePrint;
+
+  /// Script that runs after the element printed; on a table, after each of
+  /// its rows.
+  String? afterPrint;
+
   /// Unrecognized attributes kept for round-trip.
   final Map<String, String> extraAttributes;
 
   /// type API.
   ReportElementType get type;
+
+  /// Whether it can end below its band without making it taller.
+  bool get overhang => false;
 
   /// Box in band coordinates.
   ReportRect get bounds => ReportRect(x, y, width, height);
@@ -615,6 +684,7 @@ sealed class ReportElement {
       ReportElementType.chart => 'Chart',
       ReportElementType.crosstab => 'Crosstab',
       ReportElementType.subreport => 'Subreport',
+      ReportElementType.word => 'Word document',
     };
     final String? n = name;
     return n == null || n.isEmpty ? kind : '$kind "$n"';
@@ -630,6 +700,7 @@ sealed class ReportElement {
     ReportElementType.chart => 'chart',
     ReportElementType.crosstab => 'crosstab',
     ReportElementType.subreport => 'subreport',
+    ReportElementType.word => 'word',
   };
 }
 
@@ -679,6 +750,10 @@ class ReportTextRun {
   );
 }
 
+/// [degrees] as one of the turns that texts and codes can have: 0, 90, 180 or
+/// 270, counterclockwise.
+int reportRotation(num degrees) => (degrees / 90).round() * 90 % 360;
+
 /// Static or bound text.
 class ReportTextElement extends ReportElement {
   /// ReportTextElement API.
@@ -690,6 +765,8 @@ class ReportTextElement extends ReportElement {
     super.width,
     super.height,
     super.visibleWhen,
+    super.beforePrint,
+    super.afterPrint,
     super.extraAttributes,
     this.text = '',
     ReportTextStyle? style,
@@ -698,15 +775,24 @@ class ReportTextElement extends ReportElement {
     this.direction = ReportTextDirection.auto,
     this.canGrow = true,
     this.canShrink = false,
+    this.stretch = false,
     this.wordWrap = true,
     this.format,
+    this.hideZeros = false,
     this.padding = 0,
     this.borderColor,
     this.borderWidth = 0,
+    Set<ReportBorderSide>? borderSides,
     this.background,
     this.lineSpacing = 1.0,
+    this.editable = false,
+    this.rotation = 0,
+    this.overhang = false,
     List<ReportTextRun>? runs,
   }) : style = style ?? ReportTextStyle(),
+       borderSides = <ReportBorderSide>{
+         ...borderSides ?? ReportBorderSide.values,
+       },
        runs = runs ?? <ReportTextRun>[];
 
   /// Template text with `{{ }}` placeholders.
@@ -730,11 +816,18 @@ class ReportTextElement extends ReportElement {
   /// Shrink to content height (never below one line).
   bool canShrink;
 
+  /// As tall as the tallest element of the band, so that the boxes of a row
+  /// end together. What is below it in the band keeps its place.
+  bool stretch;
+
   /// Wrap at the box width; when false lines are clipped.
   bool wordWrap;
 
   /// Format spec applied when [text] is a single placeholder.
   String? format;
+
+  /// A placeholder that gives zero prints nothing.
+  bool hideZeros;
 
   /// Inner padding, points.
   double padding;
@@ -745,11 +838,29 @@ class ReportTextElement extends ReportElement {
   /// borderWidth API.
   double borderWidth;
 
+  /// Sides of the box that have the border.
+  final Set<ReportBorderSide> borderSides;
+
   /// background API.
   String? background;
 
   /// Line-height multiplier.
   double lineSpacing;
+
+  /// In PDF files, a field that the reader can fill in; the text is its
+  /// first value. The field has the [name] of the element.
+  bool editable;
+
+  /// Prints over what comes below its band when it ends there, and neither
+  /// makes the band taller nor moves what is in it: a line that goes up the
+  /// margin of the page, in its header.
+  @override
+  bool overhang;
+
+  /// Degrees that the text is turned counterclockwise: 0, 90 (reads upwards),
+  /// 180 or 270. The box stays as it is. A quarter turn wraps the text at the
+  /// height of the box and does not make it grow or shrink.
+  int rotation;
 
   /// Mixed slices. Empty means [text] uses [style] alone.
   final List<ReportTextRun> runs;
@@ -771,6 +882,8 @@ class ReportTextElement extends ReportElement {
     width: width,
     height: height,
     visibleWhen: visibleWhen,
+    beforePrint: beforePrint,
+    afterPrint: afterPrint,
     extraAttributes: Map<String, String>.of(extraAttributes),
     text: text,
     style: style.copy(),
@@ -779,13 +892,19 @@ class ReportTextElement extends ReportElement {
     direction: direction,
     canGrow: canGrow,
     canShrink: canShrink,
+    stretch: stretch,
     wordWrap: wordWrap,
     format: format,
+    hideZeros: hideZeros,
     padding: padding,
     borderColor: borderColor,
     borderWidth: borderWidth,
+    borderSides: borderSides,
     background: background,
     lineSpacing: lineSpacing,
+    editable: editable,
+    rotation: rotation,
+    overhang: overhang,
     runs: <ReportTextRun>[for (final ReportTextRun r in runs) r.copy()],
   );
 }
@@ -801,13 +920,18 @@ class ReportImageElement extends ReportElement {
     super.width,
     super.height,
     super.visibleWhen,
+    super.beforePrint,
+    super.afterPrint,
     super.extraAttributes,
     this.source = '',
     this.fit = ReportImageFit.contain,
     this.borderColor,
     this.borderWidth = 0,
+    Set<ReportBorderSide>? borderSides,
     this.background,
-  });
+  }) : borderSides = <ReportBorderSide>{
+         ...borderSides ?? ReportBorderSide.values,
+       };
 
   /// `data:image/png;base64,…`, a resource name registered with the
   /// engine, raw base64, or a template such as `{{Data.logo}}`.
@@ -821,6 +945,9 @@ class ReportImageElement extends ReportElement {
 
   /// borderWidth API.
   double borderWidth;
+
+  /// Sides of the box that have the border.
+  final Set<ReportBorderSide> borderSides;
 
   /// background API.
   String? background;
@@ -837,11 +964,14 @@ class ReportImageElement extends ReportElement {
     width: width,
     height: height,
     visibleWhen: visibleWhen,
+    beforePrint: beforePrint,
+    afterPrint: afterPrint,
     extraAttributes: Map<String, String>.of(extraAttributes),
     source: source,
     fit: fit,
     borderColor: borderColor,
     borderWidth: borderWidth,
+    borderSides: borderSides,
     background: background,
   );
 }
@@ -857,6 +987,8 @@ class ReportBarcodeElement extends ReportElement {
     super.width,
     super.height,
     super.visibleWhen,
+    super.beforePrint,
+    super.afterPrint,
     super.extraAttributes,
     this.data = '',
     this.symbology = ReportBarcodeType.code128,
@@ -864,6 +996,7 @@ class ReportBarcodeElement extends ReportElement {
     this.color,
     this.background,
     this.fontSize = 8,
+    this.rotation = 0,
   });
 
   /// Template text encoded in the symbol.
@@ -884,6 +1017,9 @@ class ReportBarcodeElement extends ReportElement {
   /// fontSize API.
   double fontSize;
 
+  /// Degrees that the code is turned counterclockwise: 0, 90, 180 or 270.
+  int rotation;
+
   @override
   ReportElementType get type => ReportElementType.barcode;
 
@@ -896,6 +1032,8 @@ class ReportBarcodeElement extends ReportElement {
     width: width,
     height: height,
     visibleWhen: visibleWhen,
+    beforePrint: beforePrint,
+    afterPrint: afterPrint,
     extraAttributes: Map<String, String>.of(extraAttributes),
     data: data,
     symbology: symbology,
@@ -903,6 +1041,7 @@ class ReportBarcodeElement extends ReportElement {
     color: color,
     background: background,
     fontSize: fontSize,
+    rotation: rotation,
   );
 }
 
@@ -920,6 +1059,8 @@ class ReportShapeElement extends ReportElement {
     super.width,
     super.height,
     super.visibleWhen,
+    super.beforePrint,
+    super.afterPrint,
     super.extraAttributes,
     this.kind = ReportShapeKind.rectangle,
     this.strokeColor,
@@ -928,6 +1069,9 @@ class ReportShapeElement extends ReportElement {
     this.cornerRadius = 0,
     this.lineStyle = ReportLineStyle.solid,
     this.rising = false,
+    this.stretch = false,
+    this.editable = false,
+    this.checkedWhen,
   });
 
   /// From explicit end points (`x1 y1 x2 y2`).
@@ -985,6 +1129,20 @@ class ReportShapeElement extends ReportElement {
   /// Line direction flag (see class docs).
   bool rising;
 
+  /// As tall as the tallest element of the band. Not for lines that are not
+  /// vertical.
+  bool stretch;
+
+  /// In PDF files, a check box that the reader can tick. It has the [name]
+  /// of the element. Not for lines.
+  bool editable;
+
+  /// Expression; the check box starts ticked when it evaluates truthy.
+  String? checkedWhen;
+
+  /// Whether this is a check box.
+  bool get isCheckBox => editable && kind != ReportShapeKind.line;
+
   /// Line start point.
   ({double x, double y}) get start => (x: x, y: rising ? y + height : y);
 
@@ -1003,6 +1161,8 @@ class ReportShapeElement extends ReportElement {
     width: width,
     height: height,
     visibleWhen: visibleWhen,
+    beforePrint: beforePrint,
+    afterPrint: afterPrint,
     extraAttributes: Map<String, String>.of(extraAttributes),
     kind: kind,
     strokeColor: strokeColor,
@@ -1011,6 +1171,9 @@ class ReportShapeElement extends ReportElement {
     cornerRadius: cornerRadius,
     lineStyle: lineStyle,
     rising: rising,
+    stretch: stretch,
+    editable: editable,
+    checkedWhen: checkedWhen,
   );
 }
 
@@ -1116,6 +1279,8 @@ class ReportChartElement extends ReportElement {
     super.width,
     super.height,
     super.visibleWhen,
+    super.beforePrint,
+    super.afterPrint,
     super.extraAttributes,
     this.chartType = ReportChartType.bar,
     this.title = '',
@@ -1390,6 +1555,8 @@ class ReportChartElement extends ReportElement {
     width: width,
     height: height,
     visibleWhen: visibleWhen,
+    beforePrint: beforePrint,
+    afterPrint: afterPrint,
     extraAttributes: Map<String, String>.of(extraAttributes),
     chartType: chartType,
     title: title,
@@ -1490,6 +1657,7 @@ class ReportTableCell {
     this.field,
     this.text,
     this.format,
+    this.hideZeros = false,
     this.bold,
     this.italic,
     this.color,
@@ -1505,6 +1673,9 @@ class ReportTableCell {
 
   /// format API.
   String? format;
+
+  /// A placeholder that gives zero prints nothing.
+  bool hideZeros;
 
   /// bold API.
   bool? bold;
@@ -1535,6 +1706,7 @@ class ReportTableCell {
     field: field,
     text: text,
     format: format,
+    hideZeros: hideZeros,
     bold: bold,
     italic: italic,
     color: color,
@@ -1554,6 +1726,8 @@ class ReportTableElement extends ReportElement {
     super.width,
     super.height,
     super.visibleWhen,
+    super.beforePrint,
+    super.afterPrint,
     super.extraAttributes,
     List<ReportTableColumn>? columns,
     List<ReportTableCell>? cells,
@@ -1684,6 +1858,8 @@ class ReportTableElement extends ReportElement {
     width: width,
     height: height,
     visibleWhen: visibleWhen,
+    beforePrint: beforePrint,
+    afterPrint: afterPrint,
     extraAttributes: Map<String, String>.of(extraAttributes),
     columns: <ReportTableColumn>[
       for (final ReportTableColumn c in columns) c.copy(),
@@ -1723,6 +1899,8 @@ class ReportCrosstabElement extends ReportElement {
     super.width,
     super.height,
     super.visibleWhen,
+    super.beforePrint,
+    super.afterPrint,
     super.extraAttributes,
     this.dataSet,
     this.rowField = '',
@@ -1770,6 +1948,8 @@ class ReportCrosstabElement extends ReportElement {
     width: width,
     height: height,
     visibleWhen: visibleWhen,
+    beforePrint: beforePrint,
+    afterPrint: afterPrint,
     extraAttributes: Map<String, String>.of(extraAttributes),
     dataSet: dataSet,
     rowField: rowField,
@@ -1793,6 +1973,8 @@ class ReportSubreportElement extends ReportElement {
     super.width,
     super.height,
     super.visibleWhen,
+    super.beforePrint,
+    super.afterPrint,
     super.extraAttributes,
     this.templateName = '',
     this.dataSet,
@@ -1817,9 +1999,102 @@ class ReportSubreportElement extends ReportElement {
     width: width,
     height: height,
     visibleWhen: visibleWhen,
+    beforePrint: beforePrint,
+    afterPrint: afterPrint,
     extraAttributes: Map<String, String>.of(extraAttributes),
     templateName: templateName,
     dataSet: dataSet,
+  );
+}
+
+/// A Word document (`.docx`) printed with its own formatting.
+///
+/// The text runs over the width of the element, and over as many pages as it
+/// needs. The page setup of the document (paper, margins, headers and
+/// footers) does not apply.
+class ReportWordElement extends ReportElement {
+  /// ReportWordElement API.
+  ReportWordElement({
+    super.id,
+    super.name,
+    super.x,
+    super.y,
+    super.width,
+    super.height,
+    super.visibleWhen,
+    super.beforePrint,
+    super.afterPrint,
+    super.extraAttributes,
+    this.source = '',
+    this.canGrow = true,
+    this.canShrink = false,
+    this.stretch = false,
+    this.padding = 0,
+    this.borderColor,
+    this.borderWidth = 0,
+    Set<ReportBorderSide>? borderSides,
+    this.background,
+  }) : borderSides = <ReportBorderSide>{
+         ...borderSides ?? ReportBorderSide.values,
+       };
+
+  /// Name of a document stored in the report (`documents/<name>.docx`), or a
+  /// template such as `{{item.contract}}` that gives the bytes of a `.docx`,
+  /// plain or in base64.
+  ///
+  /// The `{{ }}` written inside a document stored in the report are
+  /// evaluated. Those of a document that comes from the data are not.
+  String source;
+
+  /// Taller when the document needs it. Otherwise the lines that do not fit
+  /// are left out.
+  bool canGrow;
+
+  /// Shorter when the document is.
+  bool canShrink;
+
+  /// Its box is as tall as the tallest element of the band.
+  bool stretch;
+
+  /// Space around the document, points.
+  double padding;
+
+  /// borderColor API.
+  String? borderColor;
+
+  /// borderWidth API.
+  double borderWidth;
+
+  /// Sides of the box that have the border.
+  final Set<ReportBorderSide> borderSides;
+
+  /// background API.
+  String? background;
+
+  @override
+  ReportElementType get type => ReportElementType.word;
+
+  @override
+  ReportWordElement clone({bool keepId = false}) => ReportWordElement(
+    id: keepId ? id : null,
+    name: name,
+    x: x,
+    y: y,
+    width: width,
+    height: height,
+    visibleWhen: visibleWhen,
+    beforePrint: beforePrint,
+    afterPrint: afterPrint,
+    extraAttributes: Map<String, String>.of(extraAttributes),
+    source: source,
+    canGrow: canGrow,
+    canShrink: canShrink,
+    stretch: stretch,
+    padding: padding,
+    borderColor: borderColor,
+    borderWidth: borderWidth,
+    borderSides: borderSides,
+    background: background,
   );
 }
 
@@ -1866,7 +2141,16 @@ class ReportBand {
     this.repeatOnEveryPage = false,
     this.background,
     this.visibleWhen,
+    this.beforePrint,
+    this.afterPrint,
     this.section = 0,
+    this.level = 0,
+    this.columns = 1,
+    this.columnWidth,
+    this.columnGap = 0,
+    this.columnOrder = ReportColumnOrder.across,
+    this.printChildWhenHidden = false,
+    this.printAtBottom = false,
     List<ReportElement>? elements,
     Map<String, String>? extraAttributes,
   }) : elements = elements ?? <ReportElement>[],
@@ -1924,9 +2208,54 @@ class ReportBand {
   /// visibleWhen API.
   String? visibleWhen;
 
+  /// Script that runs before the band prints: for a detail band without a
+  /// table, before each row. See `ReportScriptCode`.
+  String? beforePrint;
+
+  /// Script that runs after the band printed.
+  String? afterPrint;
+
   /// Which data section this band belongs to. Page and report bands stay 0.
   /// A second `<Section>` is 1, so a report can print two detail tables.
+  ///
+  /// The number of a child band is its place among all of them; which band it
+  /// belongs to is told by [ReportTemplate.hostOf].
   int section;
+
+  /// Detail: 0 for a list of its own. A detail band of level 1 prints inside
+  /// the one of level 0 above it: all its rows after each row of that one.
+  /// Level 2 prints inside level 1, and so on.
+  ///
+  /// Its [dataSet] is evaluated for the row it prints under (`item.lines`),
+  /// and its [filter] can compare with that row, which its expressions call
+  /// `Parent` (`item.orderId = Parent.id`).
+  int level;
+
+  /// Detail: how many rows print side by side, as on a sheet of labels. The
+  /// elements are placed for the first column. Not used with a table or with
+  /// lists inside.
+  int columns;
+
+  /// Width of each column, points; null shares the width of the page out.
+  /// See [ReportTemplate.columnWidthOf].
+  double? columnWidth;
+
+  /// Space between the columns, points.
+  double columnGap;
+
+  /// Whether the rows fill the lines or the columns first.
+  ReportColumnOrder columnOrder;
+
+  /// Print the child bands also when this band does not print, because of
+  /// [visibleWhen] or a script.
+  bool printChildWhenHidden;
+
+  /// Print at the bottom of the page, right above the page footer, or on the
+  /// next page when there is no room. Bands that follow each other and have
+  /// it go there together. For group footers, the report summary, and detail
+  /// bands without a table, columns or lists inside; see
+  /// [ReportTemplate.printsAtBottom].
+  bool printAtBottom;
 
   /// elements API.
   final List<ReportElement> elements;
@@ -1939,7 +2268,7 @@ class ReportBand {
     var h = height;
     for (final ReportElement e in elements) {
       final double bottom = e.y + e.height;
-      if (bottom > h) {
+      if (bottom > h && !e.overhang) {
         h = bottom;
       }
     }
@@ -1964,7 +2293,16 @@ class ReportBand {
     repeatOnEveryPage: repeatOnEveryPage,
     background: background,
     visibleWhen: visibleWhen,
+    beforePrint: beforePrint,
+    afterPrint: afterPrint,
     section: section,
+    level: level,
+    columns: columns,
+    columnWidth: columnWidth,
+    columnGap: columnGap,
+    columnOrder: columnOrder,
+    printChildWhenHidden: printChildWhenHidden,
+    printAtBottom: printAtBottom,
     elements: <ReportElement>[
       for (final ReportElement e in elements) e.clone(keepId: keepIds),
     ],
@@ -1993,6 +2331,8 @@ class ReportTemplate {
     ReportDataSchema? dataSchema,
     Map<String, String>? extraAttributes,
     Map<String, String>? subreports,
+    this.script = '',
+    this.base,
   }) : margins = margins ?? ReportMargins(),
        colors = colors ?? <String, String>{},
        variables = variables ?? <ReportVariable>[],
@@ -2047,6 +2387,11 @@ class ReportTemplate {
   /// Bands in canonical order.
   final List<ReportBand> bands;
 
+  /// Report script (`<Script>`): runs before the first page. Its functions
+  /// and variables can be used in the other scripts and in `{{ }}`. See
+  /// `ReportScriptCode`.
+  String script;
+
   /// Data tables, columns, and fields the report expects (`<DataSchema>`).
   ReportDataSchema dataSchema;
 
@@ -2055,6 +2400,9 @@ class ReportTemplate {
 
   /// Child templates keyed by name (`subreports/<name>.xml` in the package).
   final Map<String, String> subreports;
+
+  /// The report this one inherits from, or null.
+  ReportBase? base;
 
   /// Oriented page width, points.
   double get pageWidth => orientation == ReportOrientation.landscape
@@ -2117,23 +2465,137 @@ class ReportTemplate {
       return existing;
     }
     final ReportBand created = ReportBand(kind: kind, height: height);
-    var at = bands.length;
-    for (int i = 0; i < bands.length; i++) {
-      if (bands[i].kind.index > kind.index) {
-        at = i;
-        break;
-      }
+    bands.add(created);
+    // A child band stays with the band above it, which is not this one.
+    if (kind != ReportBandKind.child) {
+      sortBands();
     }
-    bands.insert(at, created);
     return created;
   }
 
-  /// Sorts bands into canonical order. Data bands stay grouped by [ReportBand.section].
-  void sortBands() => bands.sort((ReportBand a, ReportBand b) {
-    final int ao = _bandOrder(a);
-    final int bo = _bandOrder(b);
-    return ao == bo ? a.section - b.section : ao - bo;
-  });
+  /// Sorts bands into canonical order. Data bands stay grouped by
+  /// [ReportBand.section], and child bands stay below their host.
+  void sortBands() {
+    final List<List<ReportBand>> blocks = <List<ReportBand>>[];
+    for (final ReportBand b in bands) {
+      if (b.kind == ReportBandKind.child && blocks.isNotEmpty) {
+        blocks.last.add(b);
+      } else {
+        blocks.add(<ReportBand>[b]);
+      }
+    }
+    blocks.sort((List<ReportBand> a, List<ReportBand> b) {
+      final int ao = _bandOrder(a.first);
+      final int bo = _bandOrder(b.first);
+      return ao == bo ? a.first.section - b.first.section : ao - bo;
+    });
+    bands
+      ..clear()
+      ..addAll(blocks.expand((List<ReportBand> b) => b));
+    var children = 0;
+    for (final ReportBand b in bands) {
+      if (b.kind == ReportBandKind.child) {
+        b.section = children++;
+      }
+    }
+  }
+
+  int _indexOf(ReportBand band) {
+    final int at = bands.indexWhere((ReportBand b) => identical(b, band));
+    // Scripts work on copies.
+    return at >= 0
+        ? at
+        : bands.indexWhere(
+            (ReportBand b) => b.kind == band.kind && b.section == band.section,
+          );
+  }
+
+  /// The band that child band [band] prints below; any other is its own host.
+  ReportBand hostOf(ReportBand band) {
+    if (band.kind != ReportBandKind.child) {
+      return band;
+    }
+    for (int i = _indexOf(band) - 1; i >= 0; i--) {
+      if (bands[i].kind != ReportBandKind.child) {
+        return bands[i];
+      }
+    }
+    return band;
+  }
+
+  /// The child bands of [host], in the order they print.
+  List<ReportBand> childrenOf(ReportBand host) {
+    final int at = _indexOf(host);
+    if (at < 0 || host.kind == ReportBandKind.child) {
+      return const <ReportBand>[];
+    }
+    return bands
+        .skip(at + 1)
+        .takeWhile((ReportBand b) => b.kind == ReportBandKind.child)
+        .toList();
+  }
+
+  /// Design height of [host] with its child bands.
+  double fullHeight(ReportBand host) => childrenOf(host).fold(
+    host.designHeight,
+    (double h, ReportBand b) => h + b.designHeight,
+  );
+
+  /// [host] and its child bands as one band, for where only one fits.
+  ReportBand merged(ReportBand host) {
+    final List<ReportBand> children = childrenOf(host);
+    if (children.isEmpty) {
+      return host;
+    }
+    final ReportBand out = host.copy();
+    var top = out.designHeight;
+    for (final ReportBand c in children) {
+      final String when = c.visibleWhen?.trim() ?? '';
+      for (final ReportElement e in c.elements) {
+        final ReportElement copy = e.clone(keepId: true)..y += top;
+        final String own = copy.visibleWhen?.trim() ?? '';
+        if (when.isNotEmpty) {
+          copy.visibleWhen = own.isEmpty ? when : '($when) and ($own)';
+        }
+        out.elements.add(copy);
+      }
+      top += c.designHeight;
+    }
+    out.height = top;
+    return out;
+  }
+
+  /// Width of each of the columns of [band], see [ReportBand.columns].
+  double columnWidthOf(ReportBand band) {
+    final double? own = band.columnWidth;
+    if (own != null && own > 0) {
+      return own;
+    }
+    final int n = band.columns < 1 ? 1 : band.columns;
+    final double w = (contentWidth - band.columnGap * (n - 1)) / n;
+    return w < 1 ? 1 : w;
+  }
+
+  /// Whether [band] goes to the bottom of the page, see
+  /// [ReportBand.printAtBottom].
+  bool printsAtBottom(ReportBand band) =>
+      band.printAtBottom &&
+      switch (band.kind) {
+        ReportBandKind.groupFooter || ReportBandKind.reportSummary => true,
+        ReportBandKind.detail =>
+          !usesColumns(band) &&
+              !band.elements.any((ReportElement e) => e is ReportTableElement) &&
+              childSections(band.section).isEmpty,
+        _ => false,
+      };
+
+  /// Whether the rows of [band] print in columns.
+  bool usesColumns(ReportBand band) =>
+      band.kind == ReportBandKind.detail &&
+      band.columns > 1 &&
+      (band.dataSet ?? '').trim().isNotEmpty &&
+      !band.elements.any((ReportElement e) => e is ReportTableElement) &&
+      childSections(band.section).isEmpty;
 
   static int _bandOrder(ReportBand b) => switch (b.kind) {
     ReportBandKind.reportHeader => 0,
@@ -2143,6 +2605,8 @@ class ReportTemplate {
     ReportBandKind.groupFooter => 102 + b.section * 10,
     ReportBandKind.pageFooter => 100000,
     ReportBandKind.reportSummary => 100001,
+    // First only when it has no host.
+    ReportBandKind.child => -1,
   };
 
   /// The first detail band, if any.
@@ -2161,6 +2625,7 @@ class ReportTemplate {
         case ReportBandKind.pageHeader:
         case ReportBandKind.pageFooter:
         case ReportBandKind.reportSummary:
+        case ReportBandKind.child:
           break;
       }
     }
@@ -2177,6 +2642,88 @@ class ReportTemplate {
           groupFooter: bandIn(ReportBandKind.groupFooter, i),
         ),
     ];
+  }
+
+  /// Section whose rows the detail band of [section] prints inside, or null
+  /// when its list does not depend on another. See [ReportBand.level].
+  int? parentSection(int section) => _parents()[section];
+
+  /// How deep the detail band of [section] is: 0 when it prints on its own.
+  /// Unlike [ReportBand.level] it never skips a level.
+  int depthOf(int section) {
+    final Map<int, int?> parents = _parents();
+    var depth = 0;
+    for (int? p = parents[section]; p != null; p = parents[p]) {
+      depth++;
+    }
+    return depth;
+  }
+
+  /// Sections whose detail bands print inside the one of [section], in
+  /// order; with null, those that print on their own.
+  List<int> childSections(int? section) => <int>[
+    for (final MapEntry<int, int?> e in _parents().entries)
+      if (e.value == section) e.key,
+  ];
+
+  /// Parent section of each section with a detail band.
+  Map<int, int?> _parents() {
+    final List<ReportBand> details = <ReportBand>[
+      for (final ReportBand b in bands)
+        if (b.kind == ReportBandKind.detail) b,
+    ]..sort((ReportBand a, ReportBand b) => a.section - b.section);
+    final Map<int, int?> out = <int, int?>{};
+    final List<int> open = <int>[];
+    for (final ReportBand b in details) {
+      final int depth = b.level < 0
+          ? 0
+          : (b.level > open.length ? open.length : b.level);
+      open.length = depth;
+      out[b.section] = depth == 0 ? null : open.last;
+      open.add(b.section);
+    }
+    return out;
+  }
+
+  /// Path in the data of the rows that [band] prints: `orders.lines` for a
+  /// detail band over `item.lines` inside one over `orders`. Null without a
+  /// data set. With [dataSet], the path that it has inside [band].
+  String? rowPath(ReportBand band, {String? dataSet}) {
+    String? resolve(String? source, int? inside) {
+      final String path = (source ?? '').trim();
+      if (path.isEmpty) {
+        return null;
+      }
+      final int dot = path.indexOf('.');
+      final String head = (dot < 0 ? path : path.substring(0, dot))
+          .toLowerCase();
+      if (head == 'data' && dot > 0) {
+        return path.substring(dot + 1);
+      }
+      if (inside == null ||
+          dot < 0 ||
+          !const <String>{'item', 'row', 'record'}.contains(head)) {
+        return path;
+      }
+      final ReportBand? outer = bandIn(ReportBandKind.detail, inside);
+      final String? above = outer == null ? null : rowPath(outer);
+      return above == null ? path : '$above.${path.substring(dot + 1)}';
+    }
+
+    final ReportBand host = hostOf(band);
+    final ReportBand? detail = switch (host.kind) {
+      ReportBandKind.groupHeader ||
+      ReportBandKind.detail ||
+      ReportBandKind.groupFooter =>
+        bandIn(ReportBandKind.detail, host.section) ?? this.detail,
+      _ => null,
+    };
+    if (dataSet != null) {
+      return resolve(dataSet, detail?.section);
+    }
+    return detail == null
+        ? null
+        : resolve(detail.dataSet, parentSection(detail.section));
   }
 
   /// Band of [kind] inside [section], or null.
@@ -2331,5 +2878,7 @@ class ReportTemplate {
     dataSchema: dataSchema.copy(),
     extraAttributes: Map<String, String>.of(extraAttributes),
     subreports: Map<String, String>.of(subreports),
+    script: script,
+    base: base,
   );
 }

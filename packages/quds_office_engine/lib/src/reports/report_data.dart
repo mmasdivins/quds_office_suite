@@ -4,6 +4,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'report_value.dart';
 
@@ -181,6 +182,8 @@ class ReportDataTable {
     required this.name,
     List<ReportDataColumn>? columns,
     this.description = '',
+    this.connection = '',
+    this.sql = '',
   }) : columns = columns ?? <ReportDataColumn>[];
 
   /// Data path of the rows (`items`, `invoice.lines`).
@@ -191,6 +194,16 @@ class ReportDataTable {
 
   /// Shown to designers.
   String description;
+
+  /// Name of the connection [sql] runs on; the host knows it by this name.
+  String connection;
+
+  /// Query that gives the rows (`QudsReportEngine.loadQueries`); empty when
+  /// the host feeds them.
+  String sql;
+
+  /// Whether the rows come from [sql].
+  bool get isQuery => sql.trim().isNotEmpty;
 
   /// Column named [name] (case-insensitive), or null.
   ReportDataColumn? column(String name) {
@@ -210,6 +223,8 @@ class ReportDataTable {
       for (final ReportDataColumn c in columns) c.copy(),
     ],
     description: description,
+    connection: connection,
+    sql: sql,
   );
 }
 
@@ -463,6 +478,8 @@ class ReportData {
   /// Deep copy of a JSON-like value (maps and lists copied, leaves shared).
   static Object? copyValue(Object? v) => switch (v) {
     final Map<String, Object?> m => copyMap(m),
+    // An image or a document, not a list of numbers.
+    final Uint8List bytes => bytes,
     final List<Object?> l => <Object?>[for (final Object? x in l) copyValue(x)],
     _ => v,
   };
@@ -470,12 +487,21 @@ class ReportData {
   /// JSON text of [values]; dates are written as ISO 8601 strings.
   String toJson({bool pretty = false}) => encodeJson(values, pretty: pretty);
 
-  /// JSON text of a data tree.
+  /// JSON text of a data tree. Bytes (images, documents) are written in
+  /// base64, which the elements that print them read as well.
   static String encodeJson(Map<String, Object?> data, {bool pretty = false}) {
     final JsonEncoder encoder = pretty
         ? const JsonEncoder.withIndent('  ', _toEncodable)
         : const JsonEncoder(_toEncodable);
-    return encoder.convert(data);
+    Object? plain(Object? v) => switch (v) {
+      final Uint8List bytes => base64.encode(bytes),
+      final Map<String, Object?> m => m.map(
+        (String k, Object? x) => MapEntry<String, Object?>(k, plain(x)),
+      ),
+      final List<Object?> l => l.map(plain).toList(),
+      _ => v,
+    };
+    return encoder.convert(plain(data));
   }
 
   static Object? _toEncodable(Object? v) => switch (v) {

@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -55,6 +56,8 @@ class ReportLayoutPainter {
           }
         case ReportPathPrimitive():
           _polyline(canvas, p);
+        case ReportFieldPrimitive():
+          break;
         case ReportTextPrimitive():
           _text(canvas, fonts, p);
       }
@@ -237,6 +240,14 @@ class ReportLayoutPainter {
         Rect.fromLTWH(b.left - 0.5, b.top - 0.5, b.width + 1, b.height + 1),
       );
     }
+    if (p.rotation != 0) {
+      final Offset center = _r(b).center;
+      canvas
+        ..save()
+        ..translate(center.dx, center.dy)
+        ..rotate(-p.rotation * math.pi / 180)
+        ..translate(-center.dx, -center.dy);
+    }
     final Paint fill = Paint()..color = Color(p.color.argb);
     final double size = p.font.size;
     final double top0 = p.firstLineTop;
@@ -277,6 +288,9 @@ class ReportLayoutPainter {
             ..strokeWidth = size * 0.06,
         );
       }
+    }
+    if (p.rotation != 0) {
+      canvas.restore();
     }
     if (clip) {
       canvas.restore();
