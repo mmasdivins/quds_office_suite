@@ -1140,4 +1140,72 @@ const Map<String, String> reportDesignerGerman = <String, String>{
       'Die Spalte „{0}“ braucht einen Alias: Buchstaben, Ziffern und _',
   'Column "{0}" is there twice':
       'Die Spalte „{0}“ kommt doppelt vor',
+  'Dialog':
+      'Dialog',
+  'What the report asks before it prints':
+      'Was der Bericht vor dem Druck fragt',
+  'Dialog before printing':
+      'Dialog vor dem Druck',
+  'What the report asks before it prints. Each answer is a variable that texts, conditions and scripts can use.':
+      'Was der Bericht vor dem Druck fragt. Jede Antwort ist eine Variable, die Texte, Bedingungen und Skripte verwenden können.',
+  'Add a question':
+      'Frage hinzufügen',
+  'Questions':
+      'Fragen',
+  'Not asked':
+      'Nicht gefragt',
+  'They keep their value. Tick one to ask for it.':
+      'Sie behalten ihren Wert. Ankreuzen, um danach zu fragen.',
+  'Title of the dialog':
+      'Titel des Dialogs',
+  'Try it':
+      'Ausprobieren',
+  'The report asks nothing, so it prints without a dialog. Add a question on the left.':
+      'Der Bericht fragt nichts und druckt ohne Dialog. Fügen Sie links eine Frage hinzu.',
+  'Yes / no':
+      'Ja / Nein',
+  'Choose one':
+      'Eines auswählen',
+  'Choose several':
+      'Mehrere auswählen',
+  'Question':
+      'Frage',
+  'Answers to choose from':
+      'Antworten zur Auswahl',
+  'I write them':
+      'Selbst eingeben',
+  'From the data of the report':
+      'Aus den Daten des Berichts',
+  'Only those of':
+      'Nur die von',
+  '(all)':
+      '(alle)',
+  'Answers, one per line':
+      'Antworten, eine pro Zeile',
+  'With value=text, the report gets the value and the user sees the text.':
+      'Bei Wert=Text erhält der Bericht den Wert, und der Benutzer sieht den Text.',
+  'Ticked at first':
+      'Anfangs angekreuzt',
+  'First value':
+      'Anfangswert',
+  'today, a date as 2026-12-31, or nothing':
+      'today, ein Datum wie 2026-12-31 oder nichts',
+  'Separate the values with ;':
+      'Werte mit ; trennen',
+  'It cannot be empty':
+      'Darf nicht leer sein',
+  'Half of the width':
+      'Halbe Breite',
+  'Title above it':
+      'Überschrift darüber',
+  'How to use the answer':
+      'So wird die Antwort verwendet',
+  'Write it in "Visible when" of a text or a band, or in a script.':
+      'Bei „Sichtbar wenn“ eines Textes oder Bandes oder in ein Skript schreiben.',
+  'Write it in a text. In a condition or a script, without the braces.':
+      'In einen Text schreiben. In Bedingungen und Skripten ohne die Klammern.',
+  'Delete question':
+      'Frage löschen',
+  'The report uses it, so it cannot be deleted. It can stop being asked.':
+      'Der Bericht verwendet sie, daher kann sie nicht gelöscht werden. Das Fragen lässt sich abschalten.',
 };

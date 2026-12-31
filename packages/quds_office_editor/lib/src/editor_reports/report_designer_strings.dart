@@ -1483,6 +1483,74 @@ class ReportDesignerStrings {
     'The GeoJSON has no polygons': 'لا يحتوي GeoJSON على مضلعات',
     'The .dbf file is too small': 'ملف .dbf صغير جدًا',
     'Expected a JSON object': 'يُتوقع كائن JSON',
+    'Dialog':
+        'مربع الحوار',
+    'What the report asks before it prints':
+        'ما يسأل عنه التقرير قبل الطباعة',
+    'Dialog before printing':
+        'مربع الحوار قبل الطباعة',
+    'What the report asks before it prints. Each answer is a variable that texts, conditions and scripts can use.':
+        'ما يسأل عنه التقرير قبل الطباعة. كل إجابة متغير يمكن للنصوص والشروط والبرامج النصية استخدامه.',
+    'Add a question':
+        'إضافة سؤال',
+    'Questions':
+        'الأسئلة',
+    'Not asked':
+        'لا يُسأل عنها',
+    'They keep their value. Tick one to ask for it.':
+        'تحتفظ بقيمتها. حدد واحدًا للسؤال عنه.',
+    'Title of the dialog':
+        'عنوان مربع الحوار',
+    'Try it':
+        'جرّبه',
+    'The report asks nothing, so it prints without a dialog. Add a question on the left.':
+        'لا يسأل التقرير عن شيء، لذا يُطبع بلا مربع حوار. أضف سؤالًا من الجانب.',
+    'Yes / no':
+        'نعم / لا',
+    'Choose one':
+        'اختيار واحد',
+    'Choose several':
+        'اختيار متعدد',
+    'Question':
+        'السؤال',
+    'Answers to choose from':
+        'الإجابات المتاحة',
+    'I write them':
+        'أكتبها بنفسي',
+    'From the data of the report':
+        'من بيانات التقرير',
+    'Only those of':
+        'فقط ما يخص',
+    '(all)':
+        '(الكل)',
+    'Answers, one per line':
+        'الإجابات، واحدة في كل سطر',
+    'With value=text, the report gets the value and the user sees the text.':
+        'عند كتابة قيمة=نص يستلم التقرير القيمة ويرى المستخدم النص.',
+    'Ticked at first':
+        'محدد في البداية',
+    'First value':
+        'القيمة الأولى',
+    'today, a date as 2026-12-31, or nothing':
+        'today أو تاريخ مثل 2026-12-31 أو لا شيء',
+    'Separate the values with ;':
+        'افصل بين القيم بـ ;',
+    'It cannot be empty':
+        'لا يمكن أن يكون فارغًا',
+    'Half of the width':
+        'نصف العرض',
+    'Title above it':
+        'عنوان فوقه',
+    'How to use the answer':
+        'كيفية استخدام الإجابة',
+    'Write it in "Visible when" of a text or a band, or in a script.':
+        'اكتبه في "مرئي عندما" لنص أو شريط، أو في برنامج نصي.',
+    'Write it in a text. In a condition or a script, without the braces.':
+        'اكتبه في نص. في شرط أو برنامج نصي يُكتب بلا الأقواس.',
+    'Delete question':
+        'حذف السؤال',
+    'The report uses it, so it cannot be deleted. It can stop being asked.':
+        'يستخدمه التقرير، لذا لا يمكن حذفه. يمكن إيقاف السؤال عنه.',
   };
 }
 

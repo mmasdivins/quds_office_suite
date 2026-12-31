@@ -568,6 +568,11 @@ class ReportVariable {
     this.format,
     this.prompt = false,
     this.required = false,
+    this.options = '',
+    this.optionsFrom = '',
+    this.optionsBy = '',
+    this.section = '',
+    this.half = false,
   });
 
   /// Name; dots group variables into folders, so `stats.sum` is referenced
@@ -613,6 +618,38 @@ class ReportVariable {
 
   /// A prompted run cannot continue while the answer is empty.
   bool required;
+
+  /// Answers to choose from, separated with `;`. Each one is `value` or
+  /// `value=label`.
+  String options;
+
+  /// Field whose values are the answers to choose from, by its path in the
+  /// data (`lines.family`). [options] wins.
+  String optionsFrom;
+
+  /// Another variable with [optionsFrom] in the same table: only the rows with
+  /// its answer give values to this one.
+  String optionsBy;
+
+  /// Title above this question in the dialog.
+  String section;
+
+  /// Takes half of the width of the dialog, so two fit side by side.
+  bool half;
+
+  /// [options], taken apart.
+  List<({String value, String label})> get optionItems =>
+      <({String value, String label})>[
+        for (final String item in options.split(';'))
+          if (item.trim().isNotEmpty)
+            switch (item.indexOf('=')) {
+              < 0 => (value: item.trim(), label: item.trim()),
+              final int at => (
+                value: item.substring(0, at).trim(),
+                label: item.substring(at + 1).trim(),
+              ),
+            },
+      ];
 
   /// Placeholder the designer inserts for this variable.
   String get placeholder {
@@ -702,6 +739,11 @@ class ReportVariable {
     format: format,
     prompt: prompt,
     required: required,
+    options: options,
+    optionsFrom: optionsFrom,
+    optionsBy: optionsBy,
+    section: section,
+    half: half,
   );
 }
 
@@ -1037,6 +1079,7 @@ class ReportImageElement extends ReportElement {
     this.borderWidth = 0,
     Set<ReportBorderSide>? borderSides,
     this.background,
+    this.overhang = false,
   }) : borderSides = <ReportBorderSide>{
          ...borderSides ?? ReportBorderSide.values,
        };
@@ -1060,6 +1103,10 @@ class ReportImageElement extends ReportElement {
   /// background API.
   String? background;
 
+  /// See [ReportTextElement.overhang].
+  @override
+  bool overhang;
+
   @override
   ReportElementType get type => ReportElementType.image;
 
@@ -1081,6 +1128,7 @@ class ReportImageElement extends ReportElement {
     borderWidth: borderWidth,
     borderSides: borderSides,
     background: background,
+    overhang: overhang,
   );
 }
 
@@ -1180,6 +1228,7 @@ class ReportShapeElement extends ReportElement {
     this.stretch = false,
     this.editable = false,
     this.checkedWhen,
+    this.overhang = false,
   });
 
   /// From explicit end points (`x1 y1 x2 y2`).
@@ -1248,6 +1297,10 @@ class ReportShapeElement extends ReportElement {
   /// Expression; the check box starts ticked when it evaluates truthy.
   String? checkedWhen;
 
+  /// See [ReportTextElement.overhang].
+  @override
+  bool overhang;
+
   /// Whether this is a check box.
   bool get isCheckBox => editable && kind != ReportShapeKind.line;
 
@@ -1282,6 +1335,7 @@ class ReportShapeElement extends ReportElement {
     stretch: stretch,
     editable: editable,
     checkedWhen: checkedWhen,
+    overhang: overhang,
   );
 }
 
@@ -2508,6 +2562,7 @@ class ReportTemplate {
     this.visibleWhen,
     this.resetPageNumbers = false,
     this.watermark,
+    this.dialogTitle = '',
     List<String>? pages,
   }) : pages = pages ?? <String>[],
        margins = margins ?? ReportMargins(),
@@ -2604,6 +2659,9 @@ class ReportTemplate {
 
   /// Text behind the content of each page of this design page, if any.
   ReportWatermark? watermark;
+
+  /// Title of the dialog that asks for the [ReportVariable.prompt] variables.
+  String dialogTitle;
 
   /// Oriented page width, points.
   double get pageWidth => orientation == ReportOrientation.landscape
@@ -3234,6 +3292,7 @@ class ReportTemplate {
     visibleWhen: visibleWhen,
     resetPageNumbers: resetPageNumbers,
     watermark: watermark?.copy(),
+    dialogTitle: dialogTitle,
     pages: List<String>.of(pages),
   );
 }

@@ -93,6 +93,9 @@ enum ReportToolbarIcon {
   /// Braces with an x (template variables).
   variables,
 
+  /// A window with a question (dialog of the report).
+  dialog,
+
   /// Undo arrow.
   undo,
 
@@ -785,6 +788,11 @@ class RenderReportToolbar extends RenderBox implements MouseTrackerAnnotation {
         canvas.drawRect(Rect.fromLTWH(l + 2.5, t + 2.5, 11, 11), stroke);
         line(5, 8, 7.2, 10.5);
         line(7.2, 10.5, 11.2, 5.5);
+      case ReportToolbarIcon.dialog:
+        canvas.drawRect(Rect.fromLTWH(l + 1.5, t + 2.5, 13, 11), stroke);
+        line(1.5, 5.5, 14.5, 5.5);
+        canvas.drawRect(Rect.fromLTWH(l + 4, t + 8, 3, 3), stroke);
+        line(9, 9.5, 12.5, 9.5);
       case ReportToolbarIcon.scripts:
         line(5, 4, 1.5, 8);
         line(1.5, 8, 5, 12);

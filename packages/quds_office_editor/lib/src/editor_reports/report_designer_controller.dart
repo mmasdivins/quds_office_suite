@@ -6066,6 +6066,13 @@ class ReportDesignerController extends ChangeNotifier {
             options: _names(ReportImageFit.values),
             group: g,
           ),
+          ReportProperty(
+            key: 'overhang',
+            label: 'Can leave the band',
+            kind: ReportPropertyKind.toggle,
+            value: _bool(e.overhang),
+            group: g,
+          ),
           ..._boxProps(
         e.background,
         e.borderColor,
@@ -6171,6 +6178,13 @@ class ReportDesignerController extends ChangeNotifier {
               value: _bool(e.stretch),
               group: g,
             ),
+          ReportProperty(
+            key: 'overhang',
+            label: 'Can leave the band',
+            kind: ReportPropertyKind.toggle,
+            value: _bool(e.overhang),
+            group: g,
+          ),
           if (e.kind == ReportShapeKind.line)
             ReportProperty(
               key: 'rising',
@@ -8060,20 +8074,6 @@ class ReportDesignerController extends ChangeNotifier {
           group: g,
         ),
         ReportProperty(
-          key: 'var.$i.prompt',
-          label: 'Ask before preview',
-          kind: ReportPropertyKind.toggle,
-          value: _bool(v.prompt),
-          group: g,
-        ),
-        ReportProperty(
-          key: 'var.$i.required',
-          label: 'Required',
-          kind: ReportPropertyKind.toggle,
-          value: _bool(v.required),
-          group: g,
-        ),
-        ReportProperty(
           key: 'var.$i.ref',
           label: 'Reference',
           kind: ReportPropertyKind.note,
@@ -8367,6 +8367,24 @@ class ReportDesignerController extends ChangeNotifier {
     _template = parsed.templateOrThrow;
     _selection.clear();
   }
+
+  /// Replaces the variables of the report and the [title] of the dialog that
+  /// asks for them. What used the names of [renamed] (old to new) follows.
+  /// Undoable.
+  void setDialog({
+    required String title,
+    required List<ReportVariable> variables,
+    Map<String, String> renamed = const <String, String>{},
+  }) => _mutate(() {
+    _template
+      ..dialogTitle = title
+      ..variables.clear()
+      ..variables.addAll(variables);
+    if (renamed.isNotEmpty) {
+      _renameVariableRefsMany(renamed);
+    }
+    return true;
+  });
 
   /// Adds a template variable and returns it (unique [name], default value
   /// for [type]). Undoable.
@@ -12332,6 +12350,8 @@ class ReportDesignerController extends ChangeNotifier {
           return false;
         }
         e.source = v.trim();
+      case 'overhang':
+        e.overhang = _parseBool(v);
       case 'fit':
         final ReportImageFit? f = reportEnumByName(ReportImageFit.values, v);
         if (f == null) {
@@ -12425,6 +12445,8 @@ class ReportDesignerController extends ChangeNotifier {
           return false;
         }
         e.lineStyle = s;
+      case 'overhang':
+        e.overhang = _parseBool(v);
       case 'stretch':
         e.stretch = _parseBool(v);
       case 'editable':

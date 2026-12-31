@@ -156,7 +156,11 @@ class ReportCompleter {
     ReportFunctionInfo('FIRST', 'values', 'First value'),
     ReportFunctionInfo('LAST', 'values', 'Last value'),
     ReportFunctionInfo('TAFQEET', "amount, 'LYD'", 'Amount in Arabic words'),
-    ReportFunctionInfo('NUMBERWORDS', 'n, feminine', 'Number in Arabic words'),
+    ReportFunctionInfo(
+      'NUMBERWORDS',
+      "n, 'ca'",
+      'Number in words: ca, es, en, fr, de, or Arabic without a language',
+    ),
     ReportFunctionInfo(
       'AMOUNTWORDS',
       "amount, 'USD', 'en'",
@@ -192,6 +196,8 @@ class ReportCompleter {
     ReportFunctionInfo('CONTAINS', 'text, part', 'Text or list contains'),
     ReportFunctionInfo('STARTSWITH', 'text, part', 'Text starts with'),
     ReportFunctionInfo('ENDSWITH', 'text, part', 'Text ends with'),
+    ReportFunctionInfo('INDEXOF', 'text, part', 'Where the part starts, from 0, or -1'),
+    ReportFunctionInfo('TRUNC', 'number', 'Without its decimals'),
     ReportFunctionInfo('PADLEFT', "text, width, '0'", 'Pad on the left'),
     ReportFunctionInfo('JOIN', "list, ', '", 'Join list values'),
     ReportFunctionInfo('NOW', '', 'Current date and time'),

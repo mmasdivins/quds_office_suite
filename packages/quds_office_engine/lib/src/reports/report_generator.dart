@@ -104,6 +104,10 @@ class ReportGenerator {
   /// page header at the top and its page footer at the end.
   ReportScope? _host;
 
+  /// Of a subreport without a report script of its own: the scripts of the
+  /// report that prints it, whose functions and variables it uses.
+  ReportScriptRuntime? _hostScript;
+
   /// The subreports that this one is inside of, and itself.
   Set<String> _within = const <String>{};
 
@@ -649,7 +653,9 @@ class _Flow {
 
   /// The template; with scripts, a copy that they can change.
   late final ReportTemplate t =
-      ReportScriptRuntime.usedBy(g.template) || g._before?.script != null
+      ReportScriptRuntime.usedBy(g.template) ||
+          g._before?.script != null ||
+          g._hostScript != null
       ? g.template.copy()
       : g.template;
 
@@ -661,7 +667,7 @@ class _Flow {
           engine: g.engine,
           warnings: warnings,
           strict: g.strict,
-          report: g._before?.script,
+          report: g._before?.script ?? g._hostScript,
         );
 
   /// Columns of the data that are printing, or null.
@@ -2796,6 +2802,7 @@ class _Flow {
               imageLoader: g._load,
             )
             .._host = at
+            .._hostScript = child.script.trim().isEmpty ? script : null
             .._within = <String>{...g._within, name};
       final _Flow strip = _Flow(inner, _subreportData(e, scope), totalPages)
         ..run();

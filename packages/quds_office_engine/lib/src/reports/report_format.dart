@@ -201,7 +201,9 @@ class ReportFormatter {
             ? formatDate(value, defaults.datePattern)
             : formatDate(value, defaults.dateTimePattern),
       ),
-      ReportNumber() => _digits(value.displayText),
+      ReportNumber() => _digits(
+        value.displayText.replaceFirst('.', defaults.decimalSeparator),
+      ),
       _ => value.displayText,
     };
   }

@@ -40,6 +40,8 @@ export 'src/editor_reports/report_bundled_fonts.dart';
 export 'src/editor_reports/report_design_layout.dart';
 export 'src/editor_reports/report_designer_controller.dart';
 export 'src/editor_reports/report_designer_strings.dart';
+export 'src/editor_reports/report_dialog_editor.dart';
+export 'src/editor_reports/report_parameters_dialog.dart';
 export 'src/editor_reports/report_drag_item.dart';
 export 'src/editor_reports/report_element_painter.dart';
 export 'src/editor_reports/report_field_panel.dart';

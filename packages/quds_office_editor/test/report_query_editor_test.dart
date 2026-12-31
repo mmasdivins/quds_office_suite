@@ -32,6 +32,26 @@ class _Connector implements ReportSqlConnector {
 }
 
 void main() {
+  testWidgets('the host can put its help in the window', (
+    WidgetTester tester,
+  ) async {
+    final ReportDesignerController c = ReportDesignerController()
+      ..sqlConnectors = <String, ReportSqlConnector>{'oracle': _Connector()};
+    addTearDown(c.dispose);
+    int asked = 0;
+    Future<void> pump(void Function(BuildContext)? onHelp) =>
+        tester.pumpWidget(
+          MaterialApp(
+            home: ReportQueryEditor(controller: c, onHelp: onHelp),
+          ),
+        );
+    await pump(null);
+    expect(find.text('Help'), findsNothing);
+    await pump((_) => asked++);
+    await tester.tap(find.text('Help'));
+    expect(asked, 1);
+  });
+
   late ReportDesignerController c;
   late _Connector oracle;
 

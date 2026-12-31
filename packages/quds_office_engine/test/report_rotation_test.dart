@@ -170,6 +170,36 @@ void main() {
       );
     });
 
+    test('works for lines and pictures', () {
+      ReportDocumentLayout out(String extra) => engine(
+        '<PageHeader height="10mm"><Line x1="0" y1="0" x2="0" y2="80mm" $extra/><Image x="5mm" y="0" width="5mm" height="60mm" src="{{Data.logo}}" $extra/></PageHeader>'
+        '<Detail height="6mm"><Text x="20mm" y="0" width="30mm" height="5mm">body</Text></Detail>',
+      ).layout(const {});
+      double top(ReportDocumentLayout d) =>
+          all<ReportTextPrimitive>(d)
+              .singleWhere((ReportTextPrimitive t) => t.text == 'body')
+              .bounds
+              .top /
+          mm;
+      expect(top(out('')), closeTo(80, 0.1));
+      expect(top(out('overhang="true"')), closeTo(10, 0.1));
+      final ReportTemplate t = QudsReportXmlParser()
+          .parse(
+            report(
+              '<Detail height="6mm"><Line x1="0" y1="0" x2="0" y2="80mm" overhang="true"/><Image x="5mm" y="0" width="5mm" height="60mm" src="a" overhang="true"/></Detail>',
+            ),
+          )
+          .templateOrThrow;
+      expect(
+        'overhang="true"'.allMatches(const QudsReportXmlWriter().write(t)),
+        hasLength(2),
+      );
+      expect(
+        t.bands.single.elements.map((ReportElement e) => e.clone().overhang),
+        <bool>[true, true],
+      );
+    });
+
     test('is saved', () {
       final ReportParseResult r = QudsReportXmlParser().parse(
         report(

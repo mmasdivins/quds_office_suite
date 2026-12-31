@@ -621,6 +621,8 @@ class QudsReportXmlParser {
           }
           _checkTemplate(w.text, path);
           t.watermark = w;
+        case 'Dialog':
+          t.dialogTitle = _attr(s, const <String>['title']) ?? '';
         default:
           _warn(path, 'Unknown setting ignored');
       }
@@ -660,6 +662,11 @@ class QudsReportXmlParser {
         format: _attr(v, const <String>['format']),
         prompt: _bool(v, const <String>['prompt', 'ask'], path) ?? false,
         required: _bool(v, const <String>['required'], path) ?? false,
+        options: _attr(v, const <String>['options']) ?? '',
+        optionsFrom: _attr(v, const <String>['optionsFrom']) ?? '',
+        optionsBy: _attr(v, const <String>['optionsBy']) ?? '',
+        section: _attr(v, const <String>['section']) ?? '',
+        half: _bool(v, const <String>['half'], path) ?? false,
       );
       switch (type) {
         case ReportVariableType.text:
@@ -1267,6 +1274,7 @@ class QudsReportXmlParser {
       'bordersides',
       'background',
       'backcolor',
+      'overhang',
     },
     ReportBarcodeElement() => const <String>{
       'value',
@@ -1301,6 +1309,7 @@ class QudsReportXmlParser {
       'stretch',
       'editable',
       'checkedwhen',
+      'overhang',
     },
     ReportTableElement() => const <String>{
       'showgrid',
@@ -1411,6 +1420,8 @@ class QudsReportXmlParser {
       'source',
       'cangrow',
       'canshrink',
+      'stretch',
+      'bordersides',
       'padding',
       'bordercolor',
       'borderwidth',
@@ -1553,6 +1564,7 @@ class QudsReportXmlParser {
       _warn(path, 'Image has no source');
     }
     _checkTemplate(img.source, path);
+    img.overhang = _bool(e, const <String>['overhang'], path) ?? false;
     img.fit =
         _enum(
           e,
@@ -1763,6 +1775,7 @@ class QudsReportXmlParser {
         ) ??
         (kind == ReportShapeKind.roundedRectangle ? 6 : 0);
     s.stretch = _bool(e, const <String>['stretch'], path) ?? false;
+    s.overhang = _bool(e, const <String>['overhang'], path) ?? false;
     s.editable = _bool(e, const <String>['editable'], path) ?? false;
     s.checkedWhen = _expr(
       _attr(e, const <String>['checkedWhen']),
@@ -2476,13 +2489,18 @@ class QudsReportXmlWriter {
         '$indent$indent<Watermark${_attrs(<String, String>{'text': w.text, if (w.color != null) 'color': w.color!, if (w.fontSize != null) 'fontSize': pt(w.fontSize!), if (w.angle != null) 'angle': '${w.angle}', if (!w.bold) 'bold': 'false', if (w.visibleWhen != null) 'visibleWhen': w.visibleWhen!})}/>\n',
       );
     }
+    if (t.dialogTitle.isNotEmpty) {
+      b.write(
+        '$indent$indent<Dialog${_attrs(<String, String>{'title': t.dialogTitle})}/>\n',
+      );
+    }
     b.write('$indent</Settings>\n');
 
     if (t.variables.isNotEmpty) {
       b.write('$indent<Variables>\n');
       for (final ReportVariable v in t.variables) {
         b.write(
-          '$indent$indent<Var${_attrs(<String, String>{'name': v.name, if (v.type != ReportVariableType.text) 'type': v.type.name, 'value': v.value, if (v.format != null && v.format!.trim().isNotEmpty) 'format': v.format!.trim(), if (v.description.isNotEmpty) 'description': v.description, if (v.prompt) 'prompt': 'true', if (v.required) 'required': 'true'})}/>\n',
+          '$indent$indent<Var${_attrs(<String, String>{'name': v.name, if (v.type != ReportVariableType.text) 'type': v.type.name, 'value': v.value, if (v.format != null && v.format!.trim().isNotEmpty) 'format': v.format!.trim(), if (v.description.isNotEmpty) 'description': v.description, if (v.prompt) 'prompt': 'true', if (v.required) 'required': 'true', if (v.options.isNotEmpty) 'options': v.options, if (v.optionsFrom.isNotEmpty) 'optionsFrom': v.optionsFrom, if (v.optionsBy.isNotEmpty) 'optionsBy': v.optionsBy, if (v.section.isNotEmpty) 'section': v.section, if (v.half) 'half': 'true'})}/>\n',
         );
       }
       b.write('$indent</Variables>\n');
@@ -2713,7 +2731,7 @@ class QudsReportXmlWriter {
         }
       case ReportImageElement():
         b.write(
-          '$pad<Element${_attrs(<String, String>{'type': 'Image', ...common, ...box(), 'src': e.source, if (e.fit != ReportImageFit.contain) 'fit': e.fit.name, if (e.borderColor != null) 'borderColor': e.borderColor!, if (e.borderWidth != 0) 'borderWidth': '${pt(e.borderWidth)}pt', ..._sides(e.borderSides), if (e.background != null) 'background': e.background!, ...tail})}/>\n',
+          '$pad<Element${_attrs(<String, String>{'type': 'Image', ...common, ...box(), 'src': e.source, if (e.overhang) 'overhang': 'true', if (e.fit != ReportImageFit.contain) 'fit': e.fit.name, if (e.borderColor != null) 'borderColor': e.borderColor!, if (e.borderWidth != 0) 'borderWidth': '${pt(e.borderWidth)}pt', ..._sides(e.borderSides), if (e.background != null) 'background': e.background!, ...tail})}/>\n',
         );
       case ReportWordElement():
         b.write(
@@ -2738,7 +2756,7 @@ class QudsReportXmlWriter {
             ReportShapeKind.rectangle => 'Rectangle',
             ReportShapeKind.roundedRectangle => 'RoundedRectangle',
             ReportShapeKind.ellipse => 'Ellipse',
-          }, ...common, ...geometry, 'strokeWidth': pt(e.strokeWidth), if (e.strokeColor != null) 'color': e.strokeColor!, if (e.fill != null) 'fill': e.fill!, if (e.cornerRadius != 0 && e.kind == ReportShapeKind.roundedRectangle) 'cornerRadius': '${pt(e.cornerRadius)}pt', if (e.lineStyle != ReportLineStyle.solid) 'lineStyle': e.lineStyle.name, if (e.stretch) 'stretch': 'true', if (e.editable) 'editable': 'true', if (e.checkedWhen != null) 'checkedWhen': e.checkedWhen!, ...tail})}/>\n',
+          }, ...common, ...geometry, 'strokeWidth': pt(e.strokeWidth), if (e.strokeColor != null) 'color': e.strokeColor!, if (e.fill != null) 'fill': e.fill!, if (e.cornerRadius != 0 && e.kind == ReportShapeKind.roundedRectangle) 'cornerRadius': '${pt(e.cornerRadius)}pt', if (e.lineStyle != ReportLineStyle.solid) 'lineStyle': e.lineStyle.name, if (e.stretch) 'stretch': 'true', if (e.overhang) 'overhang': 'true', if (e.editable) 'editable': 'true', if (e.checkedWhen != null) 'checkedWhen': e.checkedWhen!, ...tail})}/>\n',
         );
       case ReportTableElement():
         final Map<String, String> a = <String, String>{

@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'arabic_tafqeet.dart';
 import 'english_words.dart';
+import 'number_words.dart';
 import 'report_data.dart';
 import 'report_expression.dart';
 import 'report_format.dart';
@@ -231,10 +232,13 @@ class ReportScope {
 /// - Aggregates: `SUM COUNT AVG MIN MAX DISTINCTCOUNT FIRST LAST`
 /// - Arabic: `TAFQEET(amount, 'LYD' [, wrap])`, `NUMBERWORDS(n [, feminine])`
 /// - Words in either language: `AMOUNTWORDS(amount, 'USD' [, 'en' | 'ar'])`
+/// - Numbers in Catalan, Spanish, English, French or German, see
+///   [NumberWords]: `NUMBERWORDS(n, 'ca' [, feminine])`
 /// - Logic: `IF IIF COALESCE NVL ISNULL ISEMPTY AND OR NOT`
 /// - Math: `ROUND FLOOR CEIL ABS MOD POWER SQRT`
 /// - Text: `CONCAT UPPER LOWER TRIM LEN LEFT RIGHT SUBSTR REPLACE CONTAINS
-///   STARTSWITH ENDSWITH PADLEFT JOIN`
+///   STARTSWITH ENDSWITH PADLEFT JOIN
+///   INDEXOF TRUNC`
 /// - Dates: `NOW TODAY DATE YEAR MONTH DAY`
 /// - Conversion / display: `NUMBER TEXT FORMAT`
 class QudsExpressionEngine {
@@ -284,6 +288,7 @@ class QudsExpressionEngine {
     'NOT',
     'ROUND',
     'FLOOR',
+    'TRUNC',
     'CEIL',
     'CEILING',
     'ABS',
@@ -302,6 +307,7 @@ class QudsExpressionEngine {
     'MID',
     'REPLACE',
     'CONTAINS',
+    'INDEXOF',
     'STARTSWITH',
     'ENDSWITH',
     'PADLEFT',
@@ -1114,6 +1120,21 @@ class QudsExpressionEngine {
 
   String _text(ReportValue v) => formatter.display(v);
 
+  /// Number of a text written as the report writes them (`1.234,50`), if its
+  /// decimal separator is not the point.
+  num? _localNumber(ReportValue v) {
+    final String decimal = formatter.defaults.decimalSeparator;
+    if (v is! ReportText || decimal == '.' || !v.value.contains(decimal)) {
+      return null;
+    }
+    final String group = formatter.defaults.groupSeparator;
+    return num.tryParse(
+      (group.isEmpty ? v.value : v.value.replaceAll(group, ''))
+          .replaceFirst(decimal, '.')
+          .trim(),
+    );
+  }
+
   static ReportValue _arith(
     ReportValue a,
     ReportValue b,
@@ -1356,7 +1377,24 @@ class QudsExpressionEngine {
           throw ReportExpressionException(e.message);
         }
       case 'NUMBERWORDS':
-        _arity(name, a, 1, 2);
+        _arity(name, a, 1, 3);
+        if (a.length > 1 && a[1] is ReportText) {
+          final num? value = a[0].asNumber;
+          if (value == null) {
+            return ReportNull.instance;
+          }
+          try {
+            return ReportText(
+              NumberWords.spell(
+                value,
+                a[1].displayText,
+                feminine: a.length > 2 && a[2].truthy,
+              ),
+            );
+          } on TafqeetException catch (e) {
+            throw ReportExpressionException(e.message);
+          }
+        }
         return ReportText(
           ArabicTafqeet.number(
             _num(a[0]).round(),
@@ -1379,6 +1417,9 @@ class QudsExpressionEngine {
       case 'FLOOR':
         _arity(name, a, 1);
         return ReportNumber(_num(a[0]).floor());
+      case 'TRUNC':
+        _arity(name, a, 1);
+        return ReportNumber(_num(a[0]).truncate());
       case 'CEIL':
       case 'CEILING':
         _arity(name, a, 1);
@@ -1444,6 +1485,9 @@ class QudsExpressionEngine {
           );
         }
         return ReportBool(_text(hay).contains(_text(a[1])));
+      case 'INDEXOF':
+        _arity(name, a, 2);
+        return ReportNumber(_text(a[0]).indexOf(_text(a[1])));
       case 'STARTSWITH':
         _arity(name, a, 2);
         return ReportBool(_text(a[0]).startsWith(_text(a[1])));
@@ -1509,7 +1553,7 @@ class QudsExpressionEngine {
       case 'NUM':
       case 'TONUMBER':
         _arity(name, a, 1);
-        final num? n = a[0].asNumber;
+        final num? n = _localNumber(a[0]) ?? a[0].asNumber;
         return n == null ? ReportNull.instance : ReportNumber(n);
       case 'TEXT':
       case 'STR':

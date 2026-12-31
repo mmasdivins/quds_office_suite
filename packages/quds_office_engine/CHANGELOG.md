@@ -4,6 +4,21 @@ All notable changes to `quds_office_engine` are documented here.
 
 ## Unreleased
 
+- `NUMBERWORDS(1250.5, 'ca')` writes a number in Catalan, Spanish, English, French or German words
+  (`NumberWords`). Without a language it is still in Arabic.
+- A subreport without a report script of its own uses the functions and variables of the report that
+  prints it, also to change them.
+- Scripts can change the sides of a border: `this.borderSides = 'left bottom'`, `'all'` or `'none'`.
+- Tabs and other control characters no longer print a box: a tab has no width, but a line can break there.
+- The questions of a report (`ReportVariable.prompt`) have `options`, `optionsFrom`, `optionsBy`,
+  `section` and `half`, and `ReportTemplate.dialogTitle` is the title of their dialog.
+  `ReportParameters.optionsOf` gives the answers to choose from.
+- Numbers without a format print with the decimal separator of the report, `1234,5`, and `NUMBER` reads
+  them: `NUMBER('1.234,50')`.
+- A `<Field>` without a type, or with `text`, keeps numbers and dates as they come, as the columns of a
+  table did.
+- `stretch` and `borderSides` of a `WordDocument` no longer give the warning of an unknown attribute.
+- Functions `INDEXOF(text, part)`, from 0 or -1 when it is not there, and `TRUNC(number)`.
 - Data Matrix barcodes (`dataMatrix`, `gs1DataMatrix`, `DataMatrixEncoder`): square, ECC 200, in the
   smallest size from 10 to 132 modules. The GS1 one takes the same fields as `gs1128`.
 - `ReportTemplate.watermark`: a text behind the content of each page, from corner to corner unless it
@@ -52,7 +67,7 @@ All notable changes to `quds_office_engine` are documented here.
 - Report texts and barcodes can be turned (`rotation`: 90 reads upwards, 180, or 270 downwards) in
   the preview, PDF files and pictures. Text turned by a quarter wraps at the height of its box and is
   left out of Word files; Excel files have it straight.
-- A report text with `overhang` can end below its band without making it taller, such as a line up
+- A report text, image or shape with `overhang` can end below its band without making it taller, such as a line up
   the margin of the page.
 - Reports have a language for the names of months and days (`<Formats language="ca">`: `en`, `ca`,
   `es`, `fr`, `de`, `ar`), and `dateCa:`, `dateEs:`… give one format its own.

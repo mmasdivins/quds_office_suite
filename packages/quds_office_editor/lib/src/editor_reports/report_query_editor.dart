@@ -13,20 +13,26 @@ import 'report_script_editor.dart';
 /// Opens the window that makes a table from a query: write the SELECT, run it
 /// to see its rows, and tick the columns to print. With [table], it edits the
 /// query of that table. Nothing in the report changes until it is accepted,
-/// which is one undo step.
+/// which is one undo step. [onHelp] is behind a help button.
 Future<void> showReportQueryEditor(
   BuildContext context,
   ReportDesignerController controller, {
   OfficeTheme theme = OfficeTheme.light,
   ReportDesignerStrings strings = ReportDesignerStrings.english,
   String? table,
+  void Function(BuildContext context)? onHelp,
 }) => showDialog<void>(
   context: context,
   barrierDismissible: false,
   builder: (BuildContext context) => reportWindowTheme(
     theme,
     strings,
-    ReportQueryEditor(controller: controller, strings: strings, table: table),
+    ReportQueryEditor(
+      controller: controller,
+      strings: strings,
+      table: table,
+      onHelp: onHelp,
+    ),
   ),
 );
 
@@ -38,6 +44,7 @@ class ReportQueryEditor extends StatefulWidget {
     required this.controller,
     this.strings = ReportDesignerStrings.english,
     this.table,
+    this.onHelp,
   });
 
   /// controller API.
@@ -48,6 +55,9 @@ class ReportQueryEditor extends StatefulWidget {
 
   /// Table to edit; null for a new one.
   final String? table;
+
+  /// Opens help about queries; without it there is no button.
+  final void Function(BuildContext context)? onHelp;
 
   @override
   State<ReportQueryEditor> createState() => _ReportQueryEditorState();
@@ -406,6 +416,13 @@ class _ReportQueryEditorState extends State<ReportQueryEditor> {
                         _connection = v!;
                         _result = null;
                       }),
+                    ),
+                  if (widget.onHelp case final void Function(BuildContext) help)
+                    TextButton.icon(
+                      key: const ValueKey<String>('query help'),
+                      onPressed: () => help(context),
+                      icon: const Icon(Icons.help_outline),
+                      label: Text(_t('Help')),
                     ),
                 ],
               ),

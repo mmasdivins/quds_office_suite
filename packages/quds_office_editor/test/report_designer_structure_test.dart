@@ -35,7 +35,7 @@ const String _xml = '''
 void main() {
   late ReportDesignerController c;
 
-  Future<void> pump(WidgetTester tester, {Size size = const Size(1400, 900)}) {
+  Future<void> pump(WidgetTester tester, {Size size = const Size(1400, 960)}) {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);

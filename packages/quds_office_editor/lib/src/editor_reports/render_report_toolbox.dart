@@ -1075,6 +1075,7 @@ class RenderReportToolboxCard extends RenderBox {
         canvas.drawPath(land, stroke..strokeWidth = 1.3);
       case ReportToolbarIcon.fields:
       case ReportToolbarIcon.structure:
+      case ReportToolbarIcon.dialog:
       case ReportToolbarIcon.scripts:
       case ReportToolbarIcon.templates:
       case ReportToolbarIcon.variables:

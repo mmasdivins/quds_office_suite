@@ -23,6 +23,8 @@ import 'report_completion_popup.dart';
 import 'report_bundled_fonts.dart';
 import 'report_designer_controller.dart';
 import 'report_designer_strings.dart';
+import 'report_dialog_editor.dart';
+import 'report_parameters_dialog.dart';
 import 'report_drag_item.dart';
 import 'report_field_panel.dart';
 import 'report_query_editor.dart';
@@ -67,6 +69,8 @@ class QudsReportDesigner extends StatefulWidget {
     this.onPickData,
     this.onPickShape,
     this.onPromptParameters,
+    this.parametersTexts = const ReportParametersTexts(),
+    this.onQueryHelp,
     this.strings,
   });
 
@@ -127,6 +131,14 @@ class QudsReportDesigner extends StatefulWidget {
   /// writes the answers with [ReportDesignerController.setRuntimeValues].
   /// Design mode itself does not ask. Null skips the question.
   final Future<bool> Function(List<ReportVariable> prompts)? onPromptParameters;
+
+  /// Texts of the dialog of the report in the language of its users, for the
+  /// window that designs it.
+  final ReportParametersTexts parametersTexts;
+
+  /// Opens the host's own help about queries, from the window that writes
+  /// them, whose context it gets. The button is hidden when null.
+  final void Function(BuildContext context)? onQueryHelp;
 
   /// Ready-made reports offered by the Templates button (hidden when empty).
   /// Picking one replaces the template and uses its sample data. Null offers
@@ -640,6 +652,26 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
     );
   }
 
+  void _openDialog() {
+    _dismissMenu();
+    _c
+      ..commitTextEdit()
+      ..commitPropertyEdit();
+    unawaited(
+      showReportDialogEditor(
+        context,
+        _c,
+        theme: widget.theme,
+        strings: _c.strings,
+        texts: widget.parametersTexts,
+      ).then((_) {
+        if (mounted) {
+          _focus.requestFocus();
+        }
+      }),
+    );
+  }
+
   void _openQuery(String? table) {
     _dismissMenu();
     _c
@@ -652,6 +684,7 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
         theme: widget.theme,
         strings: _c.strings,
         table: table,
+        onHelp: widget.onQueryHelp,
       ).then((_) {
         if (mounted) {
           _focus.requestFocus();
@@ -1591,6 +1624,13 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
         enabled: design,
       ),
       ReportToolbarItem(
+        id: 'dialog',
+        icon: ReportToolbarIcon.dialog,
+        tooltip: 'What the report asks before it prints',
+        label: 'Dialog',
+        enabled: design,
+      ),
+      ReportToolbarItem(
         id: 'scripts',
         icon: ReportToolbarIcon.scripts,
         tooltip: 'See, write, and check the scripts of the report',
@@ -1774,6 +1814,8 @@ class _QudsReportDesignerState extends State<QudsReportDesigner> {
         setState(() => _fieldsOpen = !_fieldsShown);
       case 'variables':
         _variablesMenu(at);
+      case 'dialog':
+        _openDialog();
       case 'scripts':
         _openScripts();
       case 'query':

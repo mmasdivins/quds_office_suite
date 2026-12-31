@@ -4,6 +4,7 @@ library;
 
 export 'src/reports/arabic_tafqeet.dart';
 export 'src/reports/english_words.dart';
+export 'src/reports/number_words.dart';
 export 'src/reports/report_chart.dart';
 export 'src/reports/report_completion.dart';
 export 'src/reports/report_data.dart';
@@ -20,6 +21,7 @@ export 'src/reports/report_inheritance.dart';
 export 'src/reports/report_layout.dart';
 export 'src/reports/report_mock_data.dart';
 export 'src/reports/report_package.dart';
+export 'src/reports/report_parameters.dart';
 export 'src/reports/report_paragraph.dart' show ReportMarkupPiece, reportMarkup;
 export 'src/reports/report_pdf_writer.dart';
 export 'src/reports/report_script.dart';

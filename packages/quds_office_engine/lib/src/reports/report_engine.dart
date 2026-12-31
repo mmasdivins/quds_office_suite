@@ -1018,7 +1018,11 @@ class QudsReportEngine {
   ) {
     var out = root;
     for (final ReportDataField f in schema.fields) {
-      out = _updateAt(out, _path(f.name), f.type.coerceValue);
+      // As with the columns of a table, text is also the type of what has none:
+      // numbers and dates stay what they are.
+      if (f.type != ReportDataType.text) {
+        out = _updateAt(out, _path(f.name), f.type.coerceValue);
+      }
     }
     for (final ReportDataTable table in schema.tables) {
       final List<(ReportDataColumn, ReportExpression?)> calculated =

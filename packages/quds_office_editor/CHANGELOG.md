@@ -4,6 +4,14 @@ All notable changes to `quds_office_editor` are documented here.
 
 ## Unreleased
 
+- `QudsReportDesigner.onQueryHelp` puts a **Help** button in the window that writes a query, for the host
+  to open its own manual.
+- **Dialog** in the toolbar of the report designer opens a window with the dialog that the report shows
+  before it prints: add yes/no, text, number, date and choice questions, drag them into order, give
+  them titles, and try it. The answers to choose from can come from the data, also depending on another
+  answer. `showReportParametersDialog` is that same dialog for the host to show
+  (`QudsReportDesigner.parametersTexts` has its texts).
+- **Ask before preview** and **Required** no longer show twice in the inspector.
 - The page has a **Watermark** group in the inspector, and the canvas shows it. Codes can be Data Matrix.
 - **Repeat for each column of…** in the menu of the selected elements prints them for each row of a
   table, side by side. The detail band has **Columns from data** in the inspector, the canvas shows the

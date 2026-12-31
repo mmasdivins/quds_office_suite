@@ -1925,6 +1925,34 @@ class ReportScriptRuntime implements ReportNames {
       return v;
     }
 
+    ReportValue sides(Set<ReportBorderSide> now) {
+      if (v == null) {
+        return ReportText(
+          now.isEmpty
+              ? 'none'
+              : now.map((ReportBorderSide x) => x.name).join(' '),
+        );
+      }
+      final Set<ReportBorderSide> next = <ReportBorderSide>{};
+      for (final String name in v.displayText.trim().split(RegExp(r'[\s,]+'))) {
+        final ReportBorderSide? side = reportEnumByName(
+          ReportBorderSide.values,
+          name,
+        );
+        if (side != null) {
+          next.add(side);
+        } else if (name.toLowerCase() == 'all') {
+          next.addAll(ReportBorderSide.values);
+        } else if (name.isNotEmpty && name.toLowerCase() != 'none') {
+          _fail('"$name" is not a side: left, top, right, bottom, all or none');
+        }
+      }
+      now
+        ..clear()
+        ..addAll(next);
+      return v;
+    }
+
     ReportValue content(
       String now,
       String? format,
@@ -2006,6 +2034,7 @@ class ReportScriptRuntime implements ReportNames {
         'background' => color(e.background, (String? s) => e.background = s),
         'bordercolor' => color(e.borderColor, (String? s) => e.borderColor = s),
         'borderwidth' => number(e.borderWidth, (double d) => e.borderWidth = d),
+        'bordersides' => sides(e.borderSides),
         'align' => choice(
           ReportTextAlign.values,
           e.align,
@@ -2035,6 +2064,7 @@ class ReportScriptRuntime implements ReportNames {
         'background' => color(e.background, (String? s) => e.background = s),
         'bordercolor' => color(e.borderColor, (String? s) => e.borderColor = s),
         'borderwidth' => number(e.borderWidth, (double d) => e.borderWidth = d),
+        'bordersides' => sides(e.borderSides),
         _ => null,
       },
       ReportWordElement() => switch (key) {
@@ -2047,6 +2077,7 @@ class ReportScriptRuntime implements ReportNames {
         'background' => color(e.background, (String? s) => e.background = s),
         'bordercolor' => color(e.borderColor, (String? s) => e.borderColor = s),
         'borderwidth' => number(e.borderWidth, (double d) => e.borderWidth = d),
+        'bordersides' => sides(e.borderSides),
         _ => null,
       },
       ReportBarcodeElement() => switch (key) {
@@ -2197,11 +2228,12 @@ class ReportScriptRuntime implements ReportNames {
     ReportTextElement() => const <String>[
       'text', 'value', ..._common, 'color', 'background', 'bold', 'italic', //
       'underline', 'fontSize', 'fontFamily', 'format', 'align',
-      'verticalAlign', 'borderColor', 'borderWidth', 'editable',
-      'hideZeros', 'markup', 'rotation',
+      'verticalAlign', 'borderColor', 'borderWidth', 'borderSides',
+      'editable', 'hideZeros', 'markup', 'rotation',
     ],
     ReportImageElement() || ReportWordElement() => const <String>[
       'source', ..._common, 'background', 'borderColor', 'borderWidth', //
+      'borderSides',
     ],
     ReportBarcodeElement() => const <String>[
       'data', ..._common, 'showText', 'color', 'background', //

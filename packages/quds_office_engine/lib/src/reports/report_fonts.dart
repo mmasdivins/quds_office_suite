@@ -384,6 +384,11 @@ class ReportTextShaper {
     bool justify = false,
     double lineSpacing = 1,
   }) {
+    // Fonts have no glyph for them, and would print a box. A tab has no width,
+    // but the line can break there.
+    text = text
+        .replaceAll('\t', '\u200B')
+        .replaceAll(_controls, '');
     final String key =
         '${spec.family}|${spec.size}|${spec.bold}|${spec.italic}|'
         '$rtl|$wrap|$justify|$lineSpacing|'
@@ -464,8 +469,14 @@ class ReportTextShaper {
   static String _slice(String text, int start, int end) {
     final int s = start.clamp(0, text.length);
     final int e = end.clamp(s, text.length);
-    return text.substring(s, e).replaceAll('\n', '').replaceAll('\r', '');
+    return text
+        .substring(s, e)
+        .replaceAll('\n', '')
+        .replaceAll('\r', '')
+        .replaceAll('\u200B', '');
   }
+
+  static final RegExp _controls = RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]');
 
   static Iterable<ReportShapedChar> _shapedChars(String text) sync* {
     for (final ShapedChar c in ArabicShaper.shape(text)) {
