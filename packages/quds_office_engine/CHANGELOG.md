@@ -4,6 +4,10 @@ All notable changes to `quds_office_engine` are documented here.
 
 ## Unreleased
 
+- The `beforePrint` of a band with `newPageBefore` runs on the new page. Before, a group header that set the
+  totals to zero did it before the footer of the page that ended, which printed zeros.
+- `System.RemainingHeight`, `System.CursorY` and `System.PageHeight`, in the unit of the report: a band script can fill
+  what is left of the page (`band.height = System.RemainingHeight;`). They are null in subreports and on endless paper.
 - `NUMBERWORDS(1250.5, 'ca')` writes a number in Catalan, Spanish, English, French or German words
   (`NumberWords`). Without a language it is still in Arabic.
 - A subreport without a report script of its own uses the functions and variables of the report that

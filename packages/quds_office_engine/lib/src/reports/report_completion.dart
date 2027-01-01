@@ -234,6 +234,9 @@ class ReportCompleter {
     ('ColumnCount', 'How many columns the data gives'),
     ('CopyNumber', 'Which one of the times a row prints (1-based)'),
     ('CopyCount', 'Times that a row prints'),
+    ('RemainingHeight', 'Free height above the page footer'),
+    ('CursorY', 'Where the band starts below the top margin'),
+    ('PageHeight', 'Height between the margins'),
   ];
 
   static const List<(String, String)> _group = <(String, String)>[

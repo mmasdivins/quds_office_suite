@@ -746,14 +746,12 @@ class _Flow {
       _runSections(null, base);
     }
 
-    final ReportBand? summary = _prepare(
-      t.band(ReportBandKind.reportSummary),
-      reportScope,
+    final ReportBand? last = t.band(ReportBandKind.reportSummary);
+    final ReportBand? summary = _prepareStarting(
+      last,
+      () => _prepare(last, reportScope),
     );
     if (summary != null) {
-      if (summary.newPageBefore && !_fresh) {
-        _newPage();
-      }
       _put(
         summary,
         _renderBand(summary, _pageScope(reportScope)),
@@ -1139,6 +1137,35 @@ class _Flow {
     return _ready(band, inFlow: !footerPage);
   }
 
+  /// What [prepare] gives for [design], on a new page if that band [starts]
+  /// one. Its script runs there, so the footer of the page before does not
+  /// see what it changes.
+  ReportBand? _prepareStarting(
+    ReportBand? design,
+    ReportBand? Function() prepare, {
+    bool Function(ReportBand band)? starts,
+  }) {
+    final bool may =
+        design != null &&
+        (starts != null ||
+            design.newPageBefore ||
+            (design.beforePrint?.contains('newPageBefore') ?? false));
+    final ReportScriptState? state = may ? script?.save(base) : null;
+    final ReportBand? band = prepare();
+    if (band == null ||
+        _fresh ||
+        !(starts?.call(band) ?? band.newPageBefore)) {
+      return band;
+    }
+    if (state == null) {
+      _newPage();
+      return band;
+    }
+    script!.restore(state, base);
+    _newPage();
+    return prepare();
+  }
+
   /// [band] is about to print: what waits for the bottom of the page goes
   /// there first, unless [band] joins it.
   ReportBand? _ready(ReportBand? band, {required bool inFlow}) {
@@ -1291,13 +1318,24 @@ class _Flow {
     return out.toString();
   }
 
-  ReportScope _pageScope(ReportScope scope) => scope.copyWith(
-    system: scope.system.copyWith(
-      pageNumber:
-          g._host?.system.pageNumber ?? g._pagesBefore + pages.length,
-      totalPages: totalPages,
-    ),
-  );
+  ReportScope _pageScope(ReportScope scope) {
+    // A subreport does not know where on the page it is going to be.
+    final bool placed = _limit.isFinite && g._host == null;
+    double inUnits(double points) =>
+        double.parse((points / t.unit.points).toStringAsFixed(4));
+    return scope.copyWith(
+      system: scope.system.copyWith(
+        pageNumber:
+            g._host?.system.pageNumber ?? g._pagesBefore + pages.length,
+        totalPages: totalPages,
+        cursorY: placed ? inUnits(_cursor - t.margins.top) : null,
+        remainingHeight: placed ? inUnits(_remaining) : null,
+        pageHeight: placed
+            ? inUnits(t.pageHeight - t.margins.top - t.margins.bottom)
+            : null,
+      ),
+    );
+  }
 
   double _headersHeight(Iterable<ReportGroupBands> groups) => groups.fold(
     0,
@@ -1386,13 +1424,14 @@ class _Flow {
         datasetPath: dataset,
         overrideDataset: dataset != null,
       );
-      final ReportBand? head = _prepare(header, gScope);
       var under = headed && gi == 0;
-      if (head != null) {
+      final ReportBand? head = _prepareStarting(
+        header,
+        () => _prepare(header, gScope),
         // Below the header of an outer group, that one started the page.
-        if ((head.newPageBefore || innerPages) && !_fresh && !under) {
-          _newPage();
-        }
+        starts: (ReportBand b) => (b.newPageBefore || innerPages) && !under,
+      );
+      if (head != null) {
         final ReportScriptState? state = script?.save(base);
         final _Box box = _renderBand(head, _pageScope(gScope));
         if (box.height + below > _remaining + ReportGenerator._eps &&
@@ -1515,12 +1554,12 @@ class _Flow {
         breakAfter = false;
       }
       final ReportScope rowScope = p.scope;
-      final ReportBand? band = prepare(rowScope);
+      final ReportBand? band = _prepareStarting(
+        detail,
+        () => prepare(rowScope),
+      );
       if (band == null) {
         continue;
-      }
-      if (band.newPageBefore && !_fresh) {
-        _newPage();
       }
       _Box render() => _renderBand(
         band,

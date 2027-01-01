@@ -26,6 +26,9 @@ class ReportSystemInfo {
     this.reportName = '',
     this.copyNumber = 1,
     this.copyCount = 1,
+    this.cursorY,
+    this.remainingHeight,
+    this.pageHeight,
   });
 
   /// Generation timestamp.
@@ -49,12 +52,25 @@ class ReportSystemInfo {
   /// How many times the row prints.
   final int copyCount;
 
+  /// Where the next band starts below the top margin, in the unit of the
+  /// report. Null where nothing is being placed, and on endless paper.
+  final double? cursorY;
+
+  /// Free height above the page footer, in the unit of the report.
+  final double? remainingHeight;
+
+  /// Height between the margins, in the unit of the report.
+  final double? pageHeight;
+
   /// copyWith API.
   ReportSystemInfo copyWith({
     int? pageNumber,
     int? totalPages,
     int? copyNumber,
     int? copyCount,
+    double? cursorY,
+    double? remainingHeight,
+    double? pageHeight,
   }) {
     return ReportSystemInfo(
       now: now,
@@ -64,6 +80,9 @@ class ReportSystemInfo {
       reportName: reportName,
       copyNumber: copyNumber ?? this.copyNumber,
       copyCount: copyCount ?? this.copyCount,
+      cursorY: cursorY ?? this.cursorY,
+      remainingHeight: remainingHeight ?? this.remainingHeight,
+      pageHeight: pageHeight ?? this.pageHeight,
     );
   }
 }
@@ -912,6 +931,9 @@ class QudsExpressionEngine {
         ReportNull.instance;
   }
 
+  static ReportValue _numberOrNull(double? v) =>
+      v == null ? ReportNull.instance : ReportNumber(v);
+
   ReportRecord _systemRecord(ReportScope scope) {
     final ReportSystemInfo s = scope.system;
     final DateTime now = s.now;
@@ -933,6 +955,9 @@ class QudsExpressionEngine {
       'RowCount': ReportNumber(scope.aggregateRows?.length ?? 0),
       'CopyNumber': ReportNumber(s.copyNumber),
       'CopyCount': ReportNumber(s.copyCount),
+      'CursorY': _numberOrNull(s.cursorY),
+      'RemainingHeight': _numberOrNull(s.remainingHeight),
+      'PageHeight': _numberOrNull(s.pageHeight),
       'ColumnNumber': ReportNumber((scope.currentColumn?.index ?? -1) + 1),
       'ColumnCount': ReportNumber(scope.currentColumn?.count ?? 0),
       'GroupNumber': ReportNumber((scope.group?.index ?? -1) + 1),

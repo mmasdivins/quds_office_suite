@@ -480,4 +480,41 @@ void main() {
       ReportBarcodeType.gs1128,
     );
   });
+
+  test('a band script knows the free height of the page', () {
+    final out = print(
+      '<PageHeader height="10mm"/>'
+      '<Detail height="20mm" beforePrint="this.x = 1;">${text('{{System.CursorY}}/{{System.RemainingHeight}}/{{System.PageHeight}}')}</Detail>'
+      '<ReportSummary height="5mm" beforePrint="band.height = System.RemainingHeight;">'
+      '<Shape kind="Line" x1="0" y1="0" x2="0" y2="5mm"/></ReportSummary>'
+      '<PageFooter height="15mm"/>',
+      const {},
+      'unit="mm"',
+    );
+    expect(out.pages, hasLength(1));
+    expect(texts(out).first, startsWith('10/75/100'));
+  });
+
+  test('the script of a band that starts a page runs on that page', () {
+    final out = print(
+      '<Section dataSet="rows">'
+      '<GroupHeader level="1" height="5mm" groupBy="item.g" newPageBefore="true" '
+      'beforePrint="total = 0; groups = groups + 1;"/>'
+      '<Detail dataSet="rows" height="5mm" beforePrint="total = total + item.v;"/>'
+      '</Section>'
+      '<PageFooter height="15mm">${text('{{total}}/{{groups}}')}</PageFooter>',
+      const {
+        'rows': [
+          {'g': 'a', 'v': 1},
+          {'g': 'a', 'v': 2},
+          {'g': 'b', 'v': 4},
+          {'g': 'c', 'v': 8},
+        ],
+      },
+      '',
+      '<Script>var total = 0; var groups = 0;</Script>',
+    );
+    expect(out.pages, hasLength(3));
+    expect(texts(out), <String>['3/1', '4/2', '8/3']);
+  });
 }
